@@ -240,12 +240,12 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const reopen = openRef.current;
     let shown = false;
     // A question waits only so long, so show it unless the person is
-    // in the middle of something else.
+    // in the middle of something else, a sign-in included.
     const showQuestion = () => {
       const state = list?.getSnapshot();
       const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
       const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
-      if (state?.running && state.open === null && !typing) void list!.show(state.running);
+      if (state?.running && state.open === null && !typing && !paneHost()?.signingIn?.()) void list!.show(state.running);
     };
     const stopAsked = wire.providers.onShareQuestion(asked => {
       setShareAsked(asked);
@@ -541,10 +541,15 @@ interface PageAddress {
 interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
+  signingIn?(): boolean;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
+
+/** Whether the keyboard is in a sign-in page. Nothing takes it from there by
+ * itself: the rest of a password would go to Skink. */
+const signInHasKeys = () => !!paneHost()?.signingIn?.() && document.activeElement === paneHost()?.selected?.();
 
 /** Where words typed over a page's address go. Its own site needs no
  * http:// and can have any name: localhost, or a number. */
@@ -763,7 +768,7 @@ function Composer({
     const other = document.activeElement;
     const typing = mountedRef.current && other instanceof HTMLTextAreaElement && other !== inputRef.current && other.value !== "";
     mountedRef.current = true;
-    if (!disabled && !away && !typing) inputRef.current?.focus();
+    if (!disabled && !away && !typing && !signInHasKeys()) inputRef.current?.focus();
   }, [disabled, away]);
 
   const freshSeenRef = useRef(fresh);
@@ -1654,7 +1659,7 @@ function Conversation({
   useEffect(() => {
     // The reply box had the keyboard and can't keep it.
     const focused = document.activeElement;
-    if (!disabled && unstarted && (!focused?.closest("#root, #conversation-root") || focused.matches(":disabled"))) {
+    if (!disabled && unstarted && !signInHasKeys() && (!focused?.closest("#root, #conversation-root") || focused.matches(":disabled"))) {
       // In a narrow window the list's box is out of sight; the way to it isn't.
       document.querySelector<HTMLElement>(narrow ? "[data-testid=to-list]" : "[data-testid=add-input]")?.focus();
     }

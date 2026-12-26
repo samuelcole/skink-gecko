@@ -6431,26 +6431,26 @@ class UINext(unittest.TestCase):
             return f"http://{name}"
         return f"http://127.0.0.1:{server.server_port}"
 
-    def pointed(self, m: Marionette) -> dict:
+    def pointed(self, m: Marionette, target="tuesday", tab=None) -> dict:
         """The highlight on the page on show, against the passage it's for
         and the part of the page that can be seen. Only the browser can see
         the highlight, so this asks as the browser."""
         result = m.execute_async_script("""
-            const done = arguments[0];
-            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            const [target, tab, done] = arguments, host = window.skinkPaneHost;
+            const global = (tab ? host.find(tab) : host.selected()).browsingContext.currentWindowGlobal;
             global.getActor("MarionetteCommands").executeScript(`
                 const docShell = window.docShell;
                 const marks = docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
                   .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
-                const row = document.getElementById("tuesday"), line = row.getBoundingClientRect();
+                const row = document.getElementById(arguments[0]), line = row.getBoundingClientRect();
                 const plain = text => String(text).replace(/\\s+/g, "");
                 return {
                   marked: marks.rangeCount === 1 && plain(marks.getRangeAt(0)) === plain(row.textContent),
                   inView: line.top >= 0 && line.bottom <= innerHeight && line.width > 0,
                 };
-            `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
+            `, [target], {sandboxName: "system", newSandbox: true, timeout: 5000})
               .then(value => done({value}), e => done({error: String(e)}));
-        """)
+        """, [target, tab])
         if "error" in result:
             self.fail(f"reading the highlight failed: {result['error']}")
         return result["value"]
@@ -7500,6 +7500,10 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
         self.assertEqual(showing(), shown_before, "a background item must not take over the window")
+        background = m.execute_script("return window.skinkPaneHost.list().findLast(p => p.url === arguments[0]).tab", [hours])
+        with self.subTest("nothing drawn or scrolled in the background"):
+            self.assertEqual(self.pointed(m, tab=background), {"marked": False, "inView": False})
+            self.assertEqual(self.ui_in_pane(m, background, "return window.scrollY"), 0)
         m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item])').scrollIntoView()")
         self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
@@ -13133,6 +13137,230 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.setting(m, "chatgpt") == ["Not signed in", "", None], "the account to be gone")
         self.assertEqual([row["name"] for row in self.rows(m)], ["Name a flower"], "signing out keeps the tasks")
 
+    def press_page(self, m: Marionette) -> None:
+        """Presses the middle of the page on show. Really pressed, so it has to be in reach."""
+        m.execute_script("""
+            const at = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, at.left + at.width / 2, at.top + at.height / 2, {button: 0, clickCount: 1}, {});
+        """)
+
+    def signs_in_here(self, **options) -> Marionette:
+        """The app as it is when Skink is the default browser, with a stand-in
+        for ChatGPT's sign-in page. `window.signIn.page` is what a press on that
+        page does: /yes and /no answer, /window opens another window first.
+        /opens there opens a window by itself.
+        Neither the system's setting nor OpenAI is touched."""
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"""<!doctype html><title>Sign in</title><body style="margin:0">
+                    <button style="width:100vw;height:100vh;font-size:3em">Stand-in sign-in</button><script>
+                    const asked = new URLSearchParams(location.search);
+                    const go = () => location.href = asked.get("redirect_uri") + "?" +
+                        new URLSearchParams({state: asked.get("state"), client_id: "oaiapp_fixture",
+                            ...(location.pathname === "/no" ? {error: "access_denied"} : {code: "fixture"})});
+                    // Some sites sign people in with a window of their own.
+                    document.querySelector("button").onclick = location.pathname === "/window" ? () => open("/yes" + location.search) : go;
+                    if (location.pathname === "/opens") open("/opened");
+                    </script>""")
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Page))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.sign_in_site = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, **options)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const {ShellService} = ChromeUtils.importESModule("moz-src:///browser/components/shell/ShellService.sys.mjs");
+            window.signIn = {isDefault: true, page: "/yes", outside: 0};
+            ShellService.isDefaultBrowserAsync = async () => window.signIn.isDefault;
+            fixture.mode = "hold";
+            const asked = ChatGPT.open, address = arguments[1];
+            ChatGPT.open = async (url, here) => {
+              await asked(url);
+              const page = address + window.signIn.page + new URL(url).search;
+              if (here) return here(page);
+              // What Firefox does when it's the default itself (nsMIMEInfoBase::LaunchWithURI).
+              if (window.signIn.isDefault) throw new DOMException("Cannot launch default browser", "BrowserUnavailable");
+              window.signIn.outside++;
+            };
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/", self.sign_in_site])
+        return m
+
+    def test_chatgpt_signs_in_here_when_skink_is_the_default_browser(self):
+        """The system won't open the page then, so Skink does, in this window,
+        without the question over it."""
+        m = self.signs_in_here()
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open")
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''")
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+
+        def page_opens(shot):
+            self.wait(lambda: said() or any("redirect_uri" in url for url in self.panes(m)), "the sign-in page")
+            self.assertEqual(said(), "")
+            time.sleep(1)
+            self.screenshot(m, f"{self._testMethodName}-{shot}")
+            self.assertFalse(asking(), "the question is over the sign-in page")
+            self.assertTrue(m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"), "what's typed next goes to the page")
+            self.assertEqual(m.execute_script("return window.signIn.outside"), 0, "never asked the system to open it")
+
+        # Refused there: the question is back, with why.
+        m.execute_script("window.signIn.page = '/no'")
+        self.add_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        page_opens("signing-in")
+        self.assertIn("Waiting for you to sign in", status())
+        self.press_page(m)
+        self.wait(lambda: "Could not connect to ChatGPT" in said(), "a refused sign-in to say so")
+        self.assertEqual((asking(), self.panes(m)), (True, []))
+        self.screenshot(m, f"{self._testMethodName}-failed")
+
+        # Cancelled, in a window as narrow as a phone.
+        m.set_window_rect(width=390, height=820)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
+        self.real_click(m, "[data-testid=choice-chatgpt]")
+        page_opens("signing-in-390")
+        # No task is open, so the list is there under the page.
+        self.wait(lambda: "Waiting for you to sign in" in self.model_line(m), "the list to say so")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: self.panes(m) == [], "the page to close")
+        self.wait(lambda: "isn't set up" in status(), "the task to stay")
+        self.assertFalse(asking())
+
+        # Another browser is the default: the question waits, as before.
+        m.set_window_rect(width=1280, height=820)
+        m.execute_script("window.signIn.isDefault = false")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script("return window.signIn.outside") == 1, "the other browser")
+        time.sleep(1)
+        self.assertEqual((asking(), self.panes(m)), (True, []))
+        self.real_click(m, "[data-testid=choice-cancel]")
+
+        # Signed in here, and the task goes on by itself.
+        m.execute_script("Object.assign(window.signIn, {isDefault: true, page: '/yes', outside: 0})")
+        self.real_click(m, "[data-testid=item-run]")
+        self.choose(m, "chatgpt")
+        page_opens("signing-in-again")
+        self.press_page(m)
+        self.wait(lambda: "ChatGPT" in (self.model_named(m) or [""])[0], "the sign-in to count")
+        self.wait(lambda: status() == "Ready", "the task to run")
+        self.assertEqual((asking(), self.panes(m)), (False, []))
+
+    def test_a_sign_in_page_never_becomes_a_tasks(self):
+        """Nor does a window it opens, or the copy that takes its place after
+        a crash. They all close with the sign-in, and other pages stay."""
+        site = self.two_pages()
+        m = self.signs_in_here()
+        pages = lambda: m.execute_script("""
+            return [...document.getElementById("panes").children].map(b => [b.currentURI.filePath, b.skinkTask]);
+        """)
+        selected = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.filePath ?? null")
+        m.execute_script("window.signIn.page = '/window'")
+        self.add_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: selected() == "/window", "the sign-in page")
+
+        with self.subTest("the window it opens"):
+            self.press_page(m)
+            self.wait(lambda: selected() == "/yes", "its window")
+            self.add_item(m, "Name a tree")
+            self.open_row(m, "Name a tree")
+            time.sleep(0.5)
+            self.assertEqual(pages(), [["/window", None], ["/yes", None]])
+            self.assertIsNone(selected(), "no page beside the new task")
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: selected() == "/yes", "the list, with the sign-in beside it")
+
+        with self.subTest("after a crash"):
+            self.kill_page(m)
+            self.wait(lambda: selected() == "/yes", "the page again")
+            self.add_item(m, "Name a bird")
+            self.open_row(m, "Name a bird")
+            time.sleep(0.5)
+            self.assertEqual({task for _, task in pages()}, {None})
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: selected() == "/yes", "the list again")
+
+        with self.subTest("behind another page"):
+            m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[f"{site}/a.html"])
+            self.wait(lambda: selected() == "/a.html", "a page in front of it")
+            self.add_item(m, "Name a fish")
+            self.open_row(m, "Name a fish")
+            self.wait(lambda: selected() == "/a.html" and dict(pages())["/a.html"], "that page to go with the new task")
+            self.assertEqual({task for path, task in pages() if path != "/a.html"}, {None})
+            self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: selected() in ("/window", "/yes"), "the sign-in again, on the list")
+
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: [path for path, _ in pages()] == ["/a.html"], "every page of the sign-in to close, and only those")
+
+    KEYS = """const page = window.skinkPaneHost.selected();
+        return [page?.currentURI.filePath ?? null, !!page && document.activeElement === page];"""
+
+    def test_a_page_skink_opens_waits_behind_a_sign_in(self):
+        """And so does a window that page opens. Someone typing a password goes on typing it there."""
+        m = self.signs_in_here()
+        look = lambda: m.execute_script(self.KEYS)
+        m.execute_script("""
+            window.signIn.page = "/window";
+            Services.prefs.setBoolPref("dom.disable_open_during_load", false);
+        """)
+        self.add_item(m, "Name a flower")
+        self.choose(m, "cancel")
+        self.open_row(m, "Name a flower")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "the task")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: look() == ["/window", True], "the sign-in page, with the keyboard")
+        self.press_page(m)
+        self.wait(lambda: look() == ["/yes", True], "the window it opens")
+        # What SkinkUIHost does for webpane_open: the task's own pane, loaded and brought to the front.
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            const page = host.createPane({task: host.selected().skinkTask, event() {}, report() {}, stop() {}});
+            page.loadURI(Services.io.newURI(arguments[0]), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
+            host.reveal(page);
+        """, script_args=[f"{self.sign_in_site}/opens"])
+        self.wait(lambda: f"{self.sign_in_site}/opened" in self.panes(m), "Skink's page to open a window")
+        time.sleep(0.5)
+        self.assertEqual(look(), ["/yes", True])
+        self.assertIsNone(m.execute_script("return window.skinkPaneHost.holder()"), "nobody has a task's page")
+        self.screenshot(m, f"{self._testMethodName}-signing-in")
+        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
+        self.wait(lambda: look() == ["/window", True], "the sign-in's first page, not Skink's")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: look()[0] == "/opened", "the pages Skink opened")
+        self.assertEqual(self.panes(m), [f"{self.sign_in_site}/opens", f"{self.sign_in_site}/opened"])
+
+    def test_a_question_waits_for_a_sign_in(self):
+        """A task that asks something says so, and leaves the page and the keyboard alone."""
+        m = self.signs_in_here(agent=SCRIPTED_AGENT)
+        look = lambda: m.execute_script(self.KEYS)
+        self.add_item(m, "ask me")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: look() == ["/yes", True], "the sign-in page, with the keyboard")
+        (self.data_root / "go").touch()
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=asking]')"), "the notice")
+        time.sleep(0.5)
+        self.assertEqual(look(), ["/yes", True])
+        self.screenshot(m, f"{self._testMethodName}-notice")
+        self.assertEqual(self.rows(m)[0]["status"], "Needs your answer")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+
     def test_an_otari_sign_in_from_before_its_move(self):
         """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""
         there = self.enterContext(otari.StandIn())
@@ -15276,6 +15504,115 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
+
+    def test_skink_wont_press_a_page_hidden_behind_another(self):
+        """A popup and its opener share a site and button name. The task's
+        references still belong to the opener, even with the popup in front."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        button = "<button onclick='n.value++'>Press</button><output id=n>0</output>"
+        (folder / "a.html").write_text("<!doctype html><title>A</title><h1 id=heading>First page</h1>" + button +
+                                       "<a href='/b.html' target=_blank>Open another</a>")
+        (folder / "b.html").write_text("<!doctype html><title>B</title><h1>Second page</h1>" + button)
+        base = self.pages_server(folder, "buttons.example.com")
+        first, second = base + "/a.html", base + "/b.html"
+        server = self.stand_in(Scripted)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+
+        targets = []
+
+        def press(name):
+            def call(messages):
+                outline = next(t["content"] for t in reversed(messages) if t["role"] == "tool")
+                ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+                if ref:
+                    targets.append(name)
+                return ("webpane_act", {"actions": [dict(ref=ref[1] if ref else "", do="click",
+                    why="You asked", happens="It goes on", effect="none")]})
+            return call
+
+        def tab(url):
+            return m.execute_script("return window.skinkPaneHost.list().find(p => p.url === arguments[0]).tab", [url])
+
+        def count(url):
+            return self.ui_in_pane(m, tab(url), "return document.querySelector('#n')?.value")
+
+        def show(url):
+            m.execute_script("window.skinkPaneHost.focus(arguments[0])", [tab(url)])
+            self.assertEqual(showing(), url)
+
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        finished = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == text
+        snapshot = ("webpane_snapshot", {})
+        server.script = [first, snapshot, press("Open another"), "Opened."]
+        self.run_item(m, "Open another page.")
+        self.wait(lambda: asking() or finished("Opened."), "the link")
+        if asking():
+            self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: finished("Opened.") and showing() == second and count(second) == "0", "the popup in front")
+        self.assertEqual(count(first), "0")
+
+        point = ("webpane_point", {"text": "First page"})
+        server.script = [point, snapshot, press("Press"), "Checked."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it." + Keys.ENTER)
+        self.wait(lambda: asking() or finished("Checked."), "the hidden action")
+        asked = asking()
+        self.screenshot(m, f"{self._testMethodName}-popup")
+        if asked:
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: finished("Checked."), "the result")
+        hidden = showing(), count(first), count(second), asked
+
+        # Bring the task's own page back before trying the same button again.
+        show(first)
+        server.script = [snapshot, press("Press"), "Pressed."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it now." + Keys.ENTER)
+        self.wait(asking, "the question for the visible button")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: finished("Pressed."), "the visible action")
+        self.assertEqual(targets, ["Open another", "Press", "Press"])
+        self.assertEqual((count(first), count(second)), (str(int(hidden[1]) + 1), "0"))
+        with self.subTest("hidden before the request"):
+            self.assertEqual(hidden, (second, "0", "0", False))
+        with self.subTest("hidden passage"):
+            self.assertFalse(self.pointed(m, "heading")["marked"])
+
+        # Wait for the finite preview animation, distinct from the continuous
+        # outline while the question is open. Switch before the click lands.
+        before = count(first), count(second)
+        server.script = [snapshot, press("Press"), "Preview over."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it again." + Keys.ENTER)
+        self.wait(asking, "the question before the preview")
+        self.real_click(m, "[data-testid=permission-allow]")
+        opener = tab(first)
+        self.wait(lambda: self.ui_in_pane(m, opener, """
+            return document.querySelector("button").getAnimations().some(a => isFinite(a.effect.getTiming().iterations));
+        """), "the action preview")
+        show(second)
+        self.wait(lambda: finished("Preview over."), "the preview to end")
+        with self.subTest("hidden during the preview"):
+            self.assertEqual((count(first), count(second)), before)
+
+        show(first)
+        before = count(first), count(second)
+        server.script = [snapshot, press("Press"), "Question over."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it once more." + Keys.ENTER)
+        self.wait(asking, "the question before switching")
+        show(second)
+        self.wait(lambda: m.execute_script("""
+            return !document.querySelector('[data-testid=permission-prompt]') &&
+              ['idle', 'cancelled'].includes(document.querySelector('[data-testid=task-status]')?.dataset.status);
+        """), "the pending question to close")
+        self.screenshot(m, f"{self._testMethodName}-question-closed")
+        server.script = ["Ready again."]
+        self.real_type(m, "[data-testid=composer-input]", "Are you ready?" + Keys.ENTER)
+        self.wait(lambda: finished("Ready again."), "a fresh turn after the question closed")
+        self.assertEqual((count(first), count(second)), before)
 
     def test_an_online_model_sees_a_long_page_in_one_look(self):
         """It gets the whole outline at once, so it can press the last button on

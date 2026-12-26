@@ -77,7 +77,9 @@ function update(fn, signal) {
 
 export const ChatGPT = {
   fetch: (url, options) => fetch(url, options),
-  open(url) {
+  // `here` opens it in Skink's own window instead.
+  open(url, here) {
+    if (here) return here(url);
     const external = Cc["@mozilla.org/uriloader/external-protocol-service;1"].getService(Ci.nsIExternalProtocolService);
     const handler = external.getProtocolHandlerInfoFromOS("https", {});
     handler.preferredAction = Ci.nsIHandlerInfo.useSystemDefault;
@@ -97,7 +99,7 @@ export const ChatGPT = {
   failure(error) {
     return error instanceof SignInError ? error.message : "Check access to saved credentials and try again.";
   },
-  async connect(id, signal) {
+  async connect(id, signal, here) {
     const host = await update(data => data.host ??= "urn:uuid:" + Services.uuid.generateUUID().toString().slice(1,-1));
     const original = (await read()).accounts.find(a => a.id === id);
     requireValue(!id || original);
@@ -105,7 +107,7 @@ export const ChatGPT = {
     const nonce = random(), state = random(), verifier = random();
     const config = await step("Could not reach OpenAI sign-in.", () => discovery(signal));
     const {code, issued, redirect} = await step("Browser sign-in did not finish.", () =>
-      authorize(config, {client, host, state, nonce, verifier}, signal));
+      authorize(config, {client, host, state, nonce, verifier, here}, signal));
     const grant = await step("Could not exchange the sign-in code.", () =>
       exchange(config, {grant_type:"authorization_code", code, client_id:issued,
         code_verifier:verifier, redirect_uri:redirect}, signal));
@@ -211,7 +213,7 @@ async function discovery(signal) {
   return config;
 }
 
-function authorize(config, {client, host, state, nonce, verifier}, signal) {
+function authorize(config, {client, host, state, nonce, verifier, here}, signal) {
   signal.throwIfAborted();
   const server = new HttpServer();
   return new Promise((resolve, reject) => {
@@ -244,7 +246,7 @@ function authorize(config, {client, host, state, nonce, verifier}, signal) {
       ...(client === dynamic ? {agent_name_hint:"Skink"} : {}), response_type:"code",
       redirect_uri:redirect, scope:scopes, resource, state, nonce,
       code_challenge_method:"S256", code_challenge:createHash("sha256").update(verifier).digest()});
-    Promise.resolve(ChatGPT.open(url.href)).catch(reject);
+    Promise.resolve(ChatGPT.open(url.href, here)).catch(reject);
   }).finally(() => server.stop(() => {}));
 }
 
