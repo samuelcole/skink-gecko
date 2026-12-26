@@ -2654,6 +2654,7 @@
       }
 
       & [data-testid="to-list"] {
+        flex: none;
         white-space: nowrap;
       }
 
