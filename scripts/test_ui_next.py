@@ -12752,7 +12752,7 @@ class UINext(unittest.TestCase):
                     release.wait(10)
                 self.send_response(503 if len(requests) <= 2 else 200)
                 self.end_headers()
-                self.wfile.write(b'{}' if len(requests) == 3 else b'[]')
+                self.wfile.write({3: b'{}', 4: b'""'}.get(len(requests), b'[]'))
 
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Feed))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -12795,11 +12795,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: tick() >= 1, "the daily check", 5)
         self.assertTrue(m.execute_script("return window.testUpdater.check() === window.testUpdater.check()"))
         release.set()
-        self.wait(lambda: tick() >= 4, "retries after two 503s and an unusable release list", 7)
+        self.wait(lambda: tick() >= 5, "retries after two 503s and two unusable release lists", 8)
         self.wait(lambda: m.execute_script("return window.intervals") == [86400, 3600, 86400], "daily checks restored")
         time.sleep(1.5)
-        self.assertEqual(tick(), 4, "no hourly timer left after success")
-        self.assertEqual(requests, ["/releases"] * 4)
+        self.assertEqual(tick(), 5, "no hourly timer left after success")
+        self.assertEqual(requests, ["/releases"] * 5)
 
     def test_quitting_loses_no_words(self):
         """Not even what's typed in the last moment, with Skink at work and a

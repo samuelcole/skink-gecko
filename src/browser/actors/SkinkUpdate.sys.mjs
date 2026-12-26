@@ -256,7 +256,11 @@ export class Updater {
     // Only retry a failed release list, never a failed download or install.
     let release;
     try {
-      release = newestRelease(await fetchReleases());
+      const releases = await fetchReleases();
+      if (!Array.isArray(releases)) {
+        throw new Error("Expected a release list");
+      }
+      release = newestRelease(releases);
     } catch (error) {
       this.#schedule(60 * 60);
       throw error;
