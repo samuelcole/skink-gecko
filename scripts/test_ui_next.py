@@ -15337,9 +15337,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         show(second)
         self.wait(lambda: m.execute_script("""
             return !document.querySelector('[data-testid=permission-prompt]') &&
-              document.querySelector('[data-testid=task-status]')?.dataset.status !== 'waiting';
+              ['idle', 'cancelled'].includes(document.querySelector('[data-testid=task-status]')?.dataset.status);
         """), "the pending question to close")
         self.screenshot(m, f"{self._testMethodName}-question-closed")
+        server.script = ["Ready again."]
+        self.real_type(m, "[data-testid=composer-input]", "Are you ready?" + Keys.ENTER)
+        self.wait(lambda: finished("Ready again."), "a fresh turn after the question closed")
         self.assertEqual((count(first), count(second)), before)
 
     def test_an_online_model_sees_a_long_page_in_one_look(self):

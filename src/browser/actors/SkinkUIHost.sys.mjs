@@ -361,10 +361,13 @@ export function connect(window) {
   function stopHiddenQuestion(session) {
     const question = turn?.question;
     if (!question || turn.session !== session) return false;
-    if (question.global && visibleDocument(panes.get(session)?.browser)?.global === question.global) return false;
+    // A reload in the same visible browser still goes through the normal
+    // document and target checks. Only a change of pane stops the turn.
+    if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
+        question.browser === window.skinkPaneHost?.selected()) return false;
     pendingAgentRequests.delete(question.id);
     turn.question = null;
-    void sendToAgent(JSON.stringify({ method: "session/cancel", params: { sessionId: session } })).catch(console.error);
+    void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
     return true;
   }
 
@@ -1355,7 +1358,7 @@ export function connect(window) {
             if (Array.isArray(steps)) {
               const session = parsed.params.sessionId;
               if (turn?.session === session && toolCall.title === "pages__webpane_act") {
-                turn.question = { id: parsed.id, global: webDocument(panes.get(session)?.browser)?.global };
+                turn.question = { id: parsed.id, browser: panes.get(session)?.browser };
                 if (viewing === session && stopHiddenQuestion(session)) return;
               }
               showAsked(session, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
