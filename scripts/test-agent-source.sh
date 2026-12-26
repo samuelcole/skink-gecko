@@ -50,6 +50,8 @@ for checkout in "$root" "$wt"; do
   expect "$(basename "$checkout"): valid setting wins" 0 "$configured" env SKINK_AGENT_SOURCE="$configured" "$lookup" --resolve-source
   expect "$(basename "$checkout"): wrong setting falls back" 0 "$agent" env SKINK_AGENT_SOURCE="$near" "$lookup" --resolve-source
 done
+mkdir "$configured/untracked"
+expect 'a subdirectory is not a checkout' 0 "$agent" env SKINK_AGENT_SOURCE="$configured/untracked" "$lookup" --resolve-source
 lookup_with_cdpath() { cd "$wt" && CDPATH=. scripts/build-agent.sh --resolve-source; }
 expect 'lookup prints just the source path even with CDPATH set' 0 "$agent" lookup_with_cdpath
 expect 'faster build passes the discovered source to the renderer stage' 42 "renderer: $agent" "$wt/scripts/build.sh" --faster

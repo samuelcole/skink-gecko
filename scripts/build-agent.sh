@@ -7,7 +7,10 @@ revision=$(cat agent.txt)
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'build-agent.sh: agent.txt must contain a full commit ID' >&2; exit 1; }
 
 source_with_pin() {
-  [ -n "$1" ] && GIT_NO_LAZY_FETCH=1 git -C "$1" cat-file -e "$revision^{commit}" 2>/dev/null &&
+  local prefix
+  # git -C can find the pin in a parent repo, but archive needs its root.
+  [ -n "$1" ] && prefix=$(git -C "$1" rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ] &&
+    GIT_NO_LAZY_FETCH=1 git -C "$1" cat-file -e "$revision^{commit}" 2>/dev/null &&
     (CDPATH= cd -- "$1" && pwd -P)
 }
 resolve_source() {
