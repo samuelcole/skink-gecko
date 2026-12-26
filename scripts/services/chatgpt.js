@@ -59,6 +59,8 @@ async function save(data, signal) {
 // One profile owns the registration file. Serialize rotating refresh tokens and
 // account changes, but never hold the lock while waiting for browser consent.
 let pending = Promise.resolve();
+// A refused sign-in still needs replacing if the profile can't save the mark.
+const refused = new Set();
 function update(fn, signal) {
   const result = pending.then(async () => {
     const data = await read();
@@ -98,7 +100,7 @@ export const ChatGPT = {
       // in: still "connected" (callers that look it up, sign it out, or list
       // it in Settings still find it), but due for a fresh sign-in, not a
       // silent retry.
-      refused: !!account.refused,
+      refused: !!account.refused || refused.has(account.id),
     }));
   },
   failure(error) {
@@ -126,7 +128,7 @@ export const ChatGPT = {
     const model = catalog.models.find(m => m.visibility === "list" &&
       typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
     requireValue(model, "ChatGPT listed no available models.");
-    await update(data => {
+    const saved = await update(data => {
       signal.throwIfAborted();
       let account = data.accounts.find(a => a.client === issued);
       if (account) requireValue(account.subject === claims.sub && account.id === id);
@@ -140,7 +142,10 @@ export const ChatGPT = {
       account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
       delete account.refused; // a fresh sign-in is worth trying again
       data.active = account.id;
+      return {id:account.id, model:account.model, modelName:account.modelName};
     }, signal);
+    refused.delete(saved.id);
+    return saved;
   },
   async signOut(id) {
     return update(async data => {
@@ -189,7 +194,10 @@ export const ChatGPT = {
       // return the service's original refusal.
       if (res.status === 401) await update(latest => {
         const current = latest.accounts.find(a => a.id === account.id);
-        if (current?.tokens?.access === access) current.refused = true;
+        if (current?.tokens?.access === access) {
+          refused.add(current.id);
+          current.refused = true;
+        }
       }).catch(() => {});
       return res;
     });
@@ -306,6 +314,7 @@ async function currentAccess(id, signal) {
   const account = data.accounts.find(a => a.id === id);
   requireValue(account?.tokens && data.active === id);
   if (account.tokens.expires > Date.now()+30000) return account.tokens.access;
+  let renewalRefused = false;
   const access = await update(async latest => {
     const current = latest.accounts.find(a => a.id === id);
     requireValue(current?.tokens && latest.active === id);
@@ -320,6 +329,8 @@ async function currentAccess(id, signal) {
         // endpoint) means the sign-in was refused. A 5xx, a network error or
         // an abort says nothing about the sign-in, and must not look like one.
         if (error?.status === 400 || error?.status === 401) {
+          renewalRefused = true;
+          refused.add(current.id);
           current.refused = true;
           return null; // Commit the mark before reporting the failure.
         }
@@ -330,6 +341,9 @@ async function currentAccess(id, signal) {
       current.tokens = next;
     }
     return current.tokens.access;
+  }).catch(error => {
+    if (!renewalRefused) throw error;
+    return null;
   });
   if (access === null) {
     const error = new SignInError("Authorization failed.");

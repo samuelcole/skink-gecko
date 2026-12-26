@@ -105,7 +105,7 @@ export function serveResponses(account, send) {
       if (response.ok) return stream(response, write);
       response.body?.cancel().catch(() => {});
       fail(response.status >= 400 && response.status < 500 ? response.status : undefined);
-    }).catch(error => fail(error?.refused ? 401 : undefined))
+    }).catch(error => fail(error?.refused ? 401 : error?.status === 429 ? 429 : undefined))
       .finally(() => {
         clearInterval(watch);
         open.delete(controller);

@@ -255,9 +255,11 @@ export interface Suggestion {
 export class AcpError extends Error {
   /** The agent's own machine-readable `error.data.reason`, if it gave one. */
   reason: string | undefined;
-  constructor(message: string, reason?: string) {
+  readonly provider?: "ChatGPT" | "Otari";
+  constructor(message: string, reason?: string, provider?: unknown) {
     super(message);
     this.reason = reason;
+    if (provider === "ChatGPT" || provider === "Otari") this.provider = provider;
   }
 }
 
@@ -683,7 +685,10 @@ export class AcpClient {
       const pending = this.#pendingOutgoing.get(id);
       if (!pending) return;
       this.#pendingOutgoing.delete(id);
-      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error)));
+      if ("error" in message) {
+        const data = isRecord(message.error) ? message.error.data : null;
+        pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error), isRecord(data) ? data.provider : undefined));
+      }
       else pending.resolve(message.result);
     }
   }

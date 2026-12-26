@@ -114,8 +114,9 @@ is run before it's loaded, a `session/prompt` that fails in-band with
 `error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"` (an online
 AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
 the key it doesn't take, or `"limit_reached"` when the plan itself won't take
-more requests right now, passed on as they are); this
-host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
+more requests right now). On those refusals the host adds the turn's
+`error.data.provider`, since the default can change before the reply.
+The host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
 conversation moves to one, only after a yes (see "Online models" below); `open`

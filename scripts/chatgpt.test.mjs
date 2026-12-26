@@ -78,7 +78,13 @@ let files;
 globalThis.IOUtils = {
   async exists(path) { return files.has(path); },
   async readUTF8(path) { return files.get(path); },
-  async writeUTF8(path, data) { files.set(path, data); },
+  async writeUTF8(path, data) {
+    if (this.failOnce) {
+      this.failOnce = false;
+      throw new Error("Could not save");
+    }
+    files.set(path, data);
+  },
   async move(from, to) { files.set(to, files.get(from)); files.delete(from); },
   async remove(path) { files.delete(path); },
   async createUniqueFile(dir) { return dir + "/tmp" + Math.random(); },
@@ -227,7 +233,7 @@ test("a sign-in clears an earlier mark", async () => {
 });
 
 test("only a 401 from /responses marks the account", async () => {
-  for (const status of [429, 401]) {
+  for (const [status, failOnce] of [[429, false], [401, false], [401, true]]) {
     const account = await freshAccount();
     const route = { provider: "ChatGPT", account: account.id, model: "gpt-fixture" };
     ChatGPT.fetch = async url => {
@@ -242,6 +248,7 @@ test("only a 401 from /responses marks the account", async () => {
     const finished = new Promise(resolve => { finish = resolve; });
     const answer = { status: 200 };
     const headers = { Host: "127.0.0.1:" + server.identity.primaryPort, Authorization: "Bearer " + service.gateway.key };
+    IOUtils.failOnce = failOnce;
     handle({ method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
       bodyInputStream: new TextEncoder().encode(JSON.stringify({ messages: [{ role: "user", content: "hi" }] })) },
       { setStatusLine: (_, s) => { answer.status = s; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });

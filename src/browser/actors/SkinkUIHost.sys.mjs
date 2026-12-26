@@ -1324,6 +1324,11 @@ export function connect(window) {
               void continueHere(turn, procRef);
               return;
             }
+            // The person can change the default before this answer arrives.
+            if (["key_refused", "model_refused", "limit_reached"].includes(parsed.error?.data?.reason)) {
+              parsed.error.data.provider = turn.route.provider;
+              text = JSON.stringify(parsed);
+            }
             // Where it went, so that a later change of model asks first.
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
@@ -1891,10 +1896,16 @@ export function connect(window) {
       let closePages = null;
       if (job.cancelled) return false;
       try {
-        await ChatGPT.connect(account?.id ?? null, login.signal, here && (url => {
+        const signedIn = await ChatGPT.connect(account?.id ?? null, login.signal, here && (url => {
           job.progress("Waiting for you to sign in");
           closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
         }));
+        // Keep the live listener, but use the model offered at this sign-in.
+        const service = chatGPT.get(signedIn.id);
+        if (service) {
+          service.gateway.model = signedIn.model;
+          service.modelName = signedIn.modelName;
+        }
       } catch (error) {
         if (job.cancelled) return false;
         throw new Told(error?.name === "BrowserUnavailable"

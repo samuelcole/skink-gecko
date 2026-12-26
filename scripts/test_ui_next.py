@@ -13451,7 +13451,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, self._testMethodName)
         self.assertIn(message, pane())
         self.assertEqual(button(), action)
-        mode("ok")
+        mode("new-model" if failure == 401 else "ok")
         if action == "Sign in again":
             exchanges = lambda: m.execute_script(fixture + "return fixture.exchanges")
             before = exchanges()
@@ -13465,6 +13465,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             return
         self.real_click(m, retry)
         self.wait(lambda: "An orchid." in pane(), "the answer after trying again", timeout=30)
+        if failure == 401:
+            self.assertEqual(m.execute_script(fixture + "return fixture.requests.at(-1).model"), "second")
 
     def test_chatgpt_unauthorized(self):
         self.chatgpt_failure(401, "ChatGPT needs you to sign in again.", "Sign in again")
@@ -13474,6 +13476,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_chatgpt_limit(self):
         self.chatgpt_failure(429, "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+
+    def test_chatgpt_renewal_limit(self):
+        self.chatgpt_failure("limit-renewal", "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
 
     def test_chatgpt_refusal(self):
         self.chatgpt_failure(403, "ChatGPT turned this down.", "Choose another AI")
