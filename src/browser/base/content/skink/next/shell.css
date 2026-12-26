@@ -2503,8 +2503,16 @@
       padding: 0 var(--side) 16px;
     }
 
-    & :is(.skink-transcript, .skink-permission, .skink-item-head) {
+    & :is(.skink-permission, .skink-item-head) {
       padding-inline: 0;
+    }
+
+    /* Keep the keyboard's ring room (above) in a narrow window too: the
+       conversation's own side padding doesn't give the transcript's own
+       clipping box any slack of its own. */
+    & .skink-transcript {
+      margin-inline: -4px;
+      padding-inline: 4px;
     }
 
     /* Try again is as easy to press as the rest, and its words stay on the
