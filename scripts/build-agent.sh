@@ -36,17 +36,35 @@ fi
 # Git's bash on Windows has sha256sum but not shasum.
 command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 
-# The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
-if [[ $(uname) == Darwin ]]; then
+os=$(uname)
+shareable= overrides=("")
+if [[ $os == Darwin ]]; then
+  shareable=1
+  # Only the ordinary toolchain shares. Check caller settings before adding
+  # the deployment and availability flags below. Never print their values.
+  while IFS= read -r name; do
+    case $name in
+      CC | CXX | ASM | OBJC | OBJCXX | CFLAGS | CXXFLAGS | ASMFLAGS | OBJCFLAGS | OBJCXXFLAGS | CPPFLAGS | LDFLAGS | \
+      SDKROOT | DEVELOPER_DIR | TOOLCHAINS | CPATH | C_INCLUDE_PATH | CPLUS_INCLUDE_PATH | OBJC_INCLUDE_PATH | \
+      LIBRARY_PATH | DYLD_* | LD_PRELOAD | CMAKE_* | PKG_CONFIG* | CURL_*)
+        shareable=
+        overrides+=("$name=${!name}") ;;
+    esac
+  done < <(compgen -e | LC_ALL=C sort)
+fi
+
+apply_macos_flags() {
+  local flags
+  # The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
   MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
   export MACOSX_DEPLOYMENT_TARGET
   # Using anything newer without asking first stops the build. The program would not start there.
   for flags in CFLAGS CXXFLAGS OBJCFLAGS OBJCXXFLAGS; do
     case " ${!flags-} " in *" -Werror=unguarded-availability-new "*) ;; *) export "$flags=${!flags:+${!flags} }-Werror=unguarded-availability-new" ;; esac
   done
-fi
+}
 
-tool_identity() {
+identify_tools() {
   local tool path version
   for tool in "$@"; do
     case $tool in
@@ -54,8 +72,8 @@ tool_identity() {
       *) path=$(type -P -- "$tool") || return 1 ;;
     esac
     [[ $path == /* ]] || path="$PWD/$path"
-    version=$("$path" --version) || return 1
-    printf '%s\0' "$path" "$version"
+    version=$("$path" --version) && [[ -n $version ]] || return 1
+    tools+=("$path" "$version")
   done
 }
 
@@ -74,9 +92,26 @@ ninja_on_path() {
   return 1
 }
 
+# CMake uses the bare xcrun SDK when there is no explicit sysroot. Check
+# that we know the ordinary toolchain before permitting any shared access.
+if [[ -n $shareable ]]; then
+  tools=()
+  if ! { ninja=$(ninja_on_path) && [[ ${ninja##*/} == ninja ]] &&
+         identify_tools cmake "$ninja" cc c++ &&
+         clang=$(xcrun --find clang) && [[ -x $clang ]] &&
+         clang_version=$(xcrun clang --version) && [[ -n $clang_version ]] &&
+         sdk=$(xcrun --show-sdk-path) &&
+         [[ -f $sdk/SDKSettings.plist || -f $sdk/SDKSettings.json ]]; }; then
+    shareable=
+  fi
+fi
+
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({
+  # Hash the flags CMake will get, but keep the caller's environment intact
+  # for a queue re-exec so our own flags aren't mistaken for overrides.
+  if [[ $os == Darwin ]]; then apply_macos_flags; fi
   printf '%s\0' "${options[@]}" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
@@ -87,42 +122,19 @@ key=$({
     shasum -a 256 "$CMAKE_TOOLCHAIN_FILE" || exit 1
   fi
   uname -m || exit 1
-  if [[ $(uname) == Darwin ]]; then
-    # The usual macOS Ninja build finds cc, c++ and ninja in PATH. Record
-    # those tools instead of unrelated PATH entries. Leave CMake's search
-    # alone when a compiler, toolchain or alternate search is configured.
-    ninja=$(ninja_on_path) || ninja=
-    if [[ -z ${CC-}${CXX-}${CMAKE_TOOLCHAIN_FILE-}${CMAKE_PREFIX_PATH-}${CMAKE_PROGRAM_PATH-} && ${ninja##*/} == ninja ]] &&
-       tool_identity cmake "$ninja" cc c++; then
-      for tool in xcrun ar ld ranlib nm strip install_name_tool otool objdump pkg-config; do
-        printf '%s\0' "$(type -P "$tool" || true)"
-      done
-    else
-      printf '%s\0' "$PATH" "${CMAKE_PROGRAM_PATH-}"
-      tool_identity cmake || exit 1
-      [[ -z $ninja ]] || tool_identity "$ninja" || true
-      # CC/CXX can include arguments. Probe plain executable overrides; let
-      # CMake interpret compound commands and custom toolchain files.
-      tool_identity "${CC:-cc}" 2>/dev/null || true
-      tool_identity "${CXX:-c++}" 2>/dev/null || true
-    fi
-    xcrun --find clang || exit 1
-    xcrun clang --version || exit 1
-    # With no explicit sysroot, Apple clang uses the bare xcrun SDK. Its
-    # path can be an unversioned symlink; include settings behind that link.
-    if [[ -d ${SDKROOT-} ]]; then
-      sdk=$SDKROOT
-    elif [[ -n ${SDKROOT-} && $SDKROOT != */* ]]; then
-      sdk=$(xcrun --sdk "$SDKROOT" --show-sdk-path) || exit 1
-    else
-      sdk=$(xcrun --show-sdk-path) || exit 1
-    fi
+  if [[ -n $shareable ]]; then
+    printf '%s\0' "${tools[@]}"
+    for tool in xcrun ar ld ranlib nm strip install_name_tool otool objdump pkg-config; do
+      printf '%s\0' "$(type -P "$tool" || true)"
+    done
+    # The SDK path can be unversioned, so include settings behind it.
+    printf '%s\n' "$clang" "$clang_version"
     printf '%s\0' "$sdk"
     for settings in "$sdk/SDKSettings.plist" "$sdk/SDKSettings.json"; do
       if [[ -f $settings ]]; then shasum -a 256 "$settings" || exit 1; fi
     done
   else
-    printf '%s\0' "$PATH"
+    printf '%s\0' "$PATH" "${overrides[@]}"
     cmake --version || exit 1
   fi
 } | shasum -a 256 | cut -d' ' -f1)
@@ -132,7 +144,7 @@ key=$({
 # builds compile locally even if their caller also uses the shared cache.
 agents="${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}/agents"
 shared="$agents/$revision-$key"
-if [[ ${2:-} == --shared && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
+if [[ -n $shareable && ${2:-} == --shared && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
   mkdir -p "$1"
   tmp=$(mktemp "$1/.agent.XXXXXX")
   # Another session may clear it away just now; then compile.
@@ -149,9 +161,10 @@ fi
 # Compiling takes a turn in slot.sh's agent queue. This reruns the whole script
 # once it holds a place (SKINK_AGENT_PLACE), so a --faster build that waited
 # takes an agent finished meanwhile. The environment is unchanged, and so is $key.
-if [[ $(uname) == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
+if [[ $os == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
   exec scripts/slot.sh agent -- "$self" "$@"
 fi
+if [[ $os == Darwin ]]; then apply_macos_flags; fi
 
 cache="$PWD/.agent-build/$revision/$key"
 mkdir -p "$cache"
@@ -178,7 +191,7 @@ cmake --install "$cache/build" --component Agent --prefix "$tmp/stage"
 agent="$tmp/stage/bin/skink-agent"
 version=$("$agent" --version)
 test "$version" = "skink-agent 0.2.0"
-if [[ $(uname) == Darwin ]]; then
+if [[ -n $shareable ]]; then
   # Named only once whole, so no other session starts half a file.
   mkdir -p "$agents"
   cp "$agent" "$agents/.new-$$"

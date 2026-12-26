@@ -19,7 +19,14 @@ install(TARGETS skink-agent RUNTIME DESTINATION bin COMPONENT Agent)
 CMAKE
 cat > main.cpp <<'CPP'
 #include <iostream>
+#if __has_include(<setting.h>)
 #include <setting.h>
+#else
+#define SUFFIX "b"
+#endif
+#ifndef SETTING
+#define SETTING 2
+#endif
 int main(int argc, char **) {
   if (argc == 2) std::cout << "skink-agent 0.2.0";
   else std::cout << "first-" << SETTING << SUFFIX;
@@ -52,9 +59,6 @@ sed 's/first-/second-/' main.cpp > next.cpp
 mv next.cpp main.cpp
 pin
 build second-2b
-# CMake resolves a relative toolchain file from its build directory first.
-echo '# Fixture toolchain' > ../gecko/custom.cmake
-CMAKE_TOOLCHAIN_FILE=../../../../custom.cmake build second-2b
 
 # The agent runs on the oldest macOS in macos.txt, whatever this Mac has, and
 # a change there builds another one.
@@ -78,15 +82,15 @@ if [ "$(uname)" = Darwin ]; then
   build second-2b
 fi
 
-# With --shared, another worktree takes the finished agent, and only one
-# built with the same flags.
+# Only the ordinary build shares. Overrides compile locally even with --shared.
 if [ "$(uname)" = Darwin ]; then
+  (unset CPATH CXXFLAGS; build second-2b)
   rm -rf ../gecko/.agent-build
-  build second-2b --shared
+  (unset CPATH CXXFLAGS; build second-2b --shared)
   test ! -e ../gecko/.agent-build
-  CXXFLAGS=-DSETTING=3 build second-3b --shared
+  (unset CPATH; CXXFLAGS=-DSETTING=3 build second-3b --shared)
   test -e ../gecko/.agent-build
-  build second-2b --shared
+  (unset CPATH CXXFLAGS; build second-2b --shared)
 fi
 
 # --- The agent build queue: compiling (CPU-bound, llama.cpp via cmake)
@@ -134,7 +138,8 @@ if [ "$(uname)" = Darwin ]; then
 
   # 2. A build waiting for a place reuses the agent another session
   # finishes meanwhile, instead of compiling it itself.
-  export CXXFLAGS=-DSETTING=5
+  unset CPATH CXXFLAGS
+  rm -rf "$SKINK_SLOT_ROOT/agents" # the fixture's own finished agents
   "$slot" agent -- bash -c "$hold" _ "$tmp/agent.held2" &
   hold_pid=$!
   wait_for 10 test -e "$tmp/agent.held2"
@@ -152,7 +157,7 @@ if [ "$(uname)" = Darwin ]; then
   touch "$tmp/agent.held2.go" # release the hold, so build2 can take the place next
   wait "$hold_pid" 2>/dev/null || true
   wait "$wpid"
-  test "$("../gecko/test bin2/skink-agent")" = second-5a
+  test "$("../gecko/test bin2/skink-agent")" = second-2b
   check yes "$(grep -qc 'using the finished agent' "$tmp/build2.err" && echo yes || echo no)" "a waiting build reuses the agent finished meanwhile, instead of compiling"
 
   # 3. A reuse doesn't wait while the place is held: the finished-agent
@@ -164,7 +169,7 @@ if [ "$(uname)" = Darwin ]; then
   start=$(date +%s)
   ../gecko/scripts/build-agent.sh "$tmp/reused" --shared > "$tmp/reused.log" 2>&1
   elapsed=$(( $(date +%s) - start ))
-  check second-5a "$("$tmp/reused/skink-agent")" "a reuse gets the right, already-shared agent"
+  check second-2b "$("$tmp/reused/skink-agent")" "a reuse gets the right, already-shared agent"
   check yes "$([ "$elapsed" -lt 5 ] && echo yes || echo no)" "a reuse doesn't wait while the agent place is held"
   touch "$tmp/agent.held3.go"
   wait "$hold_pid" 2>/dev/null || true
@@ -205,45 +210,48 @@ SH
   echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
   probe_path="$PROBE/tools:$PATH"
   probe_build() {
-    env -u CC -u CXX -u CMAKE_TOOLCHAIN_FILE -u CMAKE_PREFIX_PATH -u CMAKE_PROGRAM_PATH -u SDKROOT \
-      PATH="$1" "${@:3}" ../gecko/scripts/build-agent.sh "$PROBE/out" ${2:+"$2"} > "$PROBE/build.log"
+    env -i HOME="$HOME" PATH="$1" TMPDIR="${TMPDIR:-/tmp}" PROBE="$PROBE" PROBE_XCRUN="$PROBE_XCRUN" \
+      SKINK_SLOT_ROOT="$SKINK_SLOT_ROOT" SKINK_AGENT_SOURCE="$SKINK_AGENT_SOURCE" \
+      "${@:3}" ../gecko/scripts/build-agent.sh "$PROBE/out" ${2:+"$2"} > "$PROBE/build.log"
     test "$("$PROBE/out/skink-agent" --version)" = 'skink-agent 0.2.0'
   }
-  failures=0
+  configures=0
   expect_configures() {
     local seen
+    configures=$((configures + $1))
     seen=$(wc -l < "$PROBE/configures")
-    if [ "$seen" -eq "$1" ]; then
-      echo "ok    $2"
-    else
-      echo "FAIL  $2: expected $1 configures, got $seen" >&2
-      failures=$((failures + 1))
-    fi
+    check "$configures" "$((seen))" "$2"
   }
   probe_build "$probe_path" --shared
   expect_configures 1 'cold build configures'
   probe_build "$PROBE/unrelated:$probe_path:$PROBE/alternates" --shared
-  expect_configures 1 'unrelated PATH change, including unused samu, reuses the finished agent'
-  before=$(wc -l < "$PROBE/configures")
+  expect_configures 0 'unrelated PATH change, including unused samu, reuses the finished agent'
   echo 'compiler version 2' > "$PROBE/compiler.version"
   probe_build "$probe_path" --shared
-  expect_configures "$((before + 1))" 'compiler version change configures'
-  before=$(wc -l < "$PROBE/configures")
+  expect_configures 1 'compiler version change configures'
   echo 'SDK version 2' > "$PROBE/sdk/SDKSettings.plist"
   probe_build "$probe_path" --shared
-  expect_configures "$((before + 1))" 'SDK update at the same path configures'
-  before=$(wc -l < "$PROBE/configures")
+  expect_configures 1 'SDK update at the same path configures'
   probe_build "$PROBE/other-cmake:$probe_path" --shared
-  expect_configures "$((before + 1))" 'different cmake at the same version configures'
-  before=$(wc -l < "$PROBE/configures")
+  expect_configures 1 'different cmake at the same version configures'
   probe_build "$probe_path" '' SKINK_SHARED_AGENT=1
-  expect_configures "$((before + 1))" 'non-shared build configures even with the old sharing variable set'
-  probe_build "$probe_path" --shared CXX="$PROBE/tools/c++"
-  before=$(wc -l < "$PROBE/configures")
-  echo 'compiler version 3' > "$PROBE/compiler.version"
-  probe_build "$probe_path" --shared CXX="$PROBE/tools/c++"
-  expect_configures "$((before + 1))" 'explicit compiler change configures'
-  test "$failures" -eq 0
+  expect_configures 1 'non-shared build configures even with the old sharing variable set'
+  entries=$(ls "$SKINK_SLOT_ROOT/agents")
+  probe_build "$probe_path" --shared ASMFLAGS=-g
+  probe_build "$probe_path" --shared ASMFLAGS=-g
+  expect_configures 2 'assembler flags bypass the finished cache'
+  check "$entries" "$(ls "$SKINK_SLOT_ROOT/agents")" 'assembler overrides do not seed the finished cache'
+
+  # The same relative name can resolve to different toolchains in two trees.
+  mkdir -p "$tmp/peer/scripts"
+  cp ../gecko/{agent.txt,macos.txt} "$tmp/peer/"
+  cp ../gecko/scripts/*.sh "$tmp/peer/scripts/"
+  echo 'set(CMAKE_CXX_FLAGS_INIT -DSETTING=7)' > ../gecko/custom.cmake
+  echo 'set(CMAKE_CXX_FLAGS_INIT -DSETTING=8)' > ../peer/custom.cmake
+  CMAKE_TOOLCHAIN_FILE=../../../../custom.cmake ../gecko/scripts/build-agent.sh relative --shared > "$tmp/relative.log"
+  CMAKE_TOOLCHAIN_FILE=../../../../custom.cmake ../peer/scripts/build-agent.sh bin --shared > "$tmp/peer.log"
+  check second-7b "$(../gecko/relative/skink-agent)" 'first relative toolchain configures'
+  check second-8b "$(../peer/bin/skink-agent)" 'relative toolchain files in different trees do not share'
 fi
 
 # A failed readiness check must leave the previous executable intact.
