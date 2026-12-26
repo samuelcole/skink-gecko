@@ -753,14 +753,21 @@ export function connect(window) {
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
 
+  // A popup can belong to the same task without owning its references.
+  // Never substitute the selected browser for the one the task read.
+  function visibleDocument(browser) {
+    return browser && !browser.skinkCovered && window.skinkPaneHost?.selected() === browser
+      ? webDocument(browser) : null;
+  }
+
   // Only looks: the agent asks before it decides anything, and again before each step.
   async function describeTargets(session, { refs }, signal) {
-    const shown = webDocument(panes.get(session)?.browser);
+    const shown = visibleDocument(panes.get(session)?.browser);
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
     const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
-    if (!found || webDocument(panes.get(session)?.browser)?.global !== shown.global) {
+    if (!found || visibleDocument(panes.get(session)?.browser)?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
     return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
@@ -772,7 +779,7 @@ export function connect(window) {
     const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
-    const shown = webDocument(pane?.browser);
+    const shown = visibleDocument(pane?.browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
@@ -800,13 +807,16 @@ export function connect(window) {
     }
     const near = typeof args.near === "string" ? args.near.slice(0, MAX_PASSAGE) : undefined;
     const pane = panes.get(session);
-    const { global } = webDocument(pane?.browser) ?? {};
+    // A background task can prepare a mark for when the person returns.
+    // In the open task a different page in front means no mark at all.
+    const deferred = viewing !== session;
+    const { global } = (deferred ? webDocument : visibleDocument)(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const busy = inUse(session);
     if (busy) return busy;
     takePage(session);
     const at = Date.now();
-    const found = await askPage(global, "Skink:Point", { quote, near }, signal);
+    const found = await askPage(global, "Skink:Point", { quote, near, checkOnly: deferred, requireVisible: true }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     if (webDocument(pane.browser)?.global !== global) {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
@@ -816,8 +826,8 @@ export function connect(window) {
       return { text: (found.error || "That passage is not on this page.") +
         (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
-    // A page out of sight may be laid out at another size once it shows.
-    pane.pointed = window.skinkPaneHost?.selected() === pane.browser ? null : { global, quote, near, at };
+    pane.pointed = deferred ? { global, quote, near, at } : null;
+    if (deferred) pointAgain(pane); // it may have come into view during the check
     return { text: "Highlighted." };
   }
 
@@ -828,8 +838,8 @@ export function connect(window) {
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
-      if (webDocument(browser)?.global !== pointed.global || SkinkAgent.uses.get(pane.task)?.at > pointed.at) return;
-      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near }).catch(() => {});
+      if (visibleDocument(browser)?.global !== pointed.global || SkinkAgent.uses.get(pane.task)?.at > pointed.at) return;
+      pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near, requireVisible: true }).catch(() => {});
     }));
   }
 
