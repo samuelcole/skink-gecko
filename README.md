@@ -14,7 +14,7 @@ The parts of this page that mention **Session History**, **Manage providers…**
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
 
-If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. If the service refuses the request or reaches a limit, you can choose another AI instead.
+If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. If the service refuses the request or reaches a limit, you can choose another AI instead. If Skink already opened the address you asked for, **Try again** leaves the page in place. If you closed it, the AI can open it again if needed. Typing the request again opens it anew.
 
 ## Manage saved chats
 

@@ -1412,7 +1412,11 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
+      const meta = { skinkTyped: params.typed === true };
+      if (params.handBack === true) meta.skinkHandBack = true;
+      else if (params.look === true) meta.skinkLook = true;
+      else if (params.retry === true) meta.skinkRetry = true;
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: meta };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
@@ -1645,6 +1649,13 @@ export function connect(window) {
       }
       params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
       if (page.selected) params._meta.skinkSelection = true;
+    }
+    // tools/list describes only the selected page. A retry from the list
+    // must also leave a background task's page alone, without describing it.
+    if (params._meta.skinkRetry) {
+      // After a restart, an unselected task's page is still waiting to load.
+      params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true ||
+        !!pageToBringBack(params.sessionId);
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };

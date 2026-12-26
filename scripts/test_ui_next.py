@@ -16570,6 +16570,137 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_retry_keeps_the_open_page(self):
+        self.retry_after_open("keep")
+
+    def test_retry_leaves_a_different_page_in_place(self):
+        self.retry_after_open("move")
+
+    def test_retry_leaves_a_background_page_in_place(self):
+        self.retry_after_open("background")
+
+    def test_retry_leaves_a_saved_background_page_in_place(self):
+        self.retry_after_open("restart")
+
+    def test_retry_after_closing_the_page_and_switching_ai(self):
+        self.retry_after_open("close")
+
+    def test_retry_can_open_a_closed_page_when_the_model_asks(self):
+        self.retry_after_open("reopen")
+
+    def test_retry_recognizes_the_browser_spelling_first(self):
+        self.retry_after_open("reverse")
+
+    def test_retry_can_open_a_different_query(self):
+        self.retry_after_open("query")
+
+    def test_retry_can_change_query_after_the_browser_spelling(self):
+        self.retry_after_open("query-closed")
+
+    def test_retry_can_change_query_with_the_page_open(self):
+        self.retry_after_open("query-open")
+
+    def retry_after_open(self, action):
+        switch = action == "close"
+        change_query = action.startswith("query")
+        root = action in ("reopen", "reverse") or change_query
+        reopen = root and action != "query-open"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        page = "index.html" if root else "fern.html"
+        (folder / page).write_text("<!doctype html><title>Ferns</title><p>Keep the soil damp.</p>")
+        base = self.pages_server(folder)
+        url = base + ("?view=fern" if root else "/fern.html")
+        opens = lambda: self.requests.count("/?view=fern" if root else "/fern.html")
+        server = self.stand_in(Scripted)
+        server.issues = "chat-key"
+        server.script = [403]
+        other = self.stand_in(Scripted) if switch else server
+        if switch:
+            other.issues = "other-key"
+            other.script = [403]
+        before_model_open = []
+        moved = action in ("move", "background", "restart")
+        if moved or root:
+            browser_url = base + "/?view=fern"
+
+            def ask_to_open(messages):
+                before_model_open.append(opens())
+                return browser_url if action in ("reverse", "query-open", "query-closed") else url
+
+            other.script.append(ask_to_open)
+            if change_query:
+                other.script.append(base + "/?view=rose")
+            elif reopen:
+                other.script.append(url if action == "reverse" else browser_url)
+        other.script.extend(["Summary complete.", "Another summary."])
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, server.issues)
+        if switch:
+            self.sign_in(m, other, other.issues)
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        question = f"Open {url} and summarize it"
+        self.run_item(m, question)
+        counts = []
+        for attempt in range(2 if switch else 1):
+            self.wait(lambda: "Otari turned this down." in pane(), "the refusal", timeout=60)
+            if attempt == 0:
+                self.assertEqual(opens(), 1)
+                if moved:
+                    (folder / "rose.html").write_text("<!doctype html><title>Roses</title>")
+                    m.execute_script("""
+                        window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                            { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+                    """, script_args=[url.replace("fern.html", "rose.html")])
+                    self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"), "the new page")
+                if switch or reopen:
+                    m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+                    self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "the page to close")
+                    self.columns_settled(m)
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+            self.pick_otari(m, other)
+            self.wait(lambda: "Try again" in pane(), "retry after choosing an AI")
+            counts.append(opens())
+            if action in ("background", "restart"):
+                other.script.insert(0, "A second task.")
+                self.run_item(m, "Name a flower")
+                self.wait(lambda: "A second task." in pane(), "another task")
+                if action == "restart":
+                    m = self.restart(m)
+                    self.wait_agent_ready(m)
+                    self.wait(lambda: len(self.rows(m)) == 2, "both tasks")
+                    self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
+                    self.wait(lambda: "A second task." in pane(), "the other task after a restart")
+                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-run]")
+                self.wait(lambda: len(other.script) == 1, "the background answer", timeout=60)
+                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+                self.columns_settled(m)
+            else:
+                self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            if switch and attempt == 0:
+                self.wait(lambda: self.question(m), "sharing consent for another destination")
+                self.assertFalse(any(r["path"].endswith("/chat/completions") for r in other.requests))
+                self.answer_question(m, True)
+        self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
+        counts.append(opens())
+        self.screenshot(m, self._testMethodName + "-retry")
+        calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
+        self.assertEqual(self.requests.count("/?view=rose"), int(change_query), "different query")
+        if moved or root:
+            self.assertEqual(before_model_open, [1], "no automatic open before the AI was asked")
+            self.assertEqual(counts[-1], 2 if reopen else 1, "repeated the model's open")
+        if moved:
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"), "Roses still in place")
+        self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
+        self.wait(lambda: "Another summary." in pane(), "a fresh answer", timeout=60)
+        self.assertEqual(opens(), counts[-1] + 1, "a new request should open it again")
+        expected = 2 if reopen else 1
+        self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
+        self.assertEqual(calls, expected + int(change_query), "open calls in the same task")
+        self.screenshot(m, self._testMethodName)
+
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""
         server = self.stand_in(Scripted)
