@@ -7,7 +7,7 @@
 // state, not the component that shows it.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
-import { HOSTED_OTARI_ADDRESS, otariRequestApi } from "../src/skink/otari/otariAddress.ts";
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS, otariRequestApi } from "../src/skink/otari/otariAddress.ts";
 
 export type Place = "local" | "otari" | "chatgpt";
 
@@ -38,11 +38,16 @@ export interface ChoiceState {
   error: string | null;
 }
 
-/** The Otari server to offer: the last one signed in to, at the address it
- * has now. The saved sign-in itself keeps the old address. */
-export function offeredServer(known: string[]): string {
-  const last = known.at(-1);
-  return last ? new URL(otariRequestApi(last + "/api/v1")).origin : HOSTED_OTARI_ADDRESS;
+/** Only a request to sign in again starts at a particular destination. */
+export function otariStep(server?: string | null): { kind: "hosted" | "custom"; address: string } {
+  const address = server ? new URL(otariRequestApi(server + "/api/v1")).origin : HOSTED_OTARI_ADDRESS;
+  const hosted = address === HOSTED_OTARI_ADDRESS || address === HOSTED_OTARI_EU_ADDRESS;
+  return { kind: hosted ? "hosted" : "custom", address };
+}
+
+/** Offer the last custom server only after the person asks for one. */
+export function customAddress(known: string[]): string {
+  return [...known].reverse().find(server => otariStep(server).kind === "custom") ?? "";
 }
 
 export class ModelChoice {
@@ -111,6 +116,11 @@ export class ModelChoice {
     if (this.#state.working) return;
     this.#at = at;
     this.#set({ asking: true });
+  }
+
+  /** Leaving a failed setup step shouldn't carry its warning to another one. */
+  clearError(): void {
+    if (this.#state.error) this.#set({ error: null });
   }
 
   /** `address` is Otari's server. */

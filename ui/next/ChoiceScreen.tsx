@@ -3,31 +3,34 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
-import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
+import { customAddress, otariStep, type ModelChoice, type Place } from "./choice.ts";
 
-const MAC = navigator.platform.startsWith("Mac");
+const DEVICE = navigator.platform.startsWith("Mac") ? "Mac" : "computer";
+const OTARI = {
+  name: "Otari · Online",
+  intro: "Otari is a service from Mozilla AI that connects Skink to AI models.",
+  needs: "Sign in with an Otari account. You may need credit.",
+};
 
 // The website's own words (skink-web, app/page.tsx).
-// The dialog starts with the focus on the first.
-const PLACES: { place: Place; name: string; needs: string; detail: string }[] = [
+const PLACES: { place: Place; name: string; intro?: string; needs: string; detail: string }[] = [
   {
     place: "otari",
-    name: "Otari",
-    needs: "Choose a server and sign in · No model download",
-    detail: "Your questions, pages and what Skink remembers go to the server you choose.",
+    ...OTARI,
+    detail: "Otari and its AI provider get your questions, page content and relevant memories.",
   },
   {
     place: "local",
-    name: MAC ? "On this Mac" : "On this computer",
-    needs: "5.4 GB download · Needs 16 GB of memory or more",
-    detail: `Skink’s AI runs on your ${MAC ? "Mac" : "computer"}, not on a server.`,
+    name: `On this ${DEVICE}`,
+    needs: "No account needed. About 5.4 GB to download in all. We recommend 16 GB of RAM.",
+    detail: `The AI reads your questions, pages and memories on your ${DEVICE}.`,
   },
   {
     place: "chatgpt",
-    name: "ChatGPT",
-    needs: "Sign in through your browser · Uses your ChatGPT plan",
-    detail: "Your questions, pages and what Skink remembers go to OpenAI.",
+    name: "ChatGPT · Online",
+    needs: "Sign in with a ChatGPT plan that allows access from Skink.",
+    detail: "OpenAI gets your questions, page content and relevant memories.",
   },
 ];
 
@@ -35,28 +38,42 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
 export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers: () => Promise<string[]> }) {
   const state = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
+  const [step, setStep] = useState<ReturnType<typeof otariStep> | null>(null);
 
-  // Otari's server address, once Otari is picked.
-  const [server, setServer] = useState<string | null>(null);
-
-  async function pick(place: Place) {
-    if (place !== "otari") return choice.choose(place);
-    const known = await servers().catch(() => []);
-    setServer(offeredServer(known));
+  function hosted(address: string) {
+    setStep(otariStep(address));
+    void choice.choose("otari", address);
   }
 
-  // A failed sign-in comes back to the address that was typed.
+  function navigate(next: typeof step) {
+    choice.clearError();
+    setStep(next);
+  }
+
+  async function custom() {
+    choice.clearError();
+    const known = await servers().catch(() => []);
+    // Back or Cancel may have ended this visit while the list was loading.
+    setStep(current => current === step ? { kind: "custom", address: customAddress(known) } : current);
+  }
+
+  // Keep the destination through a failed sign-in, but not after leaving.
   useEffect(() => {
-    if (!state.asking && !state.working) setServer(null);
+    if (!state.asking && !state.working) setStep(null);
   }, [state.asking, state.working]);
 
   useEffect(() => {
     if (!state.asking) return ref.current?.close();
     ref.current?.showModal();
     const { at } = choice;
-    if (at?.place === "otari") setServer(offeredServer(at.server ? [at.server] : []));
+    if (at?.place === "otari") setStep(otariStep(at.server));
     else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
   }, [state.asking, choice]);
+
+  const focus = step?.kind === "custom" ? "server" : step?.address === HOSTED_OTARI_EU_ADDRESS ? "eu" : "hosted";
+  useEffect(() => {
+    if (state.asking && step) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${focus}]`)?.focus();
+  }, [state.asking, step?.kind, focus]);
 
   return (
     <dialog
@@ -66,41 +83,57 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       aria-labelledby="skink-choice-title"
       // Escape. Never prevent this one: Firefox then crashes, as it looks for a
       // process that only web pages have (WindowContext::ConsumeHistoryActivation).
-      onCancel={() => {
-        setServer(null);
-        choice.cancel();
-      }}
+      onCancel={() => choice.cancel()}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
-      {server !== null && (
-        <form
-          className="skink-choice-server"
-          onSubmit={event => {
-            event.preventDefault();
-            if (server.trim()) void choice.choose("otari", server.trim());
-          }}
-        >
-          <label>
-            Otari server
-            <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
-          </label>
-          <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
-          <small>Skink opens its sign-in page in this window.</small>
+      {step?.kind === "hosted" && (
+        <div className="skink-choice-server">
+          <strong>{OTARI.name}</strong>
+          <span>{OTARI.intro}</span>
+          <small>{OTARI.needs}</small>
           <div>
-            <button type="submit" data-testid="choice-connect" className="skink-main">
-              Connect
+            <button type="button" data-testid="choice-hosted" className="skink-main" onClick={() => hosted(HOSTED_OTARI_ADDRESS)}>
+              Sign in to Otari
             </button>
             <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => {
-              setServer(null);
-              // This button goes, and the keyboard with it.
+              navigate(null);
               requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[data-testid=choice-otari]")?.focus());
             }}>
               Back
             </button>
           </div>
+          <button type="button" data-testid="choice-eu" className="skink-plain" onClick={() => hosted(HOSTED_OTARI_EU_ADDRESS)}>
+            Use Otari in the EU
+          </button>
+          <button type="button" data-testid="choice-custom" className="skink-plain" onClick={custom}>
+            Use another server
+          </button>
+        </div>
+      )}
+      {step?.kind === "custom" && (
+        <form
+          className="skink-choice-server"
+          onSubmit={event => {
+            event.preventDefault();
+            if (step.address.trim()) void choice.choose("otari", step.address.trim());
+          }}
+        >
+          <label>
+            Otari server
+            <input data-testid="choice-server" spellCheck={false} value={step.address} onChange={event => setStep({ ...step, address: event.target.value })} />
+          </label>
+          <small>Your questions, page content and relevant memories go to this server and its AI provider.</small>
+          <div>
+            <button type="submit" data-testid="choice-connect" className="skink-main" disabled={!step.address.trim()}>
+              Connect
+            </button>
+            <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => navigate(otariStep())}>
+              Back
+            </button>
+          </div>
         </form>
       )}
-      {server === null && PLACES.map(({ place, name, needs, detail }) => (
+      {!step && PLACES.map(({ place, name, needs, intro, detail }) => (
         <button
           key={place}
           type="button"
@@ -108,16 +141,18 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           className="skink-choice-place"
           data-chosen={state.working === place || undefined}
           disabled={state.working !== null}
-          onClick={() => void pick(place)}
+          onClick={() => place === "otari" ? navigate(otariStep()) : void choice.choose(place)}
         >
           <strong>{name}</strong>
+          {intro && <span>{intro}</span>}
           <span>{detail}</span>
           <small>{needs}</small>
         </button>
       ))}
-      {server === null && (
-        <p className="skink-choice-note" data-testid="choice-search">
-          When Skink searches the web, your search words go to a search service.
+      {!step && (
+        <p className="skink-choice-note">
+          <span data-testid="choice-search">Skink can read any page you open. Search words go to a search service.</span><br />
+          All three download about 360 MB for memory. Only “On this {DEVICE}” downloads the AI model.
         </p>
       )}
       {/* A download counts up here, a percent at a time: too much to read out. */}
@@ -130,15 +165,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
         </p>
       )}
       <div className="skink-choice-later">
-        <button
-          type="button"
-          data-testid="choice-cancel"
-          className="skink-plain"
-          onClick={() => {
-            setServer(null);
-            choice.cancel();
-          }}
-        >
+        <button type="button" data-testid="choice-cancel" className="skink-plain" onClick={() => choice.cancel()}>
           Not now
         </button>
       </div>
