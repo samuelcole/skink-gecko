@@ -65,7 +65,7 @@ Most wrong reports came from trusting a summary. Before you pass something on:
 - **Watch disk and memory before starting more work,** and set the floor above the one in `AGENTS.md`, so that there's room to react. Merged worktrees with their own app copies are usually the biggest thing you can clear. Check each one: clean, pushed, nothing running in it, and not needed by a script.
 - **Line up app runs.** Many copies of the app starting at once slow each other into false failures.
 - **Put long tests in the night,** as scripts that need no session: absolute paths, results saved to a file, safe to start again, and first lines that say how long they take and what they use.
-- **Rehearse a night script** at least as far as its first real step. In one night, 3 of about 20 failed only because of a missing folder or import.
+- **Rehearse a night script** at least as far as its first real step. In one night, 3 of about 20 failed because of their setup: a missing folder, a missing import, and an earlier job still running.
 
 ## Long-running helpers
 
@@ -98,11 +98,16 @@ To check that a helper is running, leave your own command out of the search: `pg
 
 ## Talking with the maintainer
 
+[What Skink is, and how to decide](product.md) has their standing decisions. Read it before you bring them a question about words, scope or behavior.
+
 - Lead with what it means for them. Short, plain and warm; no ticket numbers without saying what they are.
 - Bring decisions in one batch, each with a recommendation, and say when nothing is needed.
 - Separate what's proven, what's likely and what's untested. Never turn "no result" into "it works".
 - Quote words people will see exactly, and get a yes to those words.
 - When they mention an idea "for later", save it and leave it there. Don't build ahead of them.
+- Attach drawings to the ticket as pictures, with made-up examples. Files on one computer don't open on a phone.
+- "Pause" means every session: first anything that shows a window, plays sound or uses the microphone, then builds and tests. Start again only when they say so.
+- A decision about the product that will outlast the ticket goes into `product.md`, by a PR. A harness's own memory reaches only that harness.
 - Write their decisions down the same hour, in their own words, on the ticket the next session will read.
 
 ## Where things are written
