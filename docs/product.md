@@ -12,6 +12,8 @@ These save you from asking the same question twice. They don't replace asking: a
 
 The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
 
+A website’s interface is itself human-made source material. Whenever possible, bring people to the original experience and help them use it. A library’s hold form, a restaurant’s menu and a bookstore’s checkout are things people made, too.
+
 **What this looks like.** In *Walden*, a reader can select a passage and press the spiral without typing a question. Skink can bring the relevant passage into view and highlight it. The highlight is Skink’s contribution. The words are Thoreau’s.
 
 Use selection, layout, motion and visible changes on the page to show what changed and whose turn it is. Keep clear labels, explicit consent, warnings, errors and uncertainty. For a purchase, show the actual order and say plainly what the person is agreeing to. Provide equivalent cues for screen readers and reduced motion.
@@ -20,6 +22,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 
 - Can the person get straight to the original work and tell who made it?
 - If we took away the explanatory copy, could someone still tell what just happened and what they can do next?
+- If Skink could accomplish the entire task without generating a single sentence, would we consider that a successful interaction?
 
 [`DESIGN.md`](../DESIGN.md#design-principles) has the same words: change both together.
 
@@ -34,7 +37,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 ## How it behaves
 
 - **The list is how Skink reaches you.** Something proactive may suggest a task, update one or mark that one needs you. If it changes nothing there, Skink stays quiet. It doesn't send messages.
-- **The page is the answer.** This is the third principle at work. When the answer is on the open page, mark it there and keep the chat to a line. The chat adds what the page can't show. Leaving something out is acceptable when the page is there to read; making something up is the worse mistake, so report invented claims first.
+- **The page is the answer.** This is the third principle at work. When the page answers the question, showing the answer can be the entire response. Say something only when it adds something the page cannot show. Silence is never a way to hide something: consent, warnings, errors and uncertainty are still said plainly, and screen readers get an equivalent cue. Leaving something out is acceptable when the page is there to read; making something up is the worse mistake, so report invented claims first.
 - **Every question is a cost.** The aim is that Skink can finish an errand without making you stop. A question holds up only its own task. Make acting safer with checks that stop risky actions, not with more questions.
 - **Trust grows, site by site.** How far Skink may act is one line you move along, from "You drive" to "Do it for me". It isn't a warning or a hidden setting. You can hand over in the middle of an errand and take back at any time, and the page stays where it was. Only the person turns it up.
 - **For now, Skink doesn't type into password or card fields.** Signing in, identity and paying are still to be designed. Don't settle them in passing.

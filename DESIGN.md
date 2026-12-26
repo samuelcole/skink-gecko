@@ -185,6 +185,8 @@ The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're
 
 The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
 
+A website’s interface is itself human-made source material. Whenever possible, bring people to the original experience and help them use it. A library’s hold form, a restaurant’s menu and a bookstore’s checkout are things people made, too.
+
 **What this looks like.** In *Walden*, a reader can select a passage and press the spiral without typing a question. Skink can bring the relevant passage into view and highlight it. The highlight is Skink’s contribution. The words are Thoreau’s.
 
 Use selection, layout, motion and visible changes on the page to show what changed and whose turn it is. Keep clear labels, explicit consent, warnings, errors and uncertainty. For a purchase, show the actual order and say plainly what the person is agreeing to. Provide equivalent cues for screen readers and reduced motion.
@@ -193,6 +195,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 
 - Can the person get straight to the original work and tell who made it?
 - If we took away the explanatory copy, could someone still tell what just happened and what they can do next?
+- If Skink could accomplish the entire task without generating a single sentence, would we consider that a successful interaction?
 
 [What Skink is, and how to decide](docs/product.md) builds on these. The wording here and there is the same: change both together.
 
@@ -294,7 +297,7 @@ The open task's status is also over its reply, and takes the lines it needs: it'
 
 **Finding a completed task.** The box finds them too. When you pause, the ones with those words in their name or in what was said come up under your tasks, below a quiet "Completed". Each has the day, and the words that matched if its name doesn't have them: Completed 2 Dec · Skink said "…marrow of life…". The row has no fill and its name no line through it: they're here to be read. Pointing at one offers Reopen and Remove. Clicking it opens the conversation, and Close leaves it completed. Return still starts a new task. The drawing is `mockups/window/find-completed.html`.
 
-**The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
+**The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. When showing the passage was the whole answer, there's only the quote and the site. No bubbles, names or avatars.
 
 Under the answer is what Skink did, in small quiet type. Steps that worked fold into one line, "Searched the web and opened 3 pages", which opens to show each one. A failed try folds with them once a later one did the same thing. What stays on its own line is a failure nothing made up for, or that isn't clearly made up for, a step you said no to, one that got no answer, one left to you, and the one under way. When Skink does several things on a page in one go, each is a step of its own.
 
@@ -307,7 +310,7 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 - **Skink has the page, and an empty box:** "Stop" and a square on a quiet ground. The line is around the page.
 - **Skink waiting for your answer, and an empty box:** nothing to press, because nothing is under way: the question has its own buttons. The spiral rests, or, if the line is around the page, that rests and there's no button at all. Stop is back as soon as Skink goes on.
 - **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
-- **An empty box, with any other page open:** the same. A press has Skink look at the page and say the one thing on it that matters most to you, or something about the part you've selected. It only reads: it clicks nothing and opens nothing. On a phone the conversation opens for the answer.
+- **An empty box, with any other page open:** the same. A press has Skink look at the page, or at the part you've selected, and show you what matters most to you there. When a highlight answers it, the highlight is the whole response, and Skink writes nothing. It writes only what the page can't show, and says so plainly if it found nothing or isn't sure. It only reads: it clicks nothing and opens nothing. On a phone you stay on the passage when the highlight is the response. The conversation opens only when there's something to read, and an explanation you asked for keeps the passage alongside it. Screen readers hear that a passage is highlighted, and its words.
 - **Otherwise,** with no page: the spiral alone with no ground, and nothing to press.
 
 **The line never closes.** It goes round after its own tail with 9% of the way open, slowly around the page (20 seconds) and in 5.2 seconds round the button, which feels the same at that size. The tail thins out, and round the button it fades too. It rests while Skink waits for you. It's one line: as it leaves one place it comes at the other, in half a second, by the side nearest it, and nothing crosses the reply box. With Reduce Motion it stands still with its gap at the top. The ring for the keyboard is inside the button, closed and still, so the two can't be taken for each other.
