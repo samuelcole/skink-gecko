@@ -2645,6 +2645,12 @@
       font-size: 15px;
     }
 
+    /* A question needs the height more: Deny has to be on show. */
+    & .skink-panel-in:has(.skink-permission) .skink-panel-actions [data-testid="to-list"] {
+      flex: 0 1 auto;
+      white-space: normal;
+    }
+
     & .skink-panel-actions {
       flex: none;
       display: flex;

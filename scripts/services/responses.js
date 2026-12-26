@@ -21,7 +21,6 @@ function input({messages, tools = []}, model) {
 }
 
 async function stream(response, write) {
-  if (!response.ok) throw new Error("ChatGPT request failed");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -99,8 +98,22 @@ export function serveResponses(account, send) {
         controller.abort();
       }
     }, 1000);
-    send(asked, signal).then(response => stream(response, write))
-      .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
+    // A heartbeat may already have committed HTTP 200. Send just the
+    // refusal status, never OpenAI's response body, in the error frame.
+    const fail = status => {
+      const frame = {error:"ChatGPT unavailable"};
+      if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
+      write("data: " + JSON.stringify(frame) + "\n\n");
+    };
+    send(asked, signal).then(response => {
+      if (response.ok) return stream(response, write);
+      response.body?.cancel().catch(() => {});
+      fail(response.status);
+    }).catch(error => {
+      // Discovery can also be rate-limited. Its other errors say nothing
+      // about this account: only the token exchange can refuse renewal.
+      fail(error?.status === 429 ? 429 : error?.refusalStatus);
+    })
       .finally(() => {
         clearInterval(watch);
         open.delete(controller);

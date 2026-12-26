@@ -14,6 +14,8 @@ The parts of this page that mention **Session History**, **Manage providers…**
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
 
+If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. If the service refuses the request or reaches a limit, you can choose another AI instead.
+
 ## Manage saved chats
 
 Open **Session History** to rename a chat with the pencil or delete it with the trash button. Confirm the chat name before deleting. Closing a chat keeps its transcript. Deleting removes the stored transcript from the selected provider on this machine and leaves separate memory entries alone. If the agent cannot save the change, the original chat remains available.
@@ -443,7 +445,7 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
 
-In the new UI, Skink can use a control only while the page it read is in front. If a popup takes its place while Skink is asking to use a control, Skink stops that turn. A background task can find a passage and highlight it when you return.
+In the new UI, Skink can use a control only while the page it read is in front. If a popup takes its place while Skink is asking to use a control, Skink stops that turn. A background task can ask to use a control on its own page, and acts only once you open it. A background task can find a passage and highlight it when you return.
 
 In the new UI, a page you use is yours. Once you click, type, scroll with the wheel or trackpad, or touch in a task's page while Skink is working on that task, Skink doesn't open another page there, highlight anything, or run the site's own tools, except ones the site marks as only reading. That lasts until you send the task another message, or say yes to one of Skink's permission questions. If you click or type in the page while the question is up, a yes doesn't count: you may have done it yourself, so Skink leaves it to you. Scrolling to look around is fine. It can still read the page and search, and it's told what you did and on which site and path, so it can say why it stopped. What you did before your message doesn't count, and one task's page doesn't hold another's. Dragging the scroll bar isn't noticed yet.
 
