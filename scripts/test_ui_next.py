@@ -12307,8 +12307,15 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=add-input]').value"),
                   "the search box to clear")
+        url = self.two_pages() + "/a.html"
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[url])
+        self.wait(lambda: m.execute_script(self.PAGE)["at"] == url, "the completed task's page")
+        browser = lambda: m.execute_script("return window.skinkPaneHost.selected()?.browserId")
+        original = browser()
+        self.assertIsNotNone(original)
         decline("Name a tree")
         self.wait(reading, "back to the completed task")
+        self.wait(lambda: browser() == original, "its original page, not a reload")
         time.sleep(0.6)  # screenshot after the conversation fades in
 
     def test_a_first_task_runs_on_otari(self):

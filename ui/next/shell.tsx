@@ -1815,7 +1815,7 @@ function useListState(list: TaskList | null): ListState {
  * moves. Once a place is picked, the task opens. After a no you're back where
  * you were, and the task waits in the list. A task that was already open when
  * it asked stays open. */
-function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice): ListState {
+function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) {
   const { asking, working } = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const before = useRef({ list, state: now });
   const held = useRef<{ id: string; step: "question" | "signing" | "retry" } | null>(null);
@@ -1839,7 +1839,12 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice):
   }, [refused, list, was]);
   // Once the task has opened, keep its live list (and pages) even if
   // sign-in fails. The earlier screen only tells us where to go back to.
-  return held.current?.step === "question" ? was : now;
+  return {
+    state: held.current?.step === "question" ? was : now,
+    // A completed task isn't in items. Keep its pages until we know
+    // whether we're going back to it.
+    returningTo: held.current ? was.visiting : null,
+  };
 }
 
 /** On screen from the first frame, before `agent` exists: guarded inside,
@@ -1892,7 +1897,7 @@ function ListScreen({
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
   const trouble = useContext(Trouble);
-  const state = useUnmoved(list, useListState(list), choice);
+  const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
@@ -1918,12 +1923,13 @@ function ListScreen({
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const sessions = [...state.items, ...(state.visiting ? [state.visiting] : [])].map(pagesOf);
+    const visiting = state.visiting ?? returningTo;
+    const sessions = [...state.items, ...(visiting ? [visiting] : [])].map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
-  }, [wire, state.items, state.visiting]);
+  }, [wire, state.items, state.visiting, returningTo]);
   const motionRef = useRef<{ middle: boolean; arrives: string | undefined; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
