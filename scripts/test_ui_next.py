@@ -16290,6 +16290,62 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_retry_keeps_the_open_page(self):
+        self.retry_after_open(close=False)
+
+    def test_retry_after_closing_the_page_and_switching_ai(self):
+        self.retry_after_open(close=True)
+
+    def retry_after_open(self, close):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "fern.html").write_text("<!doctype html><title>Ferns</title><p>Keep the soil damp.</p>")
+        url = self.pages_server(folder) + "/fern.html"
+        opens = lambda: self.requests.count("/fern.html")
+        server = self.stand_in(Scripted)
+        server.issues = "chat-key"
+        server.script = [403]
+        other = self.stand_in(Scripted) if close else server
+        if close:
+            other.issues = "other-key"
+            other.script = [403]
+        other.script.extend(["Summary complete.", "Another summary."])
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, server.issues)
+        if close:
+            self.sign_in(m, other, other.issues)
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        question = f"Open {url} and summarize it"
+        self.run_item(m, question)
+        counts = []
+        for attempt in range(2 if close else 1):
+            self.wait(lambda: "Otari turned this down." in pane(), "the refusal", timeout=60)
+            if attempt == 0:
+                self.assertEqual(opens(), 1)
+                if close:
+                    m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+                    self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "the page to close")
+                    self.columns_settled(m)
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+            self.pick_otari(m, other)
+            self.wait(lambda: "Try again" in pane(), "retry after choosing an AI")
+            counts.append(opens())
+            self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            if close and attempt == 0:
+                self.wait(lambda: self.question(m), "sharing consent for another destination")
+                self.assertFalse(any(r["path"].endswith("/chat/completions") for r in other.requests))
+                self.answer_question(m, True)
+        self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
+        counts.append(opens())
+        self.screenshot(m, self._testMethodName + "-retry")
+        self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
+        self.wait(lambda: "Another summary." in pane(), "a fresh answer", timeout=60)
+        self.assertEqual(opens(), counts[-1] + 1, "a new request should open it again")
+        self.assertEqual(counts, [1, 1, 1] if close else [1, 1], "retry reopened the page")
+
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""
         server = self.stand_in(Scripted)
