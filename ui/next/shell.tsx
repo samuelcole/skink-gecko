@@ -1815,22 +1815,36 @@ function useListState(list: TaskList | null): ListState {
  * moves. Once a place is picked, the task opens. After a no you're back where
  * you were, and the task waits in the list. A task that was already open when
  * it asked stays open. */
-function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice): ListState {
+function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) {
   const { asking, working } = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const before = useRef({ list, state: now });
-  const held = useRef<string | null>(null);
+  const held = useRef<{ id: string; step: "question" | "signing" | "retry" } | null>(null);
   const id = now.open;
   if (before.current.list !== list || id === null || id === before.current.state.open) held.current = null;
-  else if (asking && now.modelWaiting.includes(id)) held.current = id;
-  // Neither waiting nor refused: there's an AI now, and it's on its way.
-  else if (held.current !== id || (!asking && (working || !(now.modelWaiting.includes(id) || now.runErrors[id])))) held.current = null;
-  const refused = held.current !== null && !asking && !!now.runErrors[held.current];
+  else if (asking && now.modelWaiting.includes(id)) {
+    if (held.current?.id !== id) held.current = { id, step: "question" };
+    else if (held.current.step === "signing") held.current.step = "retry";
+  } else if (held.current?.id !== id) held.current = null;
+  else if (working === "otari") held.current.step = "signing";
+  // Closing the page ends sign-in without asking again. Only Not now on
+  // the original question or a retry takes us back.
+  else if (held.current.step === "signing" || working || !(now.modelWaiting.includes(id) || now.runErrors[id])) held.current = null;
+  const refused = held.current !== null && !asking && !working && !!now.runErrors[held.current.id];
   if (held.current === null) before.current = { list, state: now };
   const was = before.current.state;
   useLayoutEffect(() => {
-    if (refused) void list?.show(was.open);
+    if (!refused || !list) return;
+    const previous = itemOf(list.getSnapshot(), was.open) ?? was.visiting;
+    void list.show(previous?.identifier ?? null, previous ?? undefined);
   }, [refused, list, was]);
-  return held.current === null ? now : was;
+  // Once the task has opened, keep its live list (and pages) even if
+  // sign-in fails. The earlier screen only tells us where to go back to.
+  return {
+    state: held.current?.step === "question" ? was : now,
+    // A completed task isn't in items. Keep its pages until we know
+    // whether we're going back to it.
+    returningTo: held.current ? was.visiting : null,
+  };
 }
 
 /** On screen from the first frame, before `agent` exists: guarded inside,
@@ -1883,7 +1897,7 @@ function ListScreen({
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
   const trouble = useContext(Trouble);
-  const state = useUnmoved(list, useListState(list), choice);
+  const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
@@ -1909,12 +1923,13 @@ function ListScreen({
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const sessions = [...state.items, ...(state.visiting ? [state.visiting] : [])].map(pagesOf);
+    const visiting = state.visiting ?? returningTo;
+    const sessions = [...state.items, ...(visiting ? [visiting] : [])].map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
-  }, [wire, state.items, state.visiting]);
+  }, [wire, state.items, state.visiting, returningTo]);
   const motionRef = useRef<{ middle: boolean; arrives: string | undefined; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");

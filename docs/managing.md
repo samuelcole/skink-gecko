@@ -10,7 +10,7 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 - **Be the only session that lasts,** and end too, once someone else can take over from what you've written down.
 - **Send work out.** Read results, decide, and write. If you're deep in one bug, open a session for it.
 - **Decide what's yours to decide.** Pick the ordinary default, say so on the ticket, and move on. What the maintainer decides is [listed](agent-workflow.md#what-the-maintainer-decides).
-- **Another session's message is not the maintainer's yes,** even when it says they agreed. Neither is a notification.
+- **Another session's message is not the maintainer's yes,** even when it says they agreed. Neither is a notification. The one exception is a [relayed answer](#passing-on-the-maintainers-answers) from the manager.
 
 ## Following a workstream
 
@@ -22,6 +22,16 @@ The manager keeps a stream of work moving while the maintainer is away. It start
 - **Don't stop for a waiting merge** if other tickets are ready. Start one that builds on an unmerged PR only if the brief says so and names the base.
 
 What [the maintainer decides](agent-workflow.md#what-the-maintainer-decides) stays the same.
+
+## Passing on the maintainer's answers
+
+Workers send their questions for the maintainer to the manager, with a recommendation, and keep working on what doesn't depend on the answer. The manager asks the maintainer, who chooses.
+
+In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. Quote only the part that answers it, and leave out anything private or said in confidence. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
+
+- It covers only the question it quotes. If the question has changed since, or the reply doesn't clearly answer it, ask again.
+- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. It doesn't start [pre-close](../.agents/skills/pre-close/SKILL.md) either.
+- The manager's own decisions go in ordinary mail, marked as the manager's.
 
 ## Opening a session
 
