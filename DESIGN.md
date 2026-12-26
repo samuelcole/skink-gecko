@@ -177,6 +177,25 @@ Skink's site has [its own design](https://github.com/samuelcole/skink-web/blob/m
 
 The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're pictures of the design, not code to copy. Open `index.html#start`, or any name listed in `screens.js`, and `choice.html#choice`, `#otari`, `#signin`, `#waiting`, `#failed` or `#otarifailed`. Add `-dark` for dark. The people, shops and sites in them are made up, and the sign-in page is a stand-in, not Otari's own. The *Walden* text is in the public domain.
 
+## Design principles
+
+1. **Skink is not human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
+2. **The value is in what humans have made.** The humanity is in the source material. Keep the original work and the people who made it visible.
+3. **Skink’s job is to show you what humans have made.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
+
+The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
+
+**What this looks like.** In *Walden*, a reader can select a passage and press the spiral without typing a question. Skink can bring the relevant passage into view and highlight it. The highlight is Skink’s contribution. The words are Thoreau’s.
+
+Use selection, layout, motion and visible changes on the page to show what changed and whose turn it is. Keep clear labels, explicit consent, warnings, errors and uncertainty. For a purchase, show the actual order and say plainly what the person is agreeing to. Provide equivalent cues for screen readers and reduced motion.
+
+**When you review** a design, or an answer Skink gives, ask:
+
+- Can the person get straight to the original work and tell who made it?
+- If we took away the explanatory copy, could someone still tell what just happened and what they can do next?
+
+[What Skink is, and how to decide](docs/product.md) builds on these. The wording here and there is the same: change both together.
+
 ## Colors
 
 - **Mat:** the whole window. There is only one surface.
@@ -361,7 +380,7 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 ## Do's and Don'ts
 
 - Do leave room empty.
-- Do write like a person: short, plain, about what you wanted.
+- Do write short and plain, about what you wanted.
 - Don't add a panel, card, divider, badge or second accent color.
 - Don't use sparkles, robots or glowing effects to mean AI.
 - Don't make it look like a website. It's an app, and the website is inside it.

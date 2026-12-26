@@ -4,6 +4,25 @@ The maintainer's standing decisions about the product, for anyone choosing words
 
 These save you from asking the same question twice. They don't replace asking: a change to what pages can reach, to memory or to permissions is still [the maintainer's](agent-workflow.md#what-the-maintainer-decides).
 
+## Design principles
+
+1. **Skink is not human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
+2. **The value is in what humans have made.** The humanity is in the source material. Keep the original work and the people who made it visible.
+3. **Skink’s job is to show you what humans have made.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
+
+The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
+
+**What this looks like.** In *Walden*, a reader can select a passage and press the spiral without typing a question. Skink can bring the relevant passage into view and highlight it. The highlight is Skink’s contribution. The words are Thoreau’s.
+
+Use selection, layout, motion and visible changes on the page to show what changed and whose turn it is. Keep clear labels, explicit consent, warnings, errors and uncertainty. For a purchase, show the actual order and say plainly what the person is agreeing to. Provide equivalent cues for screen readers and reduced motion.
+
+**When you review** a design, or an answer Skink gives, ask:
+
+- Can the person get straight to the original work and tell who made it?
+- If we took away the explanatory copy, could someone still tell what just happened and what they can do next?
+
+[`DESIGN.md`](../DESIGN.md#design-principles) has the same words: change both together.
+
 ## What it is
 
 - **A user agent, not a browser with an agent in it.** The agent is the product, and the web page is where it acts. It should also be a good plain browser.
@@ -15,7 +34,7 @@ These save you from asking the same question twice. They don't replace asking: a
 ## How it behaves
 
 - **The list is how Skink reaches you.** Something proactive may suggest a task, update one or mark that one needs you. If it changes nothing there, Skink stays quiet. It doesn't send messages.
-- **The page is the answer.** When the answer is on the open page, mark it there and keep the chat to a line. The chat adds what the page can't show. Leaving something out is acceptable when the page is there to read; making something up is the worse mistake, so report invented claims first.
+- **The page is the answer.** This is the third principle at work. When the answer is on the open page, mark it there and keep the chat to a line. The chat adds what the page can't show. Leaving something out is acceptable when the page is there to read; making something up is the worse mistake, so report invented claims first.
 - **Every question is a cost.** The aim is that Skink can finish an errand without making you stop. A question holds up only its own task. Make acting safer with checks that stop risky actions, not with more questions.
 - **Trust grows, site by site.** How far Skink may act is one line you move along, from "You drive" to "Do it for me". It isn't a warning or a hidden setting. You can hand over in the middle of an errand and take back at any time, and the page stays where it was. Only the person turns it up.
 - **For now, Skink doesn't type into password or card fields.** Signing in, identity and paying are still to be designed. Don't settle them in passing.
@@ -45,7 +64,8 @@ The agent holds everything about the person: tasks, permissions, memories and pr
 
 ## Words
 
-- **Skink is never a person.** No face, backstory, feelings or friendship. Fixed text never says "I", "me" or "my" for Skink: "That page didn't open."
+- **Nothing in the words or pictures makes Skink a person.** No human face or voice, backstory, feelings, favorites or friendship. Text we write never says "I", "me" or "my" for Skink: "That page didn't open." A model's own answer may still say "I opened the page", but never "I missed you".
+- **Credit people by name** when the source does: who wrote it, and who reads it aloud.
 - **Keep it light.** Avoid job-like words such as "working" and "processing". Say what happened, and name the site: "Skink left fellside.example to you."
 - **Show before you tell.** Try the line, the position or the weight before adding a label. If a control needs a sentence to explain it, look at the control again.
 - **Say what happens, not which service does it.** "Web searches still go online." Names people choose or sign in to are fine. Whatever you write has to be true.
