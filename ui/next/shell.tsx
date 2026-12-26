@@ -783,7 +783,7 @@ function Composer({
     if (fresh === freshSeenRef.current) return;
     freshSeenRef.current = fresh;
     if (disabled || !input) return;
-    if (over) {
+    if (over && address !== null) {
       setOver(false);
       input.blur();
       return;
@@ -1215,6 +1215,7 @@ function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
 }
 
 function Row({
+  returning,
   item,
   state,
   list,
@@ -1224,6 +1225,7 @@ function Row({
   asking,
   setAsking,
 }: {
+  returning: boolean;
   item: Item;
   state: ListState;
   list: TaskList;
@@ -1261,10 +1263,10 @@ function Row({
   useEffect(() => {
     // Opened to add something, or being looked at: it stays, and the five
     // seconds start again after that, not from when it was completed.
-    if (!done || busy || disabled || open || pointed || focused) return;
+    if (!done || busy || disabled || open || returning || pointed || focused) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, busy, disabled, open, pointed, focused, id, list]);
+  }, [done, busy, disabled, open, returning, pointed, focused, id, list]);
 
   // On a Mac, pressing a button or a circle with the mouse leaves the keyboard
   // where it was. Whoever does that isn't using it here any more, and a task
@@ -1541,7 +1543,11 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
   );
 }
 
+type Reading = { up: boolean | null; earlier: boolean; news: boolean };
+
 function Conversation({
+  initial,
+  reading,
   item,
   state,
   agent,
@@ -1552,6 +1558,8 @@ function Conversation({
   setPermissionRequest,
   shareAsked,
 }: {
+  initial: Reading | null;
+  reading: { current: Reading };
   item: Item;
   state: ListState;
   agent: Agent;
@@ -1593,7 +1601,7 @@ function Conversation({
   // open it. It starts open when Skink brought the page to answer you: the
   // answer is there. A page you opened yourself has the window, and Skink waits.
   const page = usePageAddress();
-  const [chosen, setUp] = useState<boolean | null>(null);
+  const [chosen, setUp] = useState(initial?.up ?? null);
   const yours = onlyAddress(itemName(item)) !== null && view.turns.length < 2;
   const up = chosen ?? !yours;
   const holder = usePageHolder();
@@ -1604,8 +1612,8 @@ function Conversation({
   const canGoOn = !canHandBack && !busy && item.state === "open" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
   // With nothing to go on with, a press has it look at the page on show.
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
-  const [earlier, setEarlier] = useState(false);
-  const [news, setNews] = useState(false);
+  const [earlier, setEarlier] = useState(initial?.earlier ?? false);
+  const [news, setNews] = useState(!yours && !trouble && !!initial?.news);
   const bar = narrow && page !== null;
   const asking = busy && item.status === "waiting";
   const working = busy && state.running === id && !asking;
@@ -1615,6 +1623,9 @@ function Conversation({
   const hadPageRef = useRef(false);
   if (onPage) hadPageRef.current = true;
   const away = bar && !up;
+  useLayoutEffect(() => {
+    reading.current = { up: bar ? up : null, earlier, news };
+  }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
   const openLink = useCallback((url: string) => {
     setUp(false);
@@ -1649,7 +1660,7 @@ function Conversation({
     if (!asking) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       const at = document.activeElement;
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || (at && at !== document.documentElement)) return;
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || (at && at !== document.documentElement)) return;
       event.preventDefault();
       list.stop(id);
     };
@@ -1658,8 +1669,11 @@ function Conversation({
   }, [asking, list, id]);
   usePageEnd(sectionRef, bar, up);
   usePagePress(bar && up, putAway);
+  // On return the page can arrive one render after its conversation.
+  const hadBar = useRef(false);
   useEffect(() => {
-    if (!bar) setUp(null);
+    if (!bar && hadBar.current) setUp(null);
+    hadBar.current = bar;
   }, [bar]);
   useLayoutEffect(() => {
     // The box had the keyboard, and it's going. A page keeps it if it has it.
@@ -1678,10 +1692,10 @@ function Conversation({
   }, [away]);
   const wasBusyRef = useRef(busy);
   useEffect(() => {
-    if (!away) setNews(false);
-    else if (wasBusyRef.current && !busy && !yours && !trouble) setNews(true); // your own page is no answer
+    if (bar && up) setNews(false);
+    else if (away && wasBusyRef.current && !busy && !yours && !trouble) setNews(true); // your own page is no answer
     wasBusyRef.current = busy;
-  }, [away, busy, yours, trouble]);
+  }, [bar, up, away, busy, yours, trouble]);
   // The list is out of sight in a narrow window, so the way to it says when
   // another task wants you.
   const others = state.items?.filter(other => other !== item && other.state === "open") ?? [];
@@ -1716,7 +1730,7 @@ function Conversation({
       data-holder={holder?.who}
       aria-labelledby={headingId}
       onKeyDown={event => {
-        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (!busy && !(bar && up)) return;
         event.preventDefault();
         // Words in the box stay there. While Skink waits for an answer there's
@@ -1871,6 +1885,68 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) 
   };
 }
 
+/** On a narrow screen New task takes the same route as ‹ List. Remember
+ * which task to go back to, including how far its conversation was open. */
+function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState) {
+  const narrow = useNarrow();
+  const reading = useRef<Reading>({ up: null, earlier: false, news: false });
+  const [back, setBack] = useState<{ item: Item; reading: Reading } | null>(null);
+  const [fresh, setFresh] = useState<number | undefined>(undefined);
+  const onNew = useCallback(() => {
+    if (narrow && open && list) {
+      setBack({ item: open, reading: reading.current });
+      void list.show(null);
+    }
+    setFresh(count => (count ?? 0) + 1);
+  }, [narrow, open, list]);
+  useLayoutEffect(() => {
+    if (open || !narrow || (back && state.removing.includes(back.item.identifier))) setBack(null);
+    else if (back && back.reading.up === false && !back.reading.news && state.unseen.includes(back.item.identifier)) {
+      setBack({ ...back, reading: { ...back.reading, news: true } });
+    }
+  }, [open, narrow, back, state.removing, state.unseen]);
+  const wasNarrow = useRef(narrow);
+  useLayoutEffect(() => {
+    // Keep the new-task box in reach, but leave address edits with their page.
+    if (!wasNarrow.current && narrow && open) {
+      const box = document.querySelector("[data-testid=add]");
+      if (box?.hasAttribute("data-over") || (!paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
+    }
+    wasNarrow.current = narrow;
+  }, [narrow, open, onNew]);
+  useEffect(() => {
+    const mac = navigator.platform.startsWith("Mac");
+    function goBack() {
+      if (!back || !list) return;
+      const previous = itemOf(list.getSnapshot(), back.item.identifier);
+      if (previous || back.item.state === "archived") void list.show(back.item.identifier, back.item);
+      else setBack(null);
+    }
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || document.querySelector("dialog:modal")) return;
+      if (back) goBack();
+      else onNew();
+    }
+    // A row being edited gets Escape first.
+    function onEscape(event: globalThis.KeyboardEvent) {
+      if (!back || event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog:modal")) return;
+      event.preventDefault();
+      if (!event.repeat) goBack();
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", onEscape);
+    };
+  }, [back, list, onNew]);
+  return { fresh, onNew, back, reading };
+}
+
 /** On screen from the first frame, before `agent` exists: guarded inside,
  * not skipped by a conditional mount, so no hook here runs conditionally. */
 function ListScreen({
@@ -1887,8 +1963,6 @@ function ListScreen({
   memoryHidden,
   replaceAgent,
   held,
-  fresh,
-  onNew,
   choosing,
   model,
 }: {
@@ -1908,11 +1982,6 @@ function ListScreen({
   replaceAgent: () => Promise<void>;
   /** Replies on their way from one agent to the next, by item id. */
   held: () => Record<string, string>;
-  /** Changes on New Task (Command-T): the box takes the keyboard fresh,
-   * rather than selecting a page's address the way a plain click would. */
-  fresh: number | undefined;
-  /** Does what Command-T does. */
-  onNew: () => void;
   /** Skink's own AI: in the box's own footer with nothing open, the
    * window's left corner otherwise (DESIGN.md, "Components"). */
   choosing: ChoiceState;
@@ -1923,6 +1992,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
+  const { fresh, onNew, back, reading } = useNewTask(list, open, state);
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
@@ -1947,13 +2017,13 @@ function ListScreen({
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const visiting = state.visiting ?? returningTo;
+    const visiting = state.visiting ?? returningTo ?? (back?.item.state === "archived" ? back.item : null);
     const sessions = [...state.items, ...(visiting ? [visiting] : [])].map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
-  }, [wire, state.items, state.visiting, returningTo]);
+  }, [wire, state.items, state.visiting, returningTo, back]);
   const motionRef = useRef<{ middle: boolean; arrives: string | undefined; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
@@ -2059,6 +2129,7 @@ function ListScreen({
   const row = (item: Item) => list && (
     <Row
       key={item.identifier}
+      returning={back?.item.identifier === item.identifier}
       item={item}
       state={state}
       list={list}
@@ -2070,7 +2141,8 @@ function ListScreen({
     />
   );
   const asking = state.items?.find(item => item.status === "waiting" && item !== open);
-  const address = usePageAddress();
+  const pageAddress = usePageAddress();
+  const address = back && !open ? null : pageAddress;
   // Half of the page's own address isn't words.
   const typed = address && !/\s/.test(draft) && addressOver(address, draft) ? "" : draft;
   useUnsent(agent?.client ?? null, { new: typed, items: together(held(), together(list?.unsent() ?? {}, replies)) }, saved => {
@@ -2223,6 +2295,8 @@ function ListScreen({
           <div className="skink-pane-root">
             <Conversation
               key={open.identifier}
+              reading={reading}
+              initial={back?.item.identifier === open.identifier ? back.reading : null}
               item={open}
               state={state}
               agent={agent}
@@ -2393,27 +2467,6 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
     [agent, ready],
   );
 
-  // New Task (Command-T, Control-T elsewhere): DESIGN.md, "A new task" —
-  // the same box, in the same place, with the list still there. undefined
-  // until the first press, so Composer's own effect (below) never fires on
-  // mount. Counts rather than toggles: a second press while the box is
-  // already fresh must still take the keyboard back, say from the page.
-  const [fresh, setFresh] = useState<number | undefined>(undefined);
-  const newTask = useCallback(() => setFresh(count => (count ?? 0) + 1), []);
-  useEffect(() => {
-    const mac = navigator.platform.startsWith("Mac");
-    function onKeyDown(event: globalThis.KeyboardEvent) {
-      const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
-      event.preventDefault();
-      event.stopPropagation();
-      // Settings and the question about the AI cover the box.
-      if (!event.repeat && !document.querySelector("dialog:modal")) newTask();
-    }
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [newTask]);
-
   return (
     <div id="skink-next-shell" className="skink-pane-root" data-goose-version={version}>
       <p className="skink-visually-hidden">Skink {version}</p>
@@ -2467,8 +2520,6 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             memoryHidden={!!choosing.working || (!!choosing.error && !choosing.asking)}
             replaceAgent={replaceAgent}
             held={held}
-            fresh={fresh}
-            onNew={newTask}
             choosing={choosing}
             model={model}
           />

@@ -4362,6 +4362,196 @@ class UINext(unittest.TestCase):
                          "the circles line up with the box's edge, not further in")
         self.screenshot(m, f"{self._testMethodName}-3-tasks")
 
+    def test_new_task_in_a_narrow_window(self):
+        self.narrow_new_task(page=False)
+
+    def test_new_task_from_a_narrow_page(self):
+        self.narrow_new_task(page=True)
+
+    def narrow_new_task(self, page):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        box, reply = "[data-testid=add-input]", "[data-testid=composer-input]"
+        shortcut = (Keys.META if MAC else Keys.CONTROL) + "t"
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        document_id = lambda: m.execute_script("return window.skinkPaneHost.selected()?.browsingContext.currentWindowGlobal?.innerWindowId")
+
+        def resize(width):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width} px")
+
+        def on_list(draft):
+            self.wait(lambda: m.execute_script("""
+                const field = document.querySelector('[data-testid=add-input]'), r = field.getBoundingClientRect();
+                return document.activeElement === field && field.value === arguments[0] &&
+                    field.selectionStart === 0 && field.selectionEnd === field.value.length &&
+                    r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth &&
+                    r.top > innerHeight / 2 && r.bottom <= innerHeight &&
+                    document.elementFromPoint(r.x+r.width/2, r.y+r.height/2) === field &&
+                    !document.querySelector('[data-testid=conversation]') && !window.skinkPaneHost.selected();
+            """, script_args=[draft]), "the list alone, the visible box focused and its words selected")
+            self.assertEqual(len(self.rows(m)), 1)
+
+        resize(390)
+        if page:
+            folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            (folder / "a.html").write_text("<!doctype html><title>Notes</title><h1>Notes</h1>")
+            url = f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html"
+            self.run_item(m, f"open {url}")
+            self.wait(lambda: bar() == "away" and m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Notes", "the page")
+            original = document_id()
+            self.assertIsNotNone(original)
+            # Press the page while idle. During a turn a press can take the page back from Skink.
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "opening turn finished")
+            self.press_page(m)
+            self.wait(lambda: m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"), "page has the keyboard")
+            self.new_task_key(m)
+            on_list("")
+            self.new_task_key(m)
+            self.wait(lambda: bar() == "away" and document_id() == original, "back to the same page")
+            self.real_click(m, "[data-testid=bar]")
+            self.real_type(m, reply, "ask before acting" + Keys.ENTER)
+        else:
+            self.run_item(m, "ask before acting")
+        self.wait(lambda: (self.data_root / "held").exists(), "the running turn")
+        self.real_type(m, reply, "half a reply")
+        if page:
+            self.real_click(m, "[data-testid=put-away]")
+            # Back to page gives the bar focus on the next frame, after it appears.
+            self.wait(lambda: bar() == "away" and m.execute_script("return document.activeElement?.dataset.testid === 'bar'"), "page alone")
+        for i, via in enumerate(("escape", "shortcut", "row")):
+            if i == 1:
+                (self.data_root / "go").touch()
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the same turn goes on to ask")
+            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[i % 2])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(i % 2), "theme")
+            if page and i == 1:
+                self.real_click(m, "[data-testid=earlier]")
+            self.real_type(m, "[data-testid=bar]" if page and not i else reply, shortcut)
+            on_list("another task" if i else "")
+            time.sleep(0.5)  # Let the list and the box finish fading in for the picture.
+            self.screenshot(m, f"{self._testMethodName}-{via}-list")
+            if not i:
+                self.real_type(m, box, "another task")
+            if via == "row":
+                self.real_click(m, "[data-testid=item-open]")
+            else:
+                self.real_type(m, box, Keys.ESCAPE if via == "escape" else shortcut)
+            self.wait(lambda: self.rows(m)[0]["open"], "back to the task")
+            if page:
+                self.wait(lambda: bar() == ("up" if i else "away"), "same page view")
+                self.assertEqual(document_id(), original, "no reload")
+                if i:
+                    self.assertTrue(m.execute_script("return !!document.querySelector('[data-earlier]')"), "still showing earlier turns")
+                if not i:
+                    self.real_click(m, "[data-testid=bar]")
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value") == "half a reply", "reply kept")
+            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=next]')"))
+            if i:
+                self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+                self.assertFalse((self.data_root / "reply").exists())
+            time.sleep(0.5)
+            self.screenshot(m, f"{self._testMethodName}-{via}-back")
+        resize(1280)
+        self.real_click(m, "[data-testid=new-task]")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'add-input'"), "wide box")
+        resize(390)
+        on_list("another task")
+        resize(1280)
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'add-input' && document.activeElement.value === 'another task'"), "still typing on the list")
+
+    def test_new_task_distinguishes_the_address(self):
+        # Let the opening turn finish while the list is showing.
+        agent = SCRIPTED_AGENT.replace('open_page(text.split(" ", 1)[1])', '''
+            open_page(text.split(" ", 1)[1])
+            for _ in range(300):
+                if os.path.exists(data + "/go"): break
+                time.sleep(0.05)''')
+        m = self.run_app(ui_next=True, agent=agent)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        url = self.serve_notice_pages()[0]
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=bar]')"), "page")
+        self.new_task_key(m)
+        self.wait(lambda: not self.rows(m)[0]["open"], "list")
+        (self.data_root / "go").touch()
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "opening finished")
+        self.new_task_key(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=bar]')"), "back to the page")
+        with self.subTest(case="opening alone isn't an answer"):
+            self.assertFalse(m.execute_script("return !!document.querySelector('.skink-bar-dot')"))
+        m.set_window_rect(width=1280, height=800)
+        self.real_click(m, "[data-testid=add-input]")
+        self.real_type(m, "[data-testid=add-input]", url + "#section")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "narrow again")
+        time.sleep(0.5)
+        self.assertTrue(self.rows(m)[0]["open"], "editing an address isn't New task")
+
+    def test_new_task_keeps_unread_answers(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        self.run_item(m, f"open {self.serve_notice_pages()[0]}")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=bar]')"), "page")
+        self.real_click(m, "[data-testid=bar]")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "held").exists(), "running")
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'bar'"), "bar focused")
+        for first in (True, False):  # An answer that comes while away, then one already marked.
+            self.new_task_key(m)
+            self.wait(lambda: not self.rows(m)[0]["open"], "list")
+            if first:
+                (self.data_root / "go").touch()
+                self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "answer")
+            self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+            self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-bar-dot')"), "unread answer on the bar")
+
+    def test_new_task_keeps_the_return_task(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        self.run_item(m, "say hello")
+        self.wait(lambda: (self.data_root / "held").exists(), "running")
+        self.new_task_key(m)
+        self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'composer-input'"), "reply focused")
+        m.execute_script("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', repeat:true, bubbles:true}))")
+        (self.data_root / "go").touch()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.textContent.includes('hello')"), "held Escape did not stop the answer")
+
+    def test_new_task_keeps_a_completed_task(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        (self.data_root / "go").touch()
+        self.run_item(m, "say hello")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"), "answer")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "done", "completed")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.rows(m)[0]["open"], "reading the completed task")
+        self.new_task_key(m)
+        self.real_click(m, "[data-testid=add-input]")
+        time.sleep(5.5)  # Longer than a completed row normally stays.
+        self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+        self.wait(lambda: any(row["open"] for row in self.rows(m)), "back to the completed task")
+
+    def new_task_key(self, m):
+        m.execute_script("""
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
+            const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+            const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
+            tip.keydown(modifier);
+            tip.keydown(t);
+            tip.keyup(t);
+            tip.keyup(modifier);
+        """, script_args=["Meta" if MAC else "Control"])
+
     def test_new_task_opens_the_box_fresh_over_a_page(self):
         """Command-T (Control-T elsewhere), with a page already open: the
         list stays on the left, and the box opens to its own full shape,
@@ -4400,16 +4590,7 @@ class UINext(unittest.TestCase):
             "return document.querySelector('[data-testid=add]').getBoundingClientRect().height")
 
         def new_task():
-            m.execute_script("""
-                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
-                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
-                const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
-                const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
-                tip.keydown(modifier);
-                tip.keydown(t);
-                tip.keyup(t);
-                tip.keyup(modifier);
-            """, script_args=["Meta" if MAC else "Control"])
+            self.new_task_key(m)
 
         def box_state():
             return m.execute_script("""
