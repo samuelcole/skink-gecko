@@ -537,7 +537,7 @@ def listed(query):
     return [{**i, **({} if has(i, "text") else {"match": {"role": "assistant", "text": i["chat"]}})}
             for i in items if i["state"] == "archived" and (has(i, "text") or has(i, "chat"))]
 print("skink-agent 0.2.0", flush=True)
-items = []
+items = json.load(open(data + "/items.json")) if os.path.exists(data + "/items.json") else []
 item_seq = 0
 offers = [{"identifier": f"g{i}", "source": "first_day", "created_at": "", **o} for i, o in enumerate(
     json.load(open(data + "/suggestions")) if os.path.exists(data + "/suggestions") else [])]
@@ -4366,10 +4366,13 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         box = "[data-testid=add-input]"
-        self.real_type(m, box, "draft")
-        self.real_type(m, box, (Keys.META if MAC else Keys.CONTROL) + "t")
-        self.wait(lambda: m.execute_script("const b = document.activeElement; return b.value?.slice(b.selectionStart, b.selectionEnd)") == "draft", "selected at home")
-        self.real_type(m, box, Keys.BACK_SPACE)
+        for width in (390, 1280):
+            m.set_window_rect(width=width, height=820)
+            self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
+            self.real_type(m, box, "draft")
+            self.real_type(m, box, (Keys.META if MAC else Keys.CONTROL) + "t")
+            self.wait(lambda: m.execute_script("const b = document.activeElement; return b.value?.slice(b.selectionStart, b.selectionEnd)") == "draft", "selected at home")
+            self.real_type(m, box, Keys.BACK_SPACE)
         self.run_item(m, f"open {url}")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
         grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
@@ -4462,6 +4465,14 @@ class UINext(unittest.TestCase):
             "return document.querySelector('[data-testid=address]')?.textContent"), "the address back", timeout=5)
         self.assertIn(f"127.0.0.1:{server.server_port}", m.execute_script(
             "return document.querySelector('[data-testid=address]').textContent"))
+
+        # New task ends address editing, even when the box already had focus.
+        self.real_click(m, box)
+        self.real_type(m, box, "Lunch")
+        new_task()
+        self.wait(lambda: box_state()["over"], "over the address edit")
+        self.real_type(m, box, url + Keys.ESCAPE)
+        self.assertEqual(box_state()["value"], url, "even address-shaped words stay")
 
     def test_a_page_with_no_task_sends_the_list_to_the_left(self):
         """A link from another app opens beside the list, with no task. The
@@ -9642,6 +9653,28 @@ class UINext(unittest.TestCase):
          "status": "idle", "sessionId": "s94", "finished_at": "2025-01-09T12:00:00Z"},
     ]
 
+    def test_stop_a_reply_to_a_completed_task(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "pottery")
+        self.wait(lambda: m.execute_script(self.FOUND), "the completed task")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "the conversation")
+        self.real_type(m, "[data-testid=composer-input]", "say Not this." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation] [data-testid=item-stop]')"), "reply waiting")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "closed")
+        self.rows_settled(m)
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=found] [data-testid=item-stop]')"), "Stop stays with the reply")
+        self.real_click(m, "[data-testid=found] [data-testid=item-stop]")
+        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.real_type(m, "[data-testid=add-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
+        self.add_item(m, "say Just this.")
+        prompts = self.data_root / "prompts.log"
+        self.wait(lambda: prompts.exists() and "Just this." in prompts.read_text(), "model ready")
+        self.assertEqual(prompts.read_text().splitlines(), ["say Just this."])
+
     def test_when_completed_tasks_appear(self):
         item = {**self.COMPLETED[2], "text": "café-12345 日本語 한글 かな"}
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": [item]})
@@ -11013,7 +11046,7 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):
         """The service can take a minute to start. Meanwhile messages are
-        answered and tasks completed, and what was said is remembered after."""
+        answered and items removed, and what was said is remembered after."""
         m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -11024,10 +11057,13 @@ class UINext(unittest.TestCase):
         print(f"two answers after {time.monotonic() - started:.1f} s", flush=True)
         self.complete_item(m, ":nth-child(1 of [data-testid=item])")
         self.wait(lambda: len(self.rows(m)) == 1, "the first item to go")
+        self.real_type(m, "[data-testid=add-input]", "Plan a desk")
+        self.remove_item(m)
+        self.wait(lambda: not m.execute_script(self.FOUND), "deleted before memory started")
         self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
         self.assertEqual(self.facts(), [])
         self.wait_memory(m, "installed", 60)
-        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one task is complete")
+        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
