@@ -2,6 +2,7 @@
 # Exercise the packager with a small local agent instead of building llama.cpp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+repo=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/gecko/scripts" "$tmp/agent"
@@ -84,7 +85,7 @@ fi
 
 # Only the ordinary build shares. Overrides compile locally even with --shared.
 if [ "$(uname)" = Darwin ]; then
-  (unset CPATH CXXFLAGS; build second-2b)
+  (unset CPATH CXXFLAGS; build second-2b --shared)
   rm -rf ../gecko/.agent-build
   (unset CPATH CXXFLAGS; build second-2b --shared)
   test ! -e ../gecko/.agent-build
@@ -152,7 +153,7 @@ if [ "$(uname)" = Darwin ]; then
   # any build-agent.sh run does on Darwin, win or lose the queue.
   # build-agent.sh's own output-dir argument is relative to its repo root
   # (it cd's there itself), not to the caller's cwd, so pass it absolute.
-  SKINK_AGENT_PLACE=bypass ../gecko/scripts/build-agent.sh "$tmp/other" > "$tmp/other.log" 2>&1
+  SKINK_AGENT_PLACE=bypass ../gecko/scripts/build-agent.sh "$tmp/other" --shared > "$tmp/other.log" 2>&1
   test -x "$tmp/other/skink-agent"
   touch "$tmp/agent.held2.go" # release the hold, so build2 can take the place next
   wait "$hold_pid" 2>/dev/null || true
@@ -179,13 +180,16 @@ fi
 # Keep the real-tool tests above for flags and the macOS deployment target.
 if [ "$(uname)" = Darwin ]; then
   export PROBE="$tmp/toolchain"
-  mkdir -p "$PROBE"/{tools,other-cmake,unrelated,alternates,sdk}
+  mkdir -p "$PROBE"/{tools,caller,unrelated,sdk}
   export PROBE_XCRUN=$(command -v xcrun)
+  # Use a private fixed path so these probes never replace system tools.
+  sed 's|^    shared_path=.*|    shared_path="$PROBE/tools:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"|' \
+    "$repo/scripts/build-agent.sh" > "$tmp/gecko/scripts/build-agent.sh"
   cat > "$PROBE/tools/cmake" <<'SH'
 #!/bin/bash
 case $1 in
-  --version) echo 'cmake version 4.0.0' ;;
-  -S) echo configure >> "$PROBE/configures" ;;
+  --version) cat "$PROBE/cmake.version" ;;
+  -S) printf '%s\n' "$PATH" >> "$PROBE/configures" ;;
   --build) ;;
   --install)
     mkdir -p "$6/bin"
@@ -194,21 +198,15 @@ case $1 in
   *) exit 1 ;;
 esac
 SH
-  cp "$PROBE/tools/cmake" "$PROBE/other-cmake/cmake"
-  cat > "$PROBE/tools/cc" <<'SH'
-#!/bin/bash
-cat "$PROBE/compiler.version"
-SH
-  cp "$PROBE/tools/cc" "$PROBE/tools/c++"
+  cp "$PROBE/tools/cmake" "$PROBE/caller/cmake"
   cat > "$PROBE/tools/xcrun" <<'SH'
 #!/bin/bash
 if [[ $1 == --show-sdk-path ]]; then echo "$PROBE/sdk"; else exec "$PROBE_XCRUN" "$@"; fi
 SH
-  printf '#!/bin/sh\nexit 99\n' > "$PROBE/alternates/samu"
-  chmod +x "$PROBE"/{tools/*,other-cmake/cmake,alternates/samu}
-  echo 'compiler version 1' > "$PROBE/compiler.version"
+  chmod +x "$PROBE"/{tools/*,caller/cmake}
+  echo 'cmake version 4.0.0' > "$PROBE/cmake.version"
   echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
-  probe_path="$PROBE/tools:$PATH"
+  probe_path="$PROBE/caller:$PROBE/tools:$PATH"
   probe_build() {
     env -i HOME="$HOME" PATH="$1" TMPDIR="${TMPDIR:-/tmp}" PROBE="$PROBE" PROBE_XCRUN="$PROBE_XCRUN" \
       SKINK_SLOT_ROOT="$SKINK_SLOT_ROOT" SKINK_AGENT_SOURCE="$SKINK_AGENT_SOURCE" \
@@ -224,23 +222,25 @@ SH
   }
   probe_build "$probe_path" --shared
   expect_configures 1 'cold build configures'
-  probe_build "$PROBE/unrelated:$probe_path:$PROBE/alternates" --shared
-  expect_configures 0 'unrelated PATH change, including unused samu, reuses the finished agent'
-  echo 'compiler version 2' > "$PROBE/compiler.version"
+  check "$PROBE/tools:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$(tail -1 "$PROBE/configures")" 'shared configure gets the fixed PATH after the queue'
+  probe_build "$PROBE/unrelated:$probe_path" --shared
+  expect_configures 0 'unrelated PATH change reuses the finished agent'
+  echo 'cmake version 4.0.1' > "$PROBE/cmake.version"
   probe_build "$probe_path" --shared
-  expect_configures 1 'compiler version change configures'
+  expect_configures 1 'CMake version change configures'
   echo 'SDK version 2' > "$PROBE/sdk/SDKSettings.plist"
   probe_build "$probe_path" --shared
   expect_configures 1 'SDK update at the same path configures'
-  probe_build "$PROBE/other-cmake:$probe_path" --shared
-  expect_configures 1 'different cmake at the same version configures'
   probe_build "$probe_path" '' SKINK_SHARED_AGENT=1
   expect_configures 1 'non-shared build configures even with the old sharing variable set'
+  check "$probe_path" "$(tail -1 "$PROBE/configures")" 'standalone keeps the caller PATH'
   entries=$(ls "$SKINK_SLOT_ROOT/agents")
   probe_build "$probe_path" --shared ASMFLAGS=-g
   probe_build "$probe_path" --shared ASMFLAGS=-g
   expect_configures 2 'assembler flags bypass the finished cache'
   check "$entries" "$(ls "$SKINK_SLOT_ROOT/agents")" 'assembler overrides do not seed the finished cache'
+  check "$probe_path" "$(tail -1 "$PROBE/configures")" 'override keeps the caller PATH'
+  cp "$repo/scripts/build-agent.sh" "$tmp/gecko/scripts/"
 
   # The same relative name can resolve to different toolchains in two trees.
   mkdir -p "$tmp/peer/scripts"
@@ -252,6 +252,25 @@ SH
   CMAKE_TOOLCHAIN_FILE=../../../../custom.cmake ../peer/scripts/build-agent.sh bin --shared > "$tmp/peer.log"
   check second-7b "$(../gecko/relative/skink-agent)" 'first relative toolchain configures'
   check second-8b "$(../peer/bin/skink-agent)" 'relative toolchain files in different trees do not share'
+
+  # Force fresh real configures. CMake may prefer c++ beside cc, and may
+  # discover a CURL package in a prefix derived from PATH. Neither caller
+  # prefix is allowed to affect what the shared build actually selects.
+  echo 'find_package(CURL REQUIRED)' >> CMakeLists.txt
+  pin
+  mkdir -p "$tmp/discovery"/{front,pair,prefix/bin,prefix/lib/cmake/CURL}
+  ln -s /usr/bin/cc "$tmp/discovery/pair/cc"
+  printf '#!/bin/sh\nexit 88\n' > "$tmp/discovery/front/c++"
+  cp "$tmp/discovery/front/c++" "$tmp/discovery/pair/c++"
+  chmod +x "$tmp/discovery/"{front,pair}/c++
+  echo 'message(FATAL_ERROR "caller-selected CURL config")' > "$tmp/discovery/prefix/lib/cmake/CURL/CURLConfig.cmake"
+  for paths in "$tmp/discovery/front" "$tmp/discovery/front:$tmp/discovery/pair" "$tmp/discovery/prefix/bin"; do
+    rm -rf ../gecko/.agent-build "$SKINK_SLOT_ROOT/agents"
+    PATH="$paths:$PATH" build second-2b --shared
+    shared_name=$(ls "$SKINK_SLOT_ROOT/agents")
+    check "${discovery_key:-$shared_name}" "$shared_name" 'caller PATH changes neither CMake selection nor the key'
+    discovery_key=$shared_name
+  done
 fi
 
 # A failed readiness check must leave the previous executable intact.

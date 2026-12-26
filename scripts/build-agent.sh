@@ -39,18 +39,30 @@ command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 os=$(uname)
 shareable= overrides=("")
 if [[ $os == Darwin ]]; then
-  shareable=1
+  [[ ${2:-} != --shared ]] || shareable=1
   # Only the ordinary toolchain shares. Check caller settings before adding
   # the deployment and availability flags below. Never print their values.
   while IFS= read -r name; do
     case $name in
       CC | CXX | ASM | OBJC | OBJCXX | CFLAGS | CXXFLAGS | ASMFLAGS | OBJCFLAGS | OBJCXXFLAGS | CPPFLAGS | LDFLAGS | \
       SDKROOT | DEVELOPER_DIR | TOOLCHAINS | CPATH | C_INCLUDE_PATH | CPLUS_INCLUDE_PATH | OBJC_INCLUDE_PATH | \
-      LIBRARY_PATH | DYLD_* | LD_PRELOAD | CMAKE_* | PKG_CONFIG* | CURL_*)
+      LIBRARY_PATH | DYLD_* | LD_PRELOAD | CMAKE_* | PKG_CONFIG* | PkgConfig_ROOT | CURL_*)
         shareable=
         overrides+=("$name=${!name}") ;;
     esac
   done < <(compgen -e | LC_ALL=C sort)
+  if [[ -n $shareable ]]; then
+    # CMake searches PATH for packages as well as executables. Share only
+    # builds that actually configure and compile with the same search path.
+    shared_path=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    if PATH="$shared_path" command -v cmake >/dev/null && PATH="$shared_path" command -v ninja >/dev/null &&
+       sdk=$(PATH="$shared_path" xcrun --show-sdk-path) &&
+       [[ -f $sdk/SDKSettings.plist || -f $sdk/SDKSettings.json ]]; then
+      export PATH="$shared_path"
+    else
+      shareable=
+    fi
+  fi
 fi
 
 apply_macos_flags() {
@@ -64,55 +76,13 @@ apply_macos_flags() {
   done
 }
 
-identify_tools() {
-  local tool path version
-  for tool in "$@"; do
-    case $tool in
-      */*) path=$tool ;;
-      *) path=$(type -P -- "$tool") || return 1 ;;
-    esac
-    [[ $path == /* ]] || path="$PWD/$path"
-    version=$("$path" --version) && [[ -n $version ]] || return 1
-    tools+=("$path" "$version")
-  done
-}
-
-ninja_on_path() {
-  # Match CMakeNinjaFindMake's NAMES_PER_DIR search on the default PATH.
-  local rest="$PATH:" dir name
-  while [[ $rest == *:* ]]; do
-    dir=${rest%%:*}; rest=${rest#*:}
-    for name in ninja-build ninja samu; do
-      if [[ -f ${dir:-.}/$name && -x ${dir:-.}/$name ]]; then
-        printf '%s\n' "${dir:-.}/$name"
-        return
-      fi
-    done
-  done
-  return 1
-}
-
-# CMake uses the bare xcrun SDK when there is no explicit sysroot. Check
-# that we know the ordinary toolchain before permitting any shared access.
-if [[ -n $shareable ]]; then
-  tools=()
-  if ! { ninja=$(ninja_on_path) && [[ ${ninja##*/} == ninja ]] &&
-         identify_tools cmake "$ninja" cc c++ &&
-         clang=$(xcrun --find clang) && [[ -x $clang ]] &&
-         clang_version=$(xcrun clang --version) && [[ -n $clang_version ]] &&
-         sdk=$(xcrun --show-sdk-path) &&
-         [[ -f $sdk/SDKSettings.plist || -f $sdk/SDKSettings.json ]]; }; then
-    shareable=
-  fi
-fi
-
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({
   # Hash the flags CMake will get, but keep the caller's environment intact
   # for a queue re-exec so our own flags aren't mistaken for overrides.
   if [[ $os == Darwin ]]; then apply_macos_flags; fi
-  printf '%s\0' "${options[@]}" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
+  printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
     "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \
@@ -121,21 +91,20 @@ key=$({
   if [[ -f ${CMAKE_TOOLCHAIN_FILE-} ]]; then
     shasum -a 256 "$CMAKE_TOOLCHAIN_FILE" || exit 1
   fi
+  printf '%s\0' "${overrides[@]}"
+  cmake --version || exit 1
   uname -m || exit 1
-  if [[ -n $shareable ]]; then
-    printf '%s\0' "${tools[@]}"
-    for tool in xcrun ar ld ranlib nm strip install_name_tool otool objdump pkg-config; do
-      printf '%s\0' "$(type -P "$tool" || true)"
-    done
-    # The SDK path can be unversioned, so include settings behind it.
-    printf '%s\n' "$clang" "$clang_version"
-    printf '%s\0' "$sdk"
-    for settings in "$sdk/SDKSettings.plist" "$sdk/SDKSettings.json"; do
-      if [[ -f $settings ]]; then shasum -a 256 "$settings" || exit 1; fi
-    done
-  else
-    printf '%s\0' "$PATH" "${overrides[@]}"
-    cmake --version || exit 1
+  if [[ $os == Darwin ]]; then
+    if [[ -n $shareable ]]; then
+      # The default SDK's path can be unversioned.
+      printf '%s\0' shared "$sdk"
+      for settings in "$sdk/SDKSettings.plist" "$sdk/SDKSettings.json"; do
+        if [[ -f $settings ]]; then shasum -a 256 "$settings" || exit 1; fi
+      done
+    else
+      xcrun --show-sdk-path || exit 1
+    fi
+    xcrun clang --version || exit 1
   fi
 } | shasum -a 256 | cut -d' ' -f1)
 
@@ -144,7 +113,7 @@ key=$({
 # builds compile locally even if their caller also uses the shared cache.
 agents="${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}/agents"
 shared="$agents/$revision-$key"
-if [[ -n $shareable && ${2:-} == --shared && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
+if [[ -n $shareable && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
   mkdir -p "$1"
   tmp=$(mktemp "$1/.agent.XXXXXX")
   # Another session may clear it away just now; then compile.
