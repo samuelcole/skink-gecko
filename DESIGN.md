@@ -376,7 +376,7 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 
 **When an answer stops early,** what was written stays, and the chat says why. One that ran out of room says "This answer was cut short." with Go on by the message box, which sends those words. When an online AI's service says no, the line by the box names the AI: "Otari didn't accept your key." with Sign in again, or "Otari turned this down." with Choose another AI. A key that any other AI didn't accept gets Choose another AI too, since that's where its sign-in is. After another choice, Try again sends what was turned down. The service's own words never show.
 
-**Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it.
+**Notices** are short lines over the bottom of the page, for something that happened there. They leave after 8 seconds. One about a failure stays until you dismiss it. Of the three lines, at most two show failures, leaving room for a new notice. The second failure in a task counts any more that follow.
 
 **The picture while Skink opens** is the only illustration, and it shows only while Skink is really loading. It's never held on screen for effect.
 
