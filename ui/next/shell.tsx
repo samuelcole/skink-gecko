@@ -50,6 +50,7 @@ const STILL_CANT = "Skink’s AI still can’t start. Download Skink again from 
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 /** Either of those in the one short line a bar has. Opened, it says it in full. */
 const STOPPED = "Skink stopped. Reopen it.";
+const STILL_OPENING = "Still opening…";
 
 function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries: number): string {
   switch (phase) {
@@ -1102,6 +1103,8 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   }
   // A page to look at: there's nothing to start.
   if (!item.sessionId && typedAddress(name) !== null) return null;
+  // Try again resends the last message. Let the person see it first.
+  if (item.sessionId && list.opening(item.sessionId)) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
@@ -1543,6 +1546,7 @@ function Conversation({
   const trouble = useContext(Trouble);
   const next = state.next[id];
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  const opening = item.sessionId && list.opening(item.sessionId) && !view.turns.length;
   /** Writing back closes the question, whatever it's about: nothing it asked
    * for is done, and Skink answers the message next. Called once the message
    * is in line, so the turn can't end with nothing after it. */
@@ -1551,7 +1555,7 @@ function Conversation({
   };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
