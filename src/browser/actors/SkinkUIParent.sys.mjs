@@ -1936,7 +1936,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (load) params.mcpServers = [];
           if (!add && !this.allows(msg.method, params)) {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
-              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
+              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink" } }) });
             return;
           }
           if (msg.method.startsWith("_goose/unstable/")) {

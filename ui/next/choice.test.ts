@@ -9,6 +9,7 @@ import { ModelChoice, offeredServer, type Place } from "./choice.ts";
 function setup() {
   const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
   const cancelled: Place[] = [];
+  const over: string[] = [];
   const choice = new ModelChoice({
     choose(place, progress) {
       const end = Promise.withResolvers<boolean>();
@@ -16,8 +17,10 @@ function setup() {
       return end.promise;
     },
     cancel: place => void cancelled.push(place),
+    ready: () => void over.push("ready"),
+    stayed: () => void over.push("stayed"),
   });
-  return { choice, calls, cancelled };
+  return { choice, calls, cancelled, over };
 }
 
 test("tasks started before there's a model share one question and its answer", async () => {
@@ -30,6 +33,23 @@ test("tasks started before there's a model share one question and its answer", a
   await chosen;
   assert.deepEqual(await Promise.all([first, second]), [true, true]);
   assert.equal(choice.getSnapshot().asking, false);
+});
+
+test("ChatGPT's question stays until its sign-in page is in this window", async () => {
+  const { choice, calls } = setup();
+  const answer = choice.ask();
+  const chosen = choice.choose("chatgpt");
+  assert.equal(choice.getSnapshot().asking, true);
+  calls[0].progress("Waiting for you to sign in");
+  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", error: null });
+  calls[0].end.reject(new Error("Couldn't sign in."));
+  await chosen;
+  assert.equal(choice.getSnapshot().asking, true);
+  calls.length = 0;
+  const again = choice.choose("chatgpt");
+  calls[0].end.resolve(true);
+  await again;
+  assert.equal(await answer, true);
 });
 
 test("a download closes the question, reports progress, and holds later tasks too", async () => {
@@ -177,4 +197,26 @@ test("signing in again waits for what's already under way", async () => {
   assert.deepEqual([choice.getSnapshot().asking, choice.getSnapshot().working, choice.at], [false, "local", null]);
   calls[0].end.resolve(true);
   await chosen;
+});
+
+test("it's told when there won't be another AI after all, and not while the question is up", async () => {
+  const { choice, calls, over } = setup();
+  choice.change();
+  void choice.choose("local");
+  choice.cancel();
+  assert.deepEqual(over.splice(0), ["stayed"], "cancelled");
+  const failed = choice.choose("otari");
+  calls[1]!.end.reject(new Error("Couldn't sign in."));
+  await failed;
+  assert.deepEqual(over.splice(0), [], "it can be tried again");
+  choice.cancel();
+  assert.deepEqual(over.splice(0), ["stayed"], "Not now");
+  const download = choice.choose("local");
+  calls[2]!.end.reject(new Error("The download stopped."));
+  await download;
+  assert.deepEqual(over.splice(0), ["stayed"], "a download that broke off");
+  const chosen = choice.choose("local");
+  calls[3]!.end.resolve(true);
+  await chosen;
+  assert.deepEqual(over, ["ready"]);
 });
