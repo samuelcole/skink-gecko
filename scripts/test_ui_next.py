@@ -3710,11 +3710,18 @@ class UINext(unittest.TestCase):
             return {height: Math.round(frame.height), site: [site.top - frame.top, site.bottom - frame.top], under: below && [below.top - frame.top, below.bottom - frame.top], needs: up ? parseFloat(getComputedStyle(box.querySelector("textarea")).lineHeight) : 0};
         """)
         problems = []
-        def check(where, zoom, height):
+        back_positions = {}
+        def check(where, zoom, height, width=390):
             m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
             time.sleep(0.8)
-            self.screenshot(m, f"{self._testMethodName}-{where}-{zoom}".replace(" ", "-"))
+            self.screenshot(m, f"{self._testMethodName}-{width}-{where}-{zoom}".replace(" ", "-"))
             now = lines()
+            if where.startswith("open"):
+                # Enabling Show earlier must not shift Back to page.
+                left = m.execute_script("return document.querySelector('[data-testid=put-away]').getBoundingClientRect().left")
+                before = back_positions.setdefault((width, zoom), left)
+                if abs(before - left) > 1:
+                    problems.append(f"{where}, {width}px, text x{zoom}: Back to page moved from {before} to {left}")
             if zoom == 1 and now["height"] != height:
                 problems.append(f"{where}: {now['height']} px high, not {height}")
             under = now["under"]
@@ -3729,6 +3736,25 @@ class UINext(unittest.TestCase):
                     return range.getBoundingClientRect();
                 };
                 const box = document.querySelector("[data-testid=conversation]"), wrong = [];
+                if (box.dataset.bar === "up") {
+                    const list = box.querySelector("[data-testid=to-list]");
+                    const label = document.createRange();
+                    label.selectNodeContents(list.firstChild);
+                    if (label.getClientRects().length > 1) wrong.push("‹ List wraps");
+                    const field = box.querySelector("textarea");
+                    if (!field.value) {
+                        // Measure the hint as text in an identical box, without typing into the draft.
+                        const probe = field.cloneNode();
+                        probe.style.position = "absolute";
+                        probe.style.width = getComputedStyle(field).width;
+                        probe.style.height = getComputedStyle(field).height;
+                        probe.value = field.placeholder;
+                        field.after(probe);
+                        if (!probe.value || probe.scrollHeight > field.clientHeight + 1)
+                            wrong.push(`${probe.value} needs ${probe.scrollHeight}px, has ${field.clientHeight}px`);
+                        probe.remove();
+                    }
+                }
                 const buttons = [...box.querySelectorAll("button:not(.skink-bar-open)")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}) && el.getBoundingClientRect().height);
                 const around = [...box.querySelectorAll(".skink-bar-site, .skink-bar-note, textarea")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}));
                 for (const button of buttons) {
@@ -3745,14 +3771,22 @@ class UINext(unittest.TestCase):
                 return wrong;
             """)
             if cut:
-                problems.append(f"{where}, text x{zoom}: {cut}")
+                problems.append(f"{where}, {width}px, text x{zoom}: {cut}")
+
+        def check_hint(where):
+            for zoom in (1, 1.5, 2):
+                check(where, zoom, 56)
+            # At 320px the hint can take three lines.
+            self.look(m, 320, 800)
+            check(where, 2, 56, 320)
+            self.look(m, 390, 800)
+
         for zoom in (1, 1.5, 2):
             check("away", zoom, 48)
         m.execute_script("window.browsingContext.textZoom = 1")
         self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the bar to open")
-        for zoom in (1, 1.5, 2):
-            check("open", zoom, 56)
+        check_hint("open")
         m.execute_script("window.browsingContext.textZoom = 1")
         self.real_type(m, "[data-testid=composer-input]", "say Which gate is open")
         self.real_click(m, "[data-testid=put-away]")
@@ -3768,8 +3802,7 @@ class UINext(unittest.TestCase):
         (self.data_root / "go").unlink()  # Skink works until it's back
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-does=stop]')"), "Stop")
-        for zoom in (1, 1.5, 2):
-            check("open while Skink works", zoom, 56)
+        check_hint("open while Skink works")
         m.execute_script("window.browsingContext.textZoom = 1")
         self.real_click(m, "[data-testid=put-away]")
         self.wait(lambda: bar() == "away", "the page while Skink works")
