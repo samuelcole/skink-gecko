@@ -16588,14 +16588,21 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_retry_can_open_a_closed_page_when_the_model_asks(self):
         self.retry_after_open("reopen")
 
+    def test_retry_recognizes_the_browser_spelling_first(self):
+        self.retry_after_open("reverse")
+
+    def test_retry_can_open_a_different_query(self):
+        self.retry_after_open("query")
+
     def retry_after_open(self, action):
         switch = action == "close"
+        reopen = action in ("reopen", "reverse", "query")
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        page = "index.html" if action == "reopen" else "fern.html"
+        page = "index.html" if reopen else "fern.html"
         (folder / page).write_text("<!doctype html><title>Ferns</title><p>Keep the soil damp.</p>")
         base = self.pages_server(folder)
-        url = base + ("?view=fern" if action == "reopen" else "/fern.html")
-        opens = lambda: self.requests.count("/?view=fern" if action == "reopen" else "/fern.html")
+        url = base + ("?view=fern" if reopen else "/fern.html")
+        opens = lambda: self.requests.count("/?view=fern" if reopen else "/fern.html")
         server = self.stand_in(Scripted)
         server.issues = "chat-key"
         server.script = [403]
@@ -16605,13 +16612,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             other.script = [403]
         before_model_open = []
         moved = action in ("move", "background", "restart")
-        if moved or action == "reopen":
+        if moved or reopen:
+            browser_url = base + "/?view=fern"
+
             def ask_to_open(messages):
                 before_model_open.append(opens())
-                return url
+                return browser_url if action == "reverse" else url
+
             other.script.append(ask_to_open)
-            if action == "reopen":
-                other.script.append(base + "/?view=fern")  # same URL as the browser reports it
+            if reopen:
+                other.script.append({"reopen": browser_url, "reverse": url,
+                                     "query": base + "/?view=rose"}[action])
         other.script.extend(["Summary complete.", "Another summary."])
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, server.issues)
@@ -16635,7 +16646,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                             { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
                     """, script_args=[url.replace("fern.html", "rose.html")])
                     self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"), "the new page")
-                if action in ("close", "reopen"):
+                if switch or reopen:
                     m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
                     self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "the page to close")
                     self.columns_settled(m)
@@ -16667,7 +16678,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
-        if moved or action == "reopen":
+        if moved or reopen:
             self.assertEqual(before_model_open, [1], "no automatic open before the AI was asked")
             self.assertEqual(counts[-1], 1 if moved else 2, "repeated the model's open")
         if moved:
@@ -16675,9 +16686,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
         self.wait(lambda: "Another summary." in pane(), "a fresh answer", timeout=60)
         self.assertEqual(opens(), counts[-1] + 1, "a new request should open it again")
-        expected = 2 if action == "reopen" else 1
+        expected = 2 if reopen else 1
         self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
-        self.assertEqual(calls, expected, "open calls in the same task")
+        self.assertEqual(self.requests.count("/?view=rose"), int(action == "query"))
+        self.assertEqual(calls, expected + int(action == "query"), "open calls in the same task")
         self.screenshot(m, self._testMethodName)
 
     def test_trying_again_sends_the_last_message(self):
