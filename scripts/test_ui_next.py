@@ -960,6 +960,18 @@ class Scripted(StandIn):
         step = self.server.script.pop(0) if self.server.script else "Asked once too often."
         if callable(step):
             step = step(json.loads(self.server.requests[-1]["body"])["messages"])
+        if step is None:  # connection lost before a response
+            self.close_connection = True
+            return
+        if isinstance(step, dict) and "billing" in step:
+            code = step["billing"]
+            self.send_response(402)
+            self.send_header("Otari-Error-Code", code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"code": code, "detail": "private-billing-detail",
+                                         "error": {"code": code, "message": "private-billing-detail"}}).encode())
+            return
         if isinstance(step, int):
             return self.send_error(step)
         delta = {"content": step}
@@ -16570,6 +16582,82 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_otari_credit_refusal(self):
+        server = self.stand_in(Scripted)
+        server.issues = "chat-key"  # choosing this service again checks /models
+        server.script = [401, 429, None, 402, {"billing": "pricing_required"},
+                         "Bread and cheese.", {"billing": "insufficient_funds"}, "A blanket."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        sent = lambda: [json.loads(r["body"])["messages"] for r in server.requests if r["path"].endswith("/chat/completions")]
+        for index, message in enumerate(("Otari needs you to sign in again.", "Otari turned this down because of a request limit.",
+                                         "This didn't work. Try again.", "Otari turned this down.", "Otari turned this down.")):
+            self.run_item(m, f"Name a flower for garden {index}")
+            self.wait(lambda: message in pane(), message, timeout=60)
+            self.assertNotIn("credit", pane())
+            self.assertNotIn("private-billing-detail", pane())
+        self.run_item(m, "What should I pack for a picnic?")
+        self.wait(lambda: "Bread and cheese." in pane(), "the first answer")
+        self.real_type(m, "[data-testid=composer-input]", "What do I sit on?" + Keys.ENTER)
+        self.wait(lambda: "Otari says there isn't enough credit for this request." in pane(), "a credit refusal")
+        self.assertIn("Choose another AI", pane())
+        self.assertNotIn("private-billing-detail", pane())
+        time.sleep(1)  # let the list and reply button finish moving
+        self.screenshot(m, self._testMethodName)
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Try again" in pane(), "retry after choosing the same account")
+        self.assertEqual(len(sent()), 7, "no automatic retry")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        self.wait(lambda: "A blanket." in pane(), "the follow-up answered")
+        self.assertEqual(len(sent()), 8)
+        self.assertIn("Bread and cheese.", json.dumps(sent()[-1]))
+        self.assertIn("What do I sit on?", json.dumps(sent()[-1][-1]))
+        self.assertNotIn("private-billing-detail", (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
+
+    def test_credit_refusal_names_the_service_that_took_the_turn(self):
+        server = self.stand_in(Scripted)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def refuse(messages):
+            release.wait(60)
+            return {"billing": "insufficient_funds"}
+
+        server.script = [refuse]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.run_item(m, "Name a fern")
+        self.wait(lambda: len(self.chats(server)) == 1, "Otari to receive the request")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "the default to change")
+        release.set()
+        self.wait(lambda: "Otari says there isn't enough credit for this request." in m.execute_script(self.CONVERSATION),
+                  "the refusal to name the original service")
+        self.assertEqual(m.execute_script("""
+            const {chatRoute} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [name] = Services.prefs.getBranch("skink.chatRoute.").getChildList("");
+            const record = chatRoute(name);
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            return [record.route.provider, record.byDefault, fixture.requests.length];
+        """), ["Otari", True, 0])
+
+    def test_credit_retry_keeps_the_open_page(self):
+        self.retry_after_open("credit")
+
     def test_retry_keeps_the_open_page(self):
         self.retry_after_open("keep")
 
@@ -16613,7 +16701,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         opens = lambda: self.requests.count("/?view=fern" if root else "/fern.html")
         server = self.stand_in(Scripted)
         server.issues = "chat-key"
-        server.script = [403]
+        server.script = [{"billing": "insufficient_funds"} if action == "credit" else 403]
         other = self.stand_in(Scripted) if switch else server
         if switch:
             other.issues = "other-key"
@@ -16645,7 +16733,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.run_item(m, question)
         counts = []
         for attempt in range(2 if switch else 1):
-            self.wait(lambda: "Otari turned this down." in pane(), "the refusal", timeout=60)
+            refusal = "Otari says there isn't enough credit for this request." if action == "credit" else "Otari turned this down."
+            self.wait(lambda: refusal in pane(), "the refusal", timeout=60)
+            if action == "credit":
+                self.columns_settled(m)
+                self.screenshot(m, self._testMethodName + "-refused")
             if attempt == 0:
                 self.assertEqual(opens(), 1)
                 if moved:

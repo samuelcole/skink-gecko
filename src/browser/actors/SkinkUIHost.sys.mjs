@@ -1333,7 +1333,12 @@ export function connect(window) {
             }
             // The person can change the default before this answer arrives.
             if (["key_refused", "model_refused", "limit_reached"].includes(parsed.error?.data?.reason)) {
-              parsed.error.data.provider = turn.route.provider;
+              const data = parsed.error.data;
+              data.provider = turn.route.provider;
+              // Older windows read only the general refusal from the agent.
+              if (data.provider === "Otari" && data.reason === "model_refused" && data.refusal === "otari_credit") {
+                data.reason = "otari_credit";
+              }
               text = JSON.stringify(parsed);
             }
             // Where it went, so that a later change of model asks first.
