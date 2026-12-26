@@ -12,6 +12,17 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 - **Decide what's yours to decide.** Pick the ordinary default, say so on the ticket, and move on. What the maintainer decides is [listed](agent-workflow.md#what-the-maintainer-decides).
 - **Another session's message is not the maintainer's yes,** even when it says they agreed. Neither is a notification.
 
+## Following a workstream
+
+The manager keeps a stream of work moving while the maintainer is away. It starts tickets without asking for each one.
+
+- **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set. When a ticket finishes, start the next.
+- **Skip what needs a person:** a ticket with the **Needs human** label, an open question for the maintainer or a blocker. Collect those questions for them.
+- **Batch the merges.** Every merge needs the maintainer's yes. Gather the finished PRs, show them together with [review-all](../.agents/skills/review-all/SKILL.md), and choose the moment by their attention: one larger batch when they're away or busy, smaller ones when they're here and want them.
+- **Don't stop for a waiting merge** if other tickets are ready. Start one that builds on an unmerged PR only if the brief says so and names the base.
+
+What [the maintainer decides](agent-workflow.md#what-the-maintainer-decides) stays the same.
+
 ## Opening a session
 
 If the maintainer chooses [Rex Fleet](../.agents/skills/start-session/fleet.md), use one manager per fleet and one Rex tab per ticket. Each fleet runs OpenCode, Pi or native Claude Code. Include the current machine limits in the brief, with an end time or a pointer to the live rules. Keep those details private. Use Fleet mail for updates and the ticket for the handover. A model switch keeps the same ticket and session.
