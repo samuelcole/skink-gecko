@@ -39,7 +39,7 @@ class Otari(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def answer(self, form=None):
-        log, host = self.server.log, self.server.host
+        log, host = self.server.gateway.log, self.server.host
         url = urlsplit(self.path)
         key = (self.headers.get("Authorization") or "").removeprefix("Bearer ") or None
         log.append((host, url.path, form.get("token", [key])[0] if form else key))
@@ -64,7 +64,7 @@ class Otari(BaseHTTPRequestHandler):
         if not key or key.startswith("refused-"):
             return self.reply(401)
         if what == "models":
-            if self.server.fail_models:
+            if self.server.gateway.fail_models:
                 return self.reply(503)
             return self.reply(200, {"data": [{"id": "mistralai/mistral-large-4", "type": "chat"}]})
         if what == "search":
@@ -94,7 +94,7 @@ class Tunnel(socketserver.StreamRequestHandler):
         self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
         try:
             with self.server.tls.wrap_socket(self.connection, server_side=True) as inner:
-                Otari(inner, self.client_address, type("Host", (), {"host": host, "log": self.server.log}))
+                Otari(inner, self.client_address, type("Host", (), {"host": host, "gateway": self.server}))
         except OSError:
             pass  # The app closed a connection it had no more use for.
 

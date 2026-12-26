@@ -14076,7 +14076,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(there.hosts("models"), [otari.EU])
         there.fail_models = False
         self.press_soon(m, "[data-testid=choice-eu]")
-        self.wait(lambda: there.hosts("models") == [otari.EU, otari.EU], "the EU model list on retry")
+        self.wait(lambda: json.loads(js("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"] ==
+                  f"https://{otari.EU}/api/v1", "the EU account selected after retry")
+        self.assertEqual(there.hosts("models"), [otari.EU, otari.EU])
         self.assertEqual(there.hosts("oauth/apps/token"), [otari.EU])
         self.assertEqual({host for host, _, _ in there.log}, {otari.EU})
 
