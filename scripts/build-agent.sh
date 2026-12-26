@@ -36,41 +36,84 @@ fi
 # Git's bash on Windows has sha256sum but not shasum.
 command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
 
-# The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
-if [[ $(uname) == Darwin ]]; then
+os=$(uname)
+shareable= overrides=("")
+if [[ $os == Darwin ]]; then
+  [[ ${2:-} != --shared ]] || shareable=1
+  # Only the ordinary toolchain shares. Check caller settings before adding
+  # the deployment and availability flags below. Never print their values.
+  while IFS= read -r name; do
+    case $name in
+      CC | CXX | ASM | OBJC | OBJCXX | CFLAGS | CXXFLAGS | ASMFLAGS | OBJCFLAGS | OBJCXXFLAGS | CPPFLAGS | LDFLAGS | \
+      SDKROOT | DEVELOPER_DIR | TOOLCHAINS | CPATH | C_INCLUDE_PATH | CPLUS_INCLUDE_PATH | OBJC_INCLUDE_PATH | \
+      LIBRARY_PATH | DYLD_* | LD_PRELOAD | CMAKE_* | PKG_CONFIG* | PkgConfig_ROOT | CURL_*)
+        shareable=
+        overrides+=("$name=${!name}") ;;
+    esac
+  done < <(compgen -e | LC_ALL=C sort)
+  if [[ -n $shareable ]]; then
+    # CMake searches PATH for packages as well as executables. Share only
+    # builds that actually configure and compile with the same search path.
+    shared_path=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    if PATH="$shared_path" command -v cmake >/dev/null && PATH="$shared_path" command -v ninja >/dev/null &&
+       sdk=$(PATH="$shared_path" xcrun --show-sdk-path) &&
+       [[ -f $sdk/SDKSettings.plist || -f $sdk/SDKSettings.json ]]; then
+      export PATH="$shared_path"
+    else
+      shareable=
+    fi
+  fi
+fi
+
+apply_macos_flags() {
+  local flags
+  # The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
   MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
   export MACOSX_DEPLOYMENT_TARGET
   # Using anything newer without asking first stops the build. The program would not start there.
   for flags in CFLAGS CXXFLAGS OBJCFLAGS OBJCXXFLAGS; do
     case " ${!flags-} " in *" -Werror=unguarded-availability-new "*) ;; *) export "$flags=${!flags:+${!flags} }-Werror=unguarded-availability-new" ;; esac
   done
-fi
+}
 
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({
+  # Hash the flags CMake will get, but keep the caller's environment intact
+  # for a queue re-exec so our own flags aren't mistaken for overrides.
+  if [[ $os == Darwin ]]; then apply_macos_flags; fi
   printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
     "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \
     "${VCToolsVersion-}" "${WindowsSDKVersion-}"
-  if [[ -n ${CMAKE_TOOLCHAIN_FILE-} ]]; then
-    shasum -a 256 "$CMAKE_TOOLCHAIN_FILE"
+  # CMake may resolve a relative toolchain file from its build/source tree.
+  if [[ -f ${CMAKE_TOOLCHAIN_FILE-} ]]; then
+    shasum -a 256 "$CMAKE_TOOLCHAIN_FILE" || exit 1
   fi
-  cmake --version
-  uname -m
-  if [[ $(uname) == Darwin ]]; then
-    xcrun --show-sdk-path
-    xcrun clang --version
+  printf '%s\0' "${overrides[@]}"
+  cmake --version || exit 1
+  uname -m || exit 1
+  if [[ $os == Darwin ]]; then
+    if [[ -n $shareable ]]; then
+      # The default SDK's path can be unversioned.
+      printf '%s\0' shared "$sdk"
+      for settings in "$sdk/SDKSettings.plist" "$sdk/SDKSettings.json"; do
+        if [[ -f $settings ]]; then shasum -a 256 "$settings" || exit 1; fi
+      done
+    else
+      xcrun --show-sdk-path || exit 1
+    fi
+    xcrun clang --version || exit 1
   fi
 } | shasum -a 256 | cut -d' ' -f1)
 
 # Finished agents, shared by every worktree on this Mac, by commit and
-# toolchain. Only `scripts/build.sh --faster` uses one (SKINK_SHARED_AGENT);
-# any other build, a release's included, compiles its own.
+# toolchain. The --faster overlay opts in explicitly; release and standalone
+# builds compile locally even if their caller also uses the shared cache.
 agents="${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}/agents"
 shared="$agents/$revision-$key"
-if [[ -n ${SKINK_SHARED_AGENT:-} && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
+if [[ -n $shareable && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
   mkdir -p "$1"
   tmp=$(mktemp "$1/.agent.XXXXXX")
   # Another session may clear it away just now; then compile.
@@ -87,9 +130,10 @@ fi
 # Compiling takes a turn in slot.sh's agent queue. This reruns the whole script
 # once it holds a place (SKINK_AGENT_PLACE), so a --faster build that waited
 # takes an agent finished meanwhile. The environment is unchanged, and so is $key.
-if [[ $(uname) == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
+if [[ $os == Darwin && -x /usr/bin/lockf && -z ${SKINK_AGENT_PLACE:-} ]]; then
   exec scripts/slot.sh agent -- "$self" "$@"
 fi
+if [[ $os == Darwin ]]; then apply_macos_flags; fi
 
 cache="$PWD/.agent-build/$revision/$key"
 mkdir -p "$cache"
@@ -116,7 +160,7 @@ cmake --install "$cache/build" --component Agent --prefix "$tmp/stage"
 agent="$tmp/stage/bin/skink-agent"
 version=$("$agent" --version)
 test "$version" = "skink-agent 0.2.0"
-if [[ $(uname) == Darwin ]]; then
+if [[ -n $shareable ]]; then
   # Named only once whole, so no other session starts half a file.
   mkdir -p "$agents"
   cp "$agent" "$agents/.new-$$"
