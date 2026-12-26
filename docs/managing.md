@@ -27,10 +27,10 @@ What [the maintainer decides](agent-workflow.md#what-the-maintainer-decides) sta
 
 Workers send their questions for the maintainer to the manager, with a recommendation, and keep working on what doesn't depend on the answer. The manager asks the maintainer, who chooses.
 
-In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
+In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. Quote only the part that answers it, and leave out anything private or said in confidence. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
 
 - It covers only the question it quotes. If the question has changed since, or the reply doesn't clearly answer it, ask again.
-- It never approves a PR, a merge, a release, a payment or a credential. Those need the maintainer's own words in the session that acts on them.
+- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. It doesn't start [pre-close](../.agents/skills/pre-close/SKILL.md) either.
 - The manager's own decisions go in ordinary mail, marked as the manager's.
 
 ## Opening a session
