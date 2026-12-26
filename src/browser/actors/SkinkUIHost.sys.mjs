@@ -1650,6 +1650,11 @@ export function connect(window) {
       params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
       if (page.selected) params._meta.skinkSelection = true;
     }
+    // tools/list describes only the selected page. A retry from the list
+    // must also leave a background task's page alone, without describing it.
+    if (params._meta.skinkRetry) {
+      params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true;
+    }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
