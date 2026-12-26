@@ -7023,12 +7023,18 @@ class UINext(unittest.TestCase):
             self.assertNotIn("[ref=", line)
             self.assertEqual(town(), "Oslo")
 
-        with self.subTest("a click in any other open list chooses, after a yes"):
+        with self.subTest("a click on the list names no entry; choosing by name works"):
             before = chosen("Size")
             ask_to("Size", do="click")
+            self.assertFalse(asks(), said())
+            self.assertEqual(chosen("Size"), before)
+            ask_to("Size", do="choose", option="Large")
             self.assertTrue(asks(), said())
+            self.assertIn("Large", prompt())
+            self.assertIn("Size", prompt())
+            self.assertEqual(chosen("Size"), before)
             allow()
-            self.assertNotEqual(chosen("Size"), before)
+            self.assertEqual(chosen("Size"), "Large")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_on_pages_as_they_really_are(self):
