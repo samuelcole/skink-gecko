@@ -83,8 +83,12 @@ if [ "$(uname)" = Darwin ]; then
   build second-2b
 fi
 
+# Real-tool sharing checks need the production fixed path. The stand-in
+# checks below cover the missing-tool fallback as well.
+fixed_path=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+has_fixed_tools() { PATH="$fixed_path" command -v cmake >/dev/null && PATH="$fixed_path" command -v ninja >/dev/null; }
 # Only the ordinary build shares. Overrides compile locally even with --shared.
-if [ "$(uname)" = Darwin ]; then
+if [ "$(uname)" = Darwin ] && has_fixed_tools; then
   (unset CPATH CXXFLAGS; build second-2b --shared)
   rm -rf ../gecko/.agent-build
   (unset CPATH CXXFLAGS; build second-2b --shared)
@@ -100,14 +104,14 @@ fi
 # instead of compiling itself. See scripts/slot.sh's `agent` kind;
 # build-agent.sh only re-execs through it on a Mac with /usr/bin/lockf,
 # same as the --shared block above, so this needs it too.
-if [ "$(uname)" = Darwin ]; then
+check() { [ "$1" = "$2" ] || { echo "FAIL  $3: expected '$1', got '$2'" >&2; exit 1; }; echo "ok    $3"; }
+if [ "$(uname)" = Darwin ] && has_fixed_tools; then
   export SKINK_AGENT_COUNT=1 CPATH="$PWD/a" # one place, whatever the default
   slot="$tmp/gecko/scripts/slot.sh"
   wait_for() { # wait_for <seconds> <command...>: poll until it succeeds
     local tries=$(($1 * 10)); shift
     until "$@" >/dev/null 2>&1; do tries=$((tries - 1)); [ "$tries" -gt 0 ] || return 1; sleep 0.1; done
   }
-  check() { [ "$1" = "$2" ] || { echo "FAIL  $3: expected '$1', got '$2'" >&2; exit 1; }; echo "ok    $3"; }
   # grep -q here would quit (and close its end of the pipe) right after its
   # first match, and "$slot status" writing more status lines into that
   # closed pipe would die of SIGPIPE; under this script's pipefail that's
@@ -179,8 +183,9 @@ fi
 # With stand-in tools, count configures, not files left in the local cache.
 # Keep the real-tool tests above for flags and the macOS deployment target.
 if [ "$(uname)" = Darwin ]; then
+  unset CPATH CXXFLAGS
   export PROBE="$tmp/toolchain"
-  mkdir -p "$PROBE"/{tools,caller,unrelated,sdk}
+  mkdir -p "$PROBE"/{tools,caller,no-ninja,unrelated,sdk}
   export PROBE_XCRUN=$(command -v xcrun)
   # Use a private fixed path so these probes never replace system tools.
   sed 's|^    shared_path=.*|    shared_path="$PROBE/tools:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"|' \
@@ -201,9 +206,16 @@ SH
   cp "$PROBE/tools/cmake" "$PROBE/caller/cmake"
   cat > "$PROBE/tools/xcrun" <<'SH'
 #!/bin/bash
-if [[ $1 == --show-sdk-path ]]; then echo "$PROBE/sdk"; else exec "$PROBE_XCRUN" "$@"; fi
+case $1 in
+  --show-sdk-path) echo "$PROBE/sdk" ;;
+  clang) cat "$PROBE/clang.version" ;;
+  *) exec "$PROBE_XCRUN" "$@" ;;
+esac
 SH
+  printf '#!/bin/sh\nexit 0\n' > "$PROBE/tools/ninja"
   chmod +x "$PROBE"/{tools/*,caller/cmake}
+  cp "$PROBE/tools/cmake" "$PROBE/no-ninja/"
+  echo 'clang version 1' > "$PROBE/clang.version"
   echo 'cmake version 4.0.0' > "$PROBE/cmake.version"
   echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
   probe_path="$PROBE/caller:$PROBE/tools:$PATH"
@@ -228,6 +240,9 @@ SH
   echo 'cmake version 4.0.1' > "$PROBE/cmake.version"
   probe_build "$probe_path" --shared
   expect_configures 1 'CMake version change configures'
+  echo 'clang version 2' > "$PROBE/clang.version"
+  probe_build "$probe_path" --shared
+  expect_configures 1 'Clang version change configures'
   echo 'SDK version 2' > "$PROBE/sdk/SDKSettings.plist"
   probe_build "$probe_path" --shared
   expect_configures 1 'SDK update at the same path configures'
@@ -240,6 +255,12 @@ SH
   expect_configures 2 'assembler flags bypass the finished cache'
   check "$entries" "$(ls "$SKINK_SLOT_ROOT/agents")" 'assembler overrides do not seed the finished cache'
   check "$probe_path" "$(tail -1 "$PROBE/configures")" 'override keeps the caller PATH'
+  sed 's|^    shared_path=.*|    shared_path="$PROBE/no-ninja"|' \
+    "$repo/scripts/build-agent.sh" > "$tmp/gecko/scripts/build-agent.sh"
+  probe_build "$probe_path" --shared
+  expect_configures 1 'missing fixed Ninja configures locally'
+  check "$probe_path" "$(tail -1 "$PROBE/configures")" 'missing fixed tools keep the caller PATH'
+  check "$entries" "$(ls "$SKINK_SLOT_ROOT/agents")" 'missing fixed Ninja does not seed the finished cache'
   cp "$repo/scripts/build-agent.sh" "$tmp/gecko/scripts/"
 
   # The same relative name can resolve to different toolchains in two trees.
@@ -256,6 +277,10 @@ SH
   # Force fresh real configures. CMake may prefer c++ beside cc, and may
   # discover a CURL package in a prefix derived from PATH. Neither caller
   # prefix is allowed to affect what the shared build actually selects.
+fi
+if [ "$(uname)" = Darwin ] && has_fixed_tools; then
+  sed 's/project(probe CXX)/project(probe C CXX)/' CMakeLists.txt > discovery.cmake
+  mv discovery.cmake CMakeLists.txt
   echo 'find_package(CURL REQUIRED)' >> CMakeLists.txt
   pin
   mkdir -p "$tmp/discovery"/{front,pair,prefix/bin,prefix/lib/cmake/CURL}
