@@ -16817,27 +16817,27 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         m = self.restart(m)
         hosted.attach(js)  # a release's user.js resets the proxy on startup
         self.wait_agent_ready(m)
-        if unknown:
-            # Simulate a host without a readable origin at the window's
-            # incoming JSON boundary. The actual turn still goes to loopback.
-            js("""
-                const parse = window.JSON.parse;
-                window.JSON.parse = (...args) => {
-                  const message = parse(...args);
-                  if (message?.error?.data?.reason === 'key_refused') {
-                    window.JSON.parse = parse;
-                    message.error.data.otariOrigin = null;
-                    window.omittedOrigin = true;
-                  }
-                  return message;
-                };
-            """)
         task = "What rhymes with purple?"
         self.run_item(m, task)
         if not host:
             self.wait(lambda: self.chats(chat), "the first server to get the task")
             self.use_otari(m, other)  # change the default while the first server is answering
             self.wait(lambda: json.loads(js("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"] == other.api, "the new default")
+            if unknown:
+                # The request has already reached loopback. Make just this
+                # address unreadable when the host handles the refusal.
+                js("""
+                    const {connect} = ChromeUtils.importESModule('resource:///actors/SkinkUIHost.sys.mjs');
+                    const URL = Cu.getGlobalForObject(connect).URL;
+                    const parse = URL.parse;
+                    const api = arguments[0];
+                    URL.parse = (...args) => {
+                      if (args[0] !== api) return parse.apply(URL, args);
+                      URL.parse = parse;
+                      window.omittedOrigin = true;
+                      return null;
+                    };
+                """, chat.api)
             release.set()
         retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
