@@ -442,6 +442,7 @@ const host = {
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),
+  frontOf: task => front.get(task) ?? null,
   address,
   holder,
   tellHolder,

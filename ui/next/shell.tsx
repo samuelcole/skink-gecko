@@ -762,7 +762,8 @@ function Composer({
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
-  // The bar's hint can wrap at large text sizes. Size the field for it just like a draft.
+  // The bar's hint can wrap at large text sizes. Size the field for it just like a draft,
+  // but not under a question: its buttons need the room.
   const barHint = bar ? "Reply to Skink" : "";
   const mountedRef = useRef(false);
   useEffect(() => {
@@ -899,7 +900,7 @@ function Composer({
         </>
       )}
       <div className="skink-box-body">
-        <div ref={fieldRef} className="skink-field" data-text={draft || held || barHint} inert={away}>
+        <div ref={fieldRef} className="skink-field" data-text={draft || held || (asking ? "" : barHint)} inert={away}>
           <textarea
             id={`skink-${testId}-input`}
             data-testid={`${testId}-input`}
