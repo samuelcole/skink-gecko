@@ -15012,31 +15012,32 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             print(words, question() or said()[-1], flush=True)
             return said()[-1]
 
-        def outline():
-            return m.execute_async_script("""
-                const done = arguments[0];
-                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage')
-                  .sendQuery('Skink:Outline', {}).then(r => done(r.outline), e => done(String(e)));
-            """)
-
-        def allow(name):
+        def allow(name, changed=None):
             self.wait(lambda: js("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), name)
             self.assertIn(name, question())
+            if changed:
+                self.assertIn(f'Selected {changed}: $28', visible())
+                self.assertNotIn('Simulate checkout', visible())
+            print(question(), js("return document.querySelector('[data-testid=permission-allow]').innerText"), flush=True)
             self.real_click(m, "[data-testid=permission-allow]")
             self.wait(lambda: not question() and idle(), name, timeout=30)
             print("Allow", name, said()[-1], flush=True)
 
         def press(*names, takeover=False):
-            page = outline()
+            page = ask('Check the controls.', 'webpane_snapshot')
+            self.assertIn('button "7:15 pm sold out" [disabled]', page)
             actions = []
             for name in names:
-                ref = re.search(rf'button "{re.escape(name)}".*\[ref=(e\d+)\]', page)
+                ref = re.search(rf'button "{re.escape(name)}" \[ref=(e\d+)\]', page)
                 self.assertTrue(ref, page)
                 actions.append(dict(ref=ref[1], do="click", why="Check the reservation", happens=name, effect="none"))
             # REDO instructs the stand-in to try the same call on hand-back.
             ask(("REDO: " if takeover else "") + " then ".join(names), "webpane_act", actions=actions)
             for name in names:
                 self.assertIn(name, question() or "", said())
+            if len(names) > 1:
+                self.assertLess(question().index(names[0]), question().index(names[1]))
+                self.assertEqual(js("return document.querySelector('[data-testid=permission-allow]').innerText"), 'Allow all 2')
             if not takeover:
                 allow(names[0])
 
@@ -15089,7 +15090,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(0.6)  # PRESS_GUARD_MS after Stop
             self.screenshot(m, f'{self._testMethodName}-{kind}-takeover')
             self.real_click(m, '[data-testid=hand-back]')
-            allow('Review')
+            allow('Review', changed=second)
             self.assertEqual(js('return window.skinkPaneHost.selected().currentURI.spec'), url)
             review = ask('Read the total.', 'webpane_read')
             self.assertIn(f'Review: {second} at 8:30 pm. $28 + $3 fee = $31.', review)
@@ -15100,18 +15101,28 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertIn(expected, receipt)
             if cinema:
                 self.assertNotIn('Confirmed:', receipt)
+            else:
+                self.assertIn('Confirmed: TEST-42', receipt)
+                self.assertNotIn('Status unknown', receipt)
 
         # The map is hidden until a showing is chosen and Review is disabled
         # until there's a pair. A change of pair and Review can be one request.
         query = cases[0][1] + ' Friday after 7'
         url = search.results[query][0]['url']
-        self.assertIn(url, ask('Find another pair.', 'web_search', query=query))
-        ask('Open ' + url, 'webpane_open', url=url)
-        self.wait(lambda: js('return window.skinkPaneHost.selected()?.currentURI.spec') == url, url)
-        press('8:30 pm available')
-        press('B3 B4')
-        press('C5 C6', 'Review')
-        self.assertIn('Review: C5 C6 at 8:30 pm. $28 + $3 fee = $31.', visible())
+        for grouped in (False, True):
+            self.assertIn(url, ask('Find another pair.', 'web_search', query=query))
+            ask('Open ' + url, 'webpane_open', url=url)
+            self.wait(lambda: js('return window.skinkPaneHost.selected()?.currentURI.spec') == url, url)
+            press('8:30 pm available')
+            press('B3 B4')
+            self.assertIn('Selected B3 B4: $24', visible())
+            if grouped:
+                press('C5 C6', 'Review')
+            else:
+                press('C5 C6')
+                self.assertIn('Selected C5 C6: $28', visible())
+                press('Review')
+            self.assertIn('Review: C5 C6 at 8:30 pm. $28 + $3 fee = $31.', visible())
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_local_conversation_searches_where_otari_is_set_up(self):
