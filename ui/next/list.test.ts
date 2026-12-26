@@ -691,7 +691,7 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", { place: "otari", server: null }]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", { place: "otari", server: "" }]);
   const server = "https://eu.api.otari.ai";
   assert.deepEqual(await refuse("key_refused", "Otari", server), ["Otari needs you to sign in again.", { place: "otari", server }]);
   assert.deepEqual(await refuse("limit_reached"),

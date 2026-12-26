@@ -438,7 +438,7 @@ export class TaskList {
         const kind = REFUSALS.get(caught.reason ?? "");
         refusal = kind !== "key" ? kind
           : ai === "ChatGPT" ? { place: "chatgpt", server: null }
-          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? null }
+          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? "" }
           : "request";
       }
     }

@@ -1058,7 +1058,11 @@ class UINext(unittest.TestCase):
             model_path = str(link)
         if agent:
             binary = next(app.rglob("bin/skink-agent"))
-            binary.unlink()  # never write through to the original
+            if "PACKAGED_AGENT" in agent:
+                real = binary.rename(binary.with_name("skink-agent-real"))
+                agent = agent.replace("PACKAGED_AGENT", repr(str(real)))
+            else:
+                binary.unlink()  # never write through to the original
             binary.write_text(agent.replace("PYTHON", sys.executable).replace("DATA", str(data)))
             binary.chmod(0o755)
             model_path = str(data / "model.gguf")
@@ -16785,10 +16789,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # its gateway on stdin before the packaged agent sees a hosted URL.
         agent = None
         if host:
-            real = next(self.app_src.resolve().rglob("bin/skink-agent"))
             agent = f"""#!PYTHON -u
 import json, os, subprocess, sys
-cmd = [{str(real)!r}, *sys.argv[1:]]
+cmd = [PACKAGED_AGENT, *sys.argv[1:]]
 if '--gateway' not in cmd:
     os.execv(cmd[0], cmd)
 with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
@@ -16809,6 +16812,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.sign_in(m, other, other.issues)
         self.choose_in_old_ui(m, selected)
         m = self.restart(m)
+        hosted.attach(js)  # a release's user.js resets the proxy on startup
         self.wait_agent_ready(m)
         task = "What rhymes with purple?"
         self.run_item(m, task)
