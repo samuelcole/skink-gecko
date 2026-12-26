@@ -11779,7 +11779,7 @@ class UINext(unittest.TestCase):
         self.run_item(m, f"Open {url} and then use its own lookup tool. Tell me what it returns.")
 
         self.wait(
-            lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-question]')"),
+            lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-question]')?.innerText"),
             "the turn to show the question that was actually sent",
         )
         question = m.execute_script("return document.querySelector('[data-testid=turn-question]').innerText")
