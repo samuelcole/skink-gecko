@@ -16291,12 +16291,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         shot("choice")
 
     def test_retry_keeps_the_open_page(self):
-        self.retry_after_open(close=False)
+        self.retry_after_open("keep")
+
+    def test_retry_leaves_a_different_page_in_place(self):
+        self.retry_after_open("move")
 
     def test_retry_after_closing_the_page_and_switching_ai(self):
-        self.retry_after_open(close=True)
+        self.retry_after_open("close")
 
-    def retry_after_open(self, close):
+    def test_retry_can_open_a_closed_page_when_the_model_asks(self):
+        self.retry_after_open("reopen")
+
+    def retry_after_open(self, action):
+        switch = action == "close"
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "fern.html").write_text("<!doctype html><title>Ferns</title><p>Keep the soil damp.</p>")
         url = self.pages_server(folder) + "/fern.html"
@@ -16304,14 +16311,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         server = self.stand_in(Scripted)
         server.issues = "chat-key"
         server.script = [403]
-        other = self.stand_in(Scripted) if close else server
-        if close:
+        other = self.stand_in(Scripted) if switch else server
+        if switch:
             other.issues = "other-key"
             other.script = [403]
+        before_model_open = []
+        if action in ("move", "reopen"):
+            def ask_to_open(messages):
+                before_model_open.append(opens())
+                return url
+            other.script.append(ask_to_open)
         other.script.extend(["Summary complete.", "Another summary."])
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, server.issues)
-        if close:
+        if switch:
             self.sign_in(m, other, other.issues)
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
@@ -16321,11 +16334,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         question = f"Open {url} and summarize it"
         self.run_item(m, question)
         counts = []
-        for attempt in range(2 if close else 1):
+        for attempt in range(2 if switch else 1):
             self.wait(lambda: "Otari turned this down." in pane(), "the refusal", timeout=60)
             if attempt == 0:
                 self.assertEqual(opens(), 1)
-                if close:
+                if action == "move":
+                    (folder / "rose.html").write_text("<!doctype html><title>Roses</title>")
+                    m.execute_script("""
+                        window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
+                            { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+                    """, script_args=[url.replace("fern.html", "rose.html")])
+                    self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"), "the new page")
+                if action in ("close", "reopen"):
                     m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
                     self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "the page to close")
                     self.columns_settled(m)
@@ -16334,17 +16354,24 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: "Try again" in pane(), "retry after choosing an AI")
             counts.append(opens())
             self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
-            if close and attempt == 0:
+            if switch and attempt == 0:
                 self.wait(lambda: self.question(m), "sharing consent for another destination")
                 self.assertFalse(any(r["path"].endswith("/chat/completions") for r in other.requests))
                 self.answer_question(m, True)
         self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
+        calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
+        if action in ("move", "reopen"):
+            self.assertEqual(before_model_open, [1], "no automatic open before the AI was asked")
+        if action == "move":
+            self.assertTrue(m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"))
         self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
         self.wait(lambda: "Another summary." in pane(), "a fresh answer", timeout=60)
         self.assertEqual(opens(), counts[-1] + 1, "a new request should open it again")
-        self.assertEqual(counts, [1, 1, 1] if close else [1, 1], "retry reopened the page")
+        expected = 2 if action == "reopen" else 1
+        self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
+        self.assertEqual(calls, expected, "open calls in the same task")
 
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""

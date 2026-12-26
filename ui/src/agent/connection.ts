@@ -73,6 +73,8 @@ export interface LoadSessionParams {
 }
 
 export interface PromptParams {
+  /** Try again, never inferred from matching text. */
+  retry?: boolean;
   sessionId: string;
   prompt: TextContent[];
   /** True only if the person typed all of it here. Memory is looked up and

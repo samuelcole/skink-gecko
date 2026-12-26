@@ -1412,7 +1412,11 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
+      const meta = { skinkTyped: params.typed === true };
+      if (params.handBack === true) meta.skinkHandBack = true;
+      else if (params.look === true) meta.skinkLook = true;
+      else if (params.retry === true) meta.skinkRetry = true;
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: meta };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
