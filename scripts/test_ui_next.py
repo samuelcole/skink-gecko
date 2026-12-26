@@ -3513,6 +3513,9 @@ class UINext(unittest.TestCase):
             if (title > innerHeight / 4) out.push(`the question takes ${title}px of ${innerHeight}`);
         """)
         self.real_click(m, "[data-testid=choice-otari]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-hosted]')"), "hosted sign-in")
+        at_sizes("hosted", "document.querySelectorAll('.skink-choice-server button').forEach(holds);")
+        self.choose(m, "custom")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
         at_sizes("address", "document.querySelectorAll('.skink-choice-server button').forEach(holds);")
         self.real_click(m, "[data-testid=choice-cancel]")
@@ -12226,7 +12229,16 @@ class UINext(unittest.TestCase):
             return [all.length, all[0].innerText, w.top >= last.bottom && w.left >= d.left && w.right <= d.right &&
                     w.bottom <= document.querySelector("[data-testid=choice-cancel]").getBoundingClientRect().top];
         """)
-        self.assertEqual(said, [1, "When Skink searches the web, your search words go to a search service.", True])
+        self.assertEqual(said, [1, "Skink can read any page you open. Search words go to a search service.", True])
+        words = m.execute_script("return document.querySelector('[data-testid=choice]').innerText")
+        for line in ("Otari · Online", "Otari is a service from Mozilla AI that connects Skink to AI models.",
+                     "Otari and its AI provider get your questions, page content and relevant memories.",
+                     "Sign in with an Otari account. You may need credit.", "No account needed.",
+                     "About 5.4 GB to download in all.", "We recommend 16 GB of RAM.",
+                     "ChatGPT · Online", "Sign in with a ChatGPT plan that allows access from Skink.",
+                     "OpenAI gets your questions, page content and relevant memories.",
+                     "All three download about 360 MB for memory."):
+            self.assertIn(line, words)
 
     def pick_otari(self, m, server):
         """From the open question to pressing Connect. After a sign-in that
@@ -12234,6 +12246,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         if not m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"):
             self.choose(m, "otari")
+            self.choose(m, "custom")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
         m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
         self.real_type(m, "[data-testid=choice-server]", server.api)
@@ -12340,14 +12353,20 @@ class UINext(unittest.TestCase):
         self.add_item(m, "Name a flower")
         self.check_places(m)
         self.choose(m, "otari")
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value") == "https://api.otari.ai",
-                  "the usual server to be filled in")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-hosted", "hosted sign-in")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"))
+        self.choose(m, "custom")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-server", "the address")
+        self.assertEqual(m.execute_script("return document.activeElement.value"), "")
+        self.real_type(m, "[data-testid=choice-back]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-hosted", "hosted sign-in again")
         self.screenshot(m, f"{self._testMethodName}-server")
         self.real_type(m, "[data-testid=choice-back]", Keys.ENTER)
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-otari",
                   "the keyboard to go back to where it came from")
         self.pick_otari(m, first)
         self.wait(lambda: "Could not connect to Otari" in said(), "a failed sign-in to say so")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=choice-server]').value"), first.api)
         self.screenshot(m, f"{self._testMethodName}-failed")
         self.real_click(m, "[data-testid=choice-cancel]")
         self.wait(lambda: "isn't set up" in status(), "the task to stay, with what to do")
@@ -13076,8 +13095,13 @@ done
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question")
         look(m, "the question")
         self.real_click(m, "[data-testid=choice-otari]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-hosted]')"), "hosted sign-in")
+        look(m, "hosted sign-in")
+        self.choose(m, "custom")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-connect]')"), "the address")
         look(m, "the address")
+        self.real_type(m, "[data-testid=choice-server]", "https://pine.example")
+        look(m, "a typed address")
         self.quit_app(m)
 
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -13099,7 +13123,7 @@ done
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "390 px")
         look(m, "a narrow window")
-        for name in ("skink-link", "suggestion-accept", "choice-local", "choice-connect", "item-check", "item-open", "permission-allow off", "permission-allow", "bar", "to-list", "find-closebutton", "find-next off"):
+        for name in ("skink-link", "suggestion-accept", "choice-local", "choice-hosted", "choice-eu", "choice-custom", "choice-connect", "item-check", "item-open", "permission-allow off", "permission-allow", "bar", "to-list", "find-closebutton", "find-next off"):
             self.assertIn(name, seen, sorted(seen))
 
     def test_nothing_moves_behind_the_question(self):
@@ -13879,12 +13903,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asking = lambda: js("return document.querySelector('[data-testid=choice]').open")
         typed = "half a task"
         self.real_type(m, "[data-testid=add-input]", typed)
-        for where in ("choice-otari", "choice-server", "nothing", "choice-otari"):
+        for where in ("choice-otari", "choice-hosted", "choice-server", "nothing", "choice-otari"):
             with self.subTest(where=where):
                 self.real_click(m, "[data-testid=model-change]")
                 self.wait(asking, "the question")
+                if where in ("choice-hosted", "choice-server"):
+                    self.choose(m, "otari")
                 if where == "choice-server":
-                    self.real_click(m, "[data-testid=choice-otari]")
+                    self.choose(m, "custom")
                     self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
                 if where == "nothing":
                     js("document.activeElement.blur()")
@@ -13911,16 +13937,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         there.attach(js)
         saved = lambda: json.loads(js('return Services.prefs.getStringPref("skink.otari.providers")'))
         shown = lambda test_id: js("return document.querySelector(`[data-testid=${arguments[0]}]`)?.innerText ?? ''", test_id)
-        address = lambda: js("return document.querySelector('[data-testid=choice-server]')?.value")
 
         def choose_otari():
             self.real_click(m, "[data-testid=model-change]")
             self.choose(m, "otari")
-            self.wait(address, "the address")
-            self.assertEqual(address(), "https://api.otari.ai")
+            self.wait(lambda: shown("choice-hosted") == "Sign in to Otari", "hosted sign-in")
+            self.assertFalse(js("return !!document.querySelector('[data-testid=choice-server]')"))
 
         def connects():
-            self.press_soon(m, "[data-testid=choice-connect]")
+            self.press_soon(m, "[data-testid=choice-hosted]")
             self.wait(lambda: self.question(m) or self.model_line(m).startswith("Otari"), "Otari to be the choice")
             self.assertIsNone(self.question(m))
             self.assertEqual({host for host, _, _ in there.log}, {otari.NOW})
@@ -13944,7 +13969,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait_agent_ready(m)
         choose_otari()
         self.screenshot(m, f"{self._testMethodName}-server")
-        self.assertIn("EU accounts: use https://eu.api.otari.ai", js("return document.querySelector('.skink-choice-server').innerText"))
+        self.assertEqual(shown("choice-eu"), "Use Otari in the EU")
+        self.assertEqual(shown("choice-custom"), "Use another server")
         self.assertEqual(there.log, [], "nothing before it's chosen")
         connects()
         self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "old-key")], "no new sign-in")
@@ -13955,10 +13981,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         there.sign_in(js, "refused-key")
         before = saved()
         choose_otari()
-        self.press_soon(m, "[data-testid=choice-connect]")
+        self.press_soon(m, "[data-testid=choice-hosted]")
         self.wait(lambda: "didn’t accept your saved sign-in" in shown("choice-error"), "the refusal")
         self.screenshot(m, f"{self._testMethodName}-refused")
-        self.assertEqual((address(), saved()), ("https://api.otari.ai", before))
+        self.assertEqual((shown("choice-hosted"), saved()), ("Sign in to Otari", before))
         signs_in_again(before, "refused-key")
 
         # Refused as the window opens.
@@ -13971,6 +13997,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(saved(), before)
         choose_otari()
         signs_in_again(before, "refused-again")
+
+        # Explicit EU sign-in must not reuse a working US account.
+        there.log.clear()
+        choose_otari()
+        self.press_soon(m, "[data-testid=choice-eu]")
+        self.wait(lambda: there.hosts("models") == [otari.EU], "the EU model list")
+        self.assertEqual(there.hosts("oauth/apps/token"), [otari.EU])
+        self.assertEqual({host for host, _, _ in there.log}, {otari.EU})
 
     def sign_in_watched(self):
         """The app, a server that signs in with "late-key", what Skink has saved, and which keys it has revoked."""
@@ -14550,8 +14584,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=settings-ai] button")
         self.wait(asking, "the question")
         self.real_click(m, "[data-testid=choice-otari]")
+        self.choose(m, "custom")
         address = lambda: m.execute_script("return document.querySelector('[data-testid=choice-server]')?.value")
-        self.wait(address, "the address")
+        self.wait(lambda: address() is not None, "the address")
         self.real_type(m, "[data-testid=choice-server]", "x")
         typed = address()
         settings()

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ModelChoice, offeredServer, type Place } from "./choice.ts";
+import { ModelChoice, otariStep, customAddress, type Place } from "./choice.ts";
 
 function setup() {
   const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
@@ -165,12 +165,21 @@ test("a download the person started and lost says why when they try again", asyn
   assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "The download stopped." });
 });
 
-test("the server offered is the last one, and Otari's own is at its new address", () => {
-  assert.equal(offeredServer([]), "https://api.otari.ai");
-  assert.equal(offeredServer(["https://otari.ai"]), "https://api.otari.ai");
-  for (const server of ["https://api.otari.ai", "https://eu.api.otari.ai", "http://localhost:8000", "https://otari.example"]) {
-    assert.equal(offeredServer(["https://otari.ai", server]), server);
+test("hosted Otari is the default; signing in again keeps the destination", () => {
+  const hosted = { kind: "hosted", address: "https://api.otari.ai" };
+  assert.deepEqual(otariStep(), hosted);
+  assert.deepEqual(otariStep("https://otari.ai"), hosted);
+  assert.deepEqual(otariStep("https://eu.api.otari.ai"), { kind: "hosted", address: "https://eu.api.otari.ai" });
+  for (const address of ["http://localhost:8000", "https://otari.example"]) {
+    assert.deepEqual(otariStep(address), { kind: "custom", address });
   }
+});
+
+test("only Use another server offers a saved custom address, never a hosted one", () => {
+  const hosted = ["https://otari.ai", "https://api.otari.ai", "https://eu.api.otari.ai"];
+  assert.equal(customAddress([]), "");
+  assert.equal(customAddress(hosted), "");
+  assert.equal(customAddress(["https://one.example", "http://localhost:8000", ...hosted]), "http://localhost:8000");
 });
 
 test("signing in again opens the question at that place, until something is chosen or it's closed", async () => {

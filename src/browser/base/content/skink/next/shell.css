@@ -2053,12 +2053,14 @@
   translate: 0;
 }
 
-.skink-choice-place strong {
+.skink-choice-place strong,
+.skink-choice-server strong {
   display: block;
   font: 17px / 24px var(--serif);
 }
 
-.skink-choice-place span {
+.skink-choice-place span,
+.skink-choice-server span {
   display: block;
   font-size: 14px;
   line-height: 21px;
@@ -2153,8 +2155,14 @@
   color: var(--ink);
 }
 
+.skink-choice-server > button {
+  display: block;
+  margin: 10px 0 0 -12px;
+}
+
 .skink-choice-server > div {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-block-start: 20px;
 }
