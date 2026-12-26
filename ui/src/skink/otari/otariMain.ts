@@ -281,7 +281,7 @@ export async function runOtariOAuth(options: OtariOAuthOptions): Promise<OtariOA
     }
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': pagePolicy,
+      'content-security-policy': pagePolicy + "; frame-ancestors 'none'",
     }).end(signInPage());
     const issuers = url.searchParams.getAll('iss');
     const code = url.searchParams.get('code');
