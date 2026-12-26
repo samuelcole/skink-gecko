@@ -92,6 +92,10 @@ const notices = createNotices({
   focusPage: () => asking()?.focus(),
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
+// Set on a page of a sign-in: the page itself, one it opened, or the copy that
+// took its place after a crash. No task takes it over, and it closes with its
+// sign-in.
+const signInOf = b => (b?.skinkHeld?.signIn ? b.skinkHeld : null);
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
 const menu = installMenu();
 
@@ -116,9 +120,10 @@ formPrefs.setBoolPref("browser.autocomplete.removeRecords.enabled", true);
 formPrefs.setBoolPref("extensions.formautofill.addresses.enabled", false);
 formPrefs.setBoolPref("extensions.formautofill.creditCards.enabled", false);
 
-function create({ openWindowInfo, name, remoteType, task = viewing } = {}) {
+function create({ openWindowInfo, name, remoteType, task = viewing, signIn = null } = {}) {
   const b = document.createXULElement("browser");
   b.skinkTask = task;
+  b.skinkHeld = signIn;
   for (const [k, v] of Object.entries(PANE_ATTRS)) {
     b.setAttribute(k, v);
   }
@@ -214,8 +219,9 @@ Services.prefs.getDefaultBranch("").setBoolPref("print.prefer_system_dialog", tr
 window.browserDOMWindow = {
   QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
   openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
-    const b = create({ task: taskOf(openWindowInfo) });
-    SkinkAgent.localAddresses.popup(b, openWindowInfo?.parent?.top.embedderElement, openWindowInfo);
+    const opener = openWindowInfo?.parent?.top.embedderElement;
+    const b = create({ task: taskOf(openWindowInfo), signIn: signInOf(opener) });
+    SkinkAgent.localAddresses.popup(b, opener, openWindowInfo);
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
     show(b);
     return b.browsingContext;
@@ -231,9 +237,10 @@ window.browserDOMWindow = {
       }
       return window.PrintUtils.handleStaticCloneCreatedForPrint(params.openWindowInfo);
     }
+    const opener = params.openerBrowser ?? params.openWindowInfo?.parent?.top.embedderElement;
     const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType,
-      task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo) });
-    SkinkAgent.localAddresses.popup(b, params.openerBrowser ?? params.openWindowInfo?.parent?.top.embedderElement, params.openWindowInfo);
+      task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo), signIn: signInOf(opener) });
+    SkinkAgent.localAddresses.popup(b, opener, params.openWindowInfo);
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
       show(b);
     } else {
@@ -455,16 +462,20 @@ const host = {
     notices.open(task);
   },
   // The pages opened beside the list become the task's own (`from` is null),
-  // or a task that had no session is known by it from now on.
+  // or a task that had no session is known by it from now on. A sign-in
+  // beside the list stays there.
   adopt(from, task) {
+    const stays = b => from === null && !!signInOf(b);
     for (const b of panes.children) {
-      if (b.skinkTask === from) b.skinkTask = task;
+      if (b.skinkTask === from && !stays(b)) b.skinkTask = task;
     }
-    if (front.has(from)) {
+    if (front.has(from) && !stays(front.get(from))) {
       front.set(task, front.get(from));
       frontChanged(task);
     }
     front.delete(from);
+    const left = lastOf(from);
+    if (left) front.set(from, left);
     if (coming.has(from)) {
       coming.set(task, coming.get(from));
       coming.delete(from);
@@ -518,6 +529,17 @@ const host = {
       if (good) landed(b, b.currentURI);
       uncover(b);
       b.skinkPicture = b.skinkPictureOf = null;
+    };
+  },
+  // Opens a sign-in page over what's on show. The function it returns closes it,
+  // and all that came of it.
+  openSignIn(url) {
+    const signIn = { signIn: true };
+    const b = create({ signIn });
+    b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+    show(b);
+    return () => {
+      for (const page of [...panes.children].filter(p => p.skinkHeld === signIn)) host.close(String(page.browserId));
     };
   },
   // Skink is opening a page for a task: its place opens now and stays until noneComing().
@@ -603,7 +625,7 @@ window.addEventListener("oop-browser-crashed", e => {
     return;
   }
   const url = old.currentURI?.spec;
-  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create({ task: old.skinkTask });
+  const fresh = old.skinkChat ? host.createPane(old.skinkChat) : create({ task: old.skinkTask, signIn: signInOf(old) });
   if (old.skinkChat) {
     old.skinkChat.stop();
     old.skinkChat.browser = fresh;
