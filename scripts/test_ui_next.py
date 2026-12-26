@@ -12742,13 +12742,17 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC, "Skink checks for Mac updates")
     def test_a_failed_release_list_is_retried(self):
         requests = []
+        release = threading.Event()
+        self.addCleanup(release.set)
 
         class Feed(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
+                if len(requests) == 1:
+                    release.wait(10)
                 self.send_response(503 if len(requests) <= 2 else 200)
                 self.end_headers()
-                self.wfile.write(b"[]")
+                self.wfile.write(b'{}' if len(requests) == 3 else b'[]')
 
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Feed))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -12760,13 +12764,21 @@ class UINext(unittest.TestCase):
             Services.prefs.setStringPref("skink.update.feed", url);
             Services.prefs.setBoolPref("skink.update.enabled", true);
             // A signed test app can already have registered the daily timer.
-            Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager).unregisterTimer("skink-update");
+            const timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager);
+            timers.unregisterTimer("skink-update");
             Services.prefs.clearUserPref("app.update.lastUpdateTime.skink-update");
-            const updater = new Updater(PathUtils.profileDir);
+            const updater = window.testUpdater = new Updater(PathUtils.profileDir);
             updater.build = 1;
             updater.requirement = "test";
-            updater.retrySeconds = 1;
-            updater.start().then(() => done(null), e => done(e.message));
+            // Record the real schedule, shortening only the wait for a retry.
+            window.intervals = [];
+            updater.start({
+              registerTimer(id, callback, seconds) {
+                window.intervals.push(seconds);
+                timers.registerTimer(id, callback, seconds === 3600 ? 1 : seconds);
+              },
+              unregisterTimer(id) { timers.unregisterTimer(id); },
+            }).then(() => done(null), e => done(e.message));
         """, script_args=[f"http://127.0.0.1:{server.server_port}/releases"])
         self.assertIsNone(error)
 
@@ -12781,10 +12793,13 @@ class UINext(unittest.TestCase):
             return len(requests)
 
         self.wait(lambda: tick() >= 1, "the daily check", 5)
-        self.wait(lambda: tick() >= 3, "two retries after release list failures", 5)
+        self.assertTrue(m.execute_script("return window.testUpdater.check() === window.testUpdater.check()"))
+        release.set()
+        self.wait(lambda: tick() >= 4, "retries after two 503s and an unusable release list", 7)
+        self.wait(lambda: m.execute_script("return window.intervals") == [86400, 3600, 86400], "daily checks restored")
         time.sleep(1.5)
-        self.assertEqual(tick(), 3, "back to the daily schedule on success")
-        self.assertEqual(requests, ["/releases"] * 3)
+        self.assertEqual(tick(), 4, "no hourly timer left after success")
+        self.assertEqual(requests, ["/releases"] * 4)
 
     def test_quitting_loses_no_words(self):
         """Not even what's typed in the last moment, with Skink at work and a

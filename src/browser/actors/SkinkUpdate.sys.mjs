@@ -154,7 +154,7 @@ export class Updater {
   #relaunch = false;
   #checking = null;
   #interval = null;
-  retrySeconds = 60 * 60;
+  #timers;
 
   constructor(app) {
     this.app = app;
@@ -181,7 +181,7 @@ export class Updater {
     return !!this.requirement;
   }
 
-  async start() {
+  async start(timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager)) {
     if (!(await this.#identify())) {
       return;
     }
@@ -189,20 +189,21 @@ export class Updater {
     // Left behind if an install was cut short.
     await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
     await this.#restore();
+    this.#timers = timers;
     this.#schedule(DAY);
   }
 
   #schedule(seconds) {
-    if (this.#interval === seconds) {
+    // A one-off check without start() must not start a timer.
+    if (!this.#timers || this.#interval === seconds) {
       return;
     }
-    const timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager);
     // The manager ignores a second registration. Reuse the same ID so it
     // measures the new interval from the check that just ran.
     if (this.#interval !== null) {
-      timers.unregisterTimer("skink-update");
+      this.#timers.unregisterTimer("skink-update");
     }
-    timers.registerTimer("skink-update", () => this.check().catch(console.error), seconds);
+    this.#timers.registerTimer("skink-update", () => this.check().catch(console.error), seconds);
     this.#interval = seconds;
   }
 
@@ -253,20 +254,14 @@ export class Updater {
       return;
     }
     // Only retry a failed release list, never a failed download or install.
-    // A one-off check without start() must not start a timer.
-    let releases;
+    let release;
     try {
-      releases = await fetchReleases();
+      release = newestRelease(await fetchReleases());
     } catch (error) {
-      if (this.#interval !== null) {
-        this.#schedule(this.retrySeconds);
-      }
+      this.#schedule(60 * 60);
       throw error;
     }
-    if (this.#interval !== null) {
-      this.#schedule(DAY);
-    }
-    const release = newestRelease(releases);
+    this.#schedule(DAY);
     const current = this.status.state === "ready" ? this.status.build : this.build;
     if (!release || release.build <= current) {
       return;
