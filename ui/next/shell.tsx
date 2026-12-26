@@ -1437,7 +1437,7 @@ function Row({
                 </button>
               ) : asking ? (
                 <>
-                  <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>
+                  {busy && <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>}
                   <InPlaceOf was="Reopen">
                     <button type="button" data-testid="item-delete" aria-label={`Delete for good: ${name}`} onClick={() => {
                       const deleted = leave(() => list.remove(id));

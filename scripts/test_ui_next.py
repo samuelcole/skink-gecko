@@ -9659,6 +9659,12 @@ class UINext(unittest.TestCase):
          "status": "idle", "sessionId": "s94", "finished_at": "2025-01-09T12:00:00Z"},
     ]
 
+    def check_keep_position(self, m):
+        rect = "const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(x => Math.round(x * 10) / 10);"
+        remove = m.execute_script(rect, script_args=["[data-testid=item-remove]"])
+        self.real_click(m, "[data-testid=item-remove]")
+        self.assertEqual(m.execute_script(rect, script_args=["[data-testid=item-keep]"]), remove)
+
     def test_stop_a_reply_to_a_completed_task(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
         self.wait_agent_ready(m)
@@ -9673,6 +9679,8 @@ class UINext(unittest.TestCase):
         self.rows_settled(m)
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.assertTrue(m.execute_script("return !!document.querySelector('[data-testid=found] [data-testid=item-stop]')"), "Stop stays with the reply")
+        self.check_keep_position(m)
+        self.real_click(m, "[data-testid=item-keep]")
         self.real_click(m, "[data-testid=found] [data-testid=item-stop]")
         (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
         self.real_type(m, "[data-testid=add-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
@@ -10106,10 +10114,7 @@ class UINext(unittest.TestCase):
         for width in (1440, 1000, 390):
             m.set_window_rect(width=width, height=820)
             self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
-            rect = "const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(x => Math.round(x * 10) / 10);"
-            remove = m.execute_script(rect, script_args=["[data-testid=item-remove]"])
-            self.real_click(m, "[data-testid=item-remove]")
-            self.assertEqual(m.execute_script(rect, script_args=["[data-testid=item-keep]"]), remove, width)
+            self.check_keep_position(m)
             inside = m.execute_script("""
                 const row = document.querySelector('[data-testid=found]'), r = row.getBoundingClientRect(), d = row.querySelector("[data-testid=item-delete]").getBoundingClientRect();
                 return d.left >= r.left && document.elementFromPoint(d.left + 2, d.top + d.height / 2)?.dataset.testid === "item-delete";
