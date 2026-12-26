@@ -13160,6 +13160,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(1)
             self.screenshot(m, f"{self._testMethodName}-{shot}")
             self.assertFalse(asking(), "the question is over the sign-in page")
+            self.assertTrue(m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"), "what's typed next goes to the page")
             self.assertEqual(m.execute_script("return window.signIn.outside"), 0, "never asked the system to open it")
 
         # Refused there: the question is back, with why.
@@ -13238,6 +13239,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             time.sleep(0.5)
             self.assertEqual({task for _, task in pages()}, {None})
             self.real_click(m, "[data-testid=composer-done]")
+            self.wait(lambda: selected() == "/yes", "the list again")
 
         with self.subTest("behind another page"):
             m.execute_script("window.skinkPaneHost.open(arguments[0], {window: true})", script_args=[f"{site}/a.html"])
@@ -13251,6 +13253,37 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
         self.real_click(m, "[data-testid=model-cancel]")
         self.wait(lambda: [path for path, _ in pages()] == ["/a.html"], "every page of the sign-in to close, and only those")
+
+    def test_a_page_skink_opens_waits_behind_a_sign_in(self):
+        """Someone typing a password goes on typing it there."""
+        site = self.two_pages()
+        m = self.signs_in_here()
+        selected = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.filePath ?? null")
+        self.add_item(m, "Name a flower")
+        self.choose(m, "cancel")
+        self.open_row(m, "Name a flower")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "the task")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: selected() == "/yes", "the sign-in page, beside the task")
+        # What SkinkUIHost does for webpane_open: the task's own pane, loaded and brought to the front.
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            window.signingIn = host.selected();
+            window.signingIn.focus();
+            const pane = {task: window.signingIn.skinkTask, event() {}, report() {}, stop() {}};
+            const page = host.createPane(pane);
+            page.loadURI(Services.io.newURI(arguments[0]), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
+            host.reveal(page);
+        """, script_args=[f"{site}/a.html"])
+        self.wait(lambda: f"{site}/a.html" in self.panes(m), "Skink's page to load")
+        time.sleep(0.5)
+        self.assertEqual(m.execute_script("return [window.skinkPaneHost.selected() === window.signingIn, document.activeElement === window.signingIn, window.skinkPaneHost.holder()]"),
+                         [True, True, None])
+        self.screenshot(m, f"{self._testMethodName}-signing-in")
+        self.real_click(m, "[data-testid=model-cancel]")
+        self.wait(lambda: self.panes(m) == [f"{site}/a.html"], "the sign-in to close")
+        self.wait(lambda: selected() == "/a.html", "the page Skink opened")
 
     def test_an_otari_sign_in_from_before_its_move(self):
         """Checked at Otari's new address, after the person's yes. A refusal is said plainly and keeps the key."""

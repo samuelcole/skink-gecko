@@ -1839,7 +1839,12 @@ export function connect(window) {
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
       // The system never hands Skink a page that Skink itself asked it to open.
-      const here = await ShellService.isDefaultBrowserAsync(false, false).catch(() => false);
+      let here = false;
+      try {
+        here = await ShellService.isDefaultBrowserAsync(false, false);
+      } catch {
+        // Not known: ask the system, which says so if it can't.
+      }
       let closePages = null;
       if (job.cancelled) return false;
       try {

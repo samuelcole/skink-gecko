@@ -298,8 +298,8 @@ function address() {
 const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
 
 /* Who has the page on show, Skink or the person, and since when. Null without
-   a page, or beside no task. SkinkUIHost decides (holderOf). */
-const holder = () => ((shown || coming.has(viewing)) && viewing !== null && host.holderOf?.(viewing)) || null;
+   a page, beside no task, or on a sign-in. SkinkUIHost decides (holderOf). */
+const holder = () => ((shown || coming.has(viewing)) && viewing !== null && !signInOf(shown) && host.holderOf?.(viewing)) || null;
 let toldHolder = null;
 function tellHolder() {
   const now = holder();
@@ -538,6 +538,12 @@ const host = {
     const b = create({ signIn });
     b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
     show(b);
+    // The question it came from may still be closing. Nothing else can have the
+    // keyboard until then, and it goes back to Skink's own box: a password
+    // typed there would become a task.
+    document.querySelector("dialog:modal")?.addEventListener("close", () => {
+      if (signInOf(shown) === signIn) shown.focus();
+    }, { once: true });
     return () => {
       for (const page of [...panes.children].filter(p => p.skinkHeld === signIn)) host.close(String(page.browserId));
     };
@@ -579,7 +585,10 @@ const host = {
     }
   },
   // The agent's page comes to the front of the panes, without raising the window.
+  // Not over a sign-in: the person may be typing a password, and the keyboard
+  // would go with it. It shows once that's closed.
   reveal(b) {
+    if (b && b.skinkTask !== null && signInOf(front.get(b.skinkTask))) return;
     if (b?.isConnected && shown !== b) {
       show(b);
     }
