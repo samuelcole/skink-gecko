@@ -6386,13 +6386,13 @@ class UINext(unittest.TestCase):
             return f"http://{name}"
         return f"http://127.0.0.1:{server.server_port}"
 
-    def pointed(self, m: Marionette, target="tuesday") -> dict:
+    def pointed(self, m: Marionette, target="tuesday", tab=None) -> dict:
         """The highlight on the page on show, against the passage it's for
         and the part of the page that can be seen. Only the browser can see
         the highlight, so this asks as the browser."""
         result = m.execute_async_script("""
-            const [target, done] = arguments;
-            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            const [target, tab, done] = arguments, host = window.skinkPaneHost;
+            const global = (tab ? host.find(tab) : host.selected()).browsingContext.currentWindowGlobal;
             global.getActor("MarionetteCommands").executeScript(`
                 const docShell = window.docShell;
                 const marks = docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
@@ -6405,7 +6405,7 @@ class UINext(unittest.TestCase):
                 };
             `, [target], {sandboxName: "system", newSandbox: true, timeout: 5000})
               .then(value => done({value}), e => done({error: String(e)}));
-        """, [target])
+        """, [target, tab])
         if "error" in result:
             self.fail(f"reading the highlight failed: {result['error']}")
         return result["value"]
@@ -7455,6 +7455,10 @@ class UINext(unittest.TestCase):
         self.assertEqual([r["failed"] for r in results], [False] * 3, results)
         self.wait(lambda: self.rows(m)[-1]["status"] == "Ready", "the item to finish")
         self.assertEqual(showing(), shown_before, "a background item must not take over the window")
+        background = m.execute_script("return window.skinkPaneHost.list().findLast(p => p.url === arguments[0]).tab", [hours])
+        with self.subTest("nothing drawn or scrolled in the background"):
+            self.assertEqual(self.pointed(m, tab=background), {"marked": False, "inView": False})
+            self.assertEqual(self.ui_in_pane(m, background, "return window.scrollY"), 0)
         m.execute_script("document.querySelector(':nth-last-child(1 of [data-testid=item])').scrollIntoView()")
         self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
         self.wait(lambda: showing() == hours, "its page")
@@ -15262,14 +15266,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     why="You asked", happens="It goes on", effect="none")]})
             return call
 
+        def tab(url):
+            return m.execute_script("return window.skinkPaneHost.list().find(p => p.url === arguments[0]).tab", [url])
+
         def count(url):
-            return m.execute_async_script("""
-                const [url, done] = arguments, host = window.skinkPaneHost;
-                const tab = host.list().find(p => p.url === url).tab;
-                host.find(tab).browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
-                  .executeScript("return document.querySelector('#n')?.value", [],
-                    {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
-            """, [url])
+            return self.ui_in_pane(m, tab(url), "return document.querySelector('#n')?.value")
+
+        def show(url):
+            m.execute_script("window.skinkPaneHost.focus(arguments[0])", [tab(url)])
+            self.assertEqual(showing(), url)
 
         showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
         asking = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
@@ -15295,11 +15300,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         hidden = showing(), count(first), count(second), asked
 
         # Bring the task's own page back before trying the same button again.
-        m.execute_script("""
-            const host = window.skinkPaneHost;
-            host.focus(host.list().find(p => p.url === arguments[0]).tab);
-        """, [first])
-        self.assertEqual(showing(), first)
+        show(first)
         server.script = [snapshot, press("Press"), "Pressed."]
         self.real_type(m, "[data-testid=composer-input]", "Press it now." + Keys.ENTER)
         self.wait(asking, "the question for the visible button")
@@ -15307,8 +15308,35 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: finished("Pressed."), "the visible action")
         self.assertEqual(targets, ["Open another", "Press", "Press"])
         self.assertEqual((count(first), count(second)), (str(int(hidden[1]) + 1), "0"))
-        self.assertEqual(hidden, (second, "0", "0", False))
-        self.assertFalse(self.pointed(m, "heading")["marked"], "the hidden page was marked")
+        with self.subTest("hidden before the request"):
+            self.assertEqual(hidden, (second, "0", "0", False))
+        with self.subTest("hidden passage"):
+            self.assertFalse(self.pointed(m, "heading")["marked"])
+
+        # Wait for the finite preview animation, distinct from the continuous
+        # outline while the question is open. Switch before the click lands.
+        before = count(first), count(second)
+        server.script = [snapshot, press("Press"), "Preview over."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it again." + Keys.ENTER)
+        self.wait(asking, "the question before the preview")
+        self.real_click(m, "[data-testid=permission-allow]")
+        opener = tab(first)
+        self.wait(lambda: self.ui_in_pane(m, opener, """
+            return document.querySelector("button").getAnimations().some(a => isFinite(a.effect.getTiming().iterations));
+        """), "the action preview")
+        show(second)
+        self.wait(lambda: finished("Preview over."), "the preview to end")
+        with self.subTest("hidden during the preview"):
+            self.assertEqual((count(first), count(second)), before)
+
+        show(first)
+        before = count(first), count(second)
+        server.script = [snapshot, press("Press"), "Question over."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it once more." + Keys.ENTER)
+        self.wait(asking, "the question before switching")
+        show(second)
+        self.wait(lambda: not asking(), "the pending question to close")
+        self.assertEqual((count(first), count(second)), before)
 
     def test_an_online_model_sees_a_long_page_in_one_look(self):
         """It gets the whole outline at once, so it can press the last button on
