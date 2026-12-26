@@ -682,8 +682,8 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
 test("a service that said no is named, and marked as not worth trying again", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
-  const refuse = async (reason: string, provider?: string) => {
-    failNext({ code: -32603, message: "raw words from the service", data: { reason, provider } });
+  const refuse = async (reason: string, provider?: string, otariOrigin?: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason, provider, otariOrigin } });
     assert.equal(await list.run("i1"), null);
     const { runErrors, refusals } = list.getSnapshot();
     return [runErrors.i1, refusals.i1];
@@ -691,17 +691,19 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", "otari"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", { place: "otari", server: null }]);
+  const server = "https://eu.api.otari.ai";
+  assert.deepEqual(await refuse("key_refused", "Otari", server), ["Otari needs you to sign in again.", { place: "otari", server }]);
   assert.deepEqual(await refuse("limit_reached"),
     ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
   assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn't enough credit for this request.", "request"]);
   assert.deepEqual(await refuse("otari_credit", "ChatGPT"), ["ChatGPT turned this down.", "request"]);
   // The host knows which provider took the turn, even after a change of default.
-  assert.deepEqual(await refuse("key_refused", "ChatGPT"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
+  assert.deepEqual(await refuse("key_refused", "ChatGPT", server), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
   assert.deepEqual(await refuse("limit_reached", "ChatGPT"),
     ["ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
   list.ai = "ChatGPT";
-  assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
+  assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.

@@ -258,10 +258,12 @@ export class AcpError extends Error {
   /** The agent's own machine-readable `error.data.reason`, if it gave one. */
   reason: string | undefined;
   readonly provider?: "ChatGPT" | "Otari";
-  constructor(message: string, reason?: string, provider?: unknown) {
+  readonly otariOrigin?: string;
+  constructor(message: string, reason?: string, provider?: unknown, otariOrigin?: unknown) {
     super(message);
     this.reason = reason;
     if (provider === "ChatGPT" || provider === "Otari") this.provider = provider;
+    if (provider === "Otari" && reason === "key_refused" && typeof otariOrigin === "string") this.otariOrigin = otariOrigin;
   }
 }
 
@@ -689,7 +691,8 @@ export class AcpClient {
       this.#pendingOutgoing.delete(id);
       if ("error" in message) {
         const data = isRecord(message.error) ? message.error.data : null;
-        pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error), isRecord(data) ? data.provider : undefined));
+        const details = isRecord(data) ? data : {};
+        pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error), details.provider, details.otariOrigin));
       }
       else pending.resolve(message.result);
     }

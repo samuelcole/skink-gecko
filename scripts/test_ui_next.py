@@ -16774,8 +16774,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def check_chat_key_retry(self, host):
         chat = self.stand_in(Scripted)
-        chat.issues, chat.script = "fixture-key", [401]
         other = self.stand_in()
+        chat.issues, other.issues = "fixture-key", "another-key"
+        release = threading.Event()
+        self.addCleanup(release.set)
+        chat.script = [401 if host else lambda _: 401 if release.wait(45) else 500]
         address = f"https://{host}" if host else chat.api.removesuffix("/v1")
         selected = SimpleNamespace(api=address + "/api/v1") if host else chat
         # Gecko uses the test proxy. The native agent ignores it: translate
@@ -16803,37 +16806,55 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         js = lambda code, *args: m.execute_script(code, script_args=list(args))
         hosted.attach(js)
         self.sign_in(m, selected, chat.issues)
-        self.sign_in(m, other, "another-key")
+        self.sign_in(m, other, other.issues)
         self.choose_in_old_ui(m, selected)
         m = self.restart(m)
         self.wait_agent_ready(m)
         task = "What rhymes with purple?"
         self.run_item(m, task)
+        if not host:
+            self.wait(lambda: self.chats(chat), "the first server to get the task")
+            self.use_otari(m, other)  # change the default while the first server is answering
+            self.wait(lambda: json.loads(js("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"] == other.api, "the new default")
+            release.set()
         retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
         self.real_type(m, "[data-testid=composer-input]", "unsent draft")
+        choice = lambda: js("return ['skink.agent.model', 'skink.agent.gateway', 'skink.next.onlineYes'].map(p => Services.prefs.getStringPref(p))")
+        before = choice()
+
         def requests():
             return ([(host or 'custom', r['path']) for r in chat.requests] +
                     [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
         first = [(host or 'custom', '/v1/chat/completions')]
-        for cancel in (True, False):
+        if not host:
+            first.append(('other', '/v1/models'))
+        for cancel in ('escape', 'button', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
             value = js("return document.activeElement.value")
             print("Refused at", address, "focused", value, "requests", requests(), flush=True)
-            self.screenshot(m, self._testMethodName)
+            if cancel == 'escape':
+                time.sleep(0.5)  # let the dialog paint before taking the screenshot
+                self.screenshot(m, self._testMethodName)
+            self.assertTrue(choice() == before, "opening the chooser changed the provider or consent")
             self.assertEqual(requests(), first)
             self.assertEqual(value, address)
             if cancel:
-                self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
+                if cancel == 'escape':
+                    self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
+                else:
+                    self.real_click(m, "[data-testid=choice-back]")
+                    self.real_click(m, "[data-testid=choice-cancel]")
                 self.wait(lambda: not js("return document.querySelector('[data-testid=choice]').open"), "back to the task")
                 self.assertEqual(js("return document.querySelector('[data-testid=composer-input]').value"), "unsent draft")
                 self.assertIn(task, js("return document.querySelector('[data-testid=conversation]').innerText"))
         self.real_click(m, "[data-testid=choice-connect]")
-        self.wait(lambda: len(requests()) > 1, "the model list")
+        self.wait(lambda: len(requests()) > len(first), "the model list")
+        self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
         self.wait_agent_ready(m)
         print("After Connect", requests(), flush=True)
-        self.assertEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
+        self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
 
     def test_otari_credit_refusal(self):
         server = self.stand_in(Scripted)
