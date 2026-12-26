@@ -3,12 +3,34 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # $0 may be relative to the folder the cd above just left.
 self="$PWD/scripts/$(basename "$0")"
+revision=$(cat agent.txt)
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'build-agent.sh: agent.txt must contain a full commit ID' >&2; exit 1; }
+
+source_with_pin() {
+  [ -n "$1" ] && GIT_NO_LAZY_FETCH=1 git -C "$1" cat-file -e "$revision^{commit}" 2>/dev/null &&
+    (CDPATH= cd -- "$1" && pwd -P)
+}
+resolve_source() {
+  if source_with_pin "${SKINK_AGENT_SOURCE:-}" || source_with_pin ../skink-agent; then
+    return 0
+  fi
+  # The first entry lists the main checkout, even from a linked worktree.
+  local root
+  if IFS= read -r -d '' root < <(git worktree list --porcelain -z 2>/dev/null) &&
+    [[ $root == 'worktree '* ]] && source_with_pin "${root#worktree }/../skink-agent"; then
+    return 0
+  fi
+  echo "build-agent.sh: no skink-agent checkout with commit $revision; set SKINK_AGENT_SOURCE" >&2
+  return 1
+}
+source_dir=$(resolve_source)
+if [[ ${1:-} == --resolve-source ]]; then
+  printf '%s\n' "$source_dir"
+  exit 0
+fi
+
 # Git's bash on Windows has sha256sum but not shasum.
 command -v shasum >/dev/null || shasum() { shift 2; sha256sum "$@"; }
-source_dir=${SKINK_AGENT_SOURCE:-../skink-agent}
-revision=$(cat agent.txt)
-[[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
-git -C "$source_dir" cat-file -e "$revision^{commit}"
 
 # The oldest macOS Skink runs on. Without it, the agent needs the macOS it was built on.
 if [[ $(uname) == Darwin ]]; then

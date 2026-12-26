@@ -18,8 +18,10 @@ cp scripts/build{,-agent}.sh "$root/scripts/"
 git -C "$agent" rev-parse HEAD > "$root/agent.txt"
 # Stand in for the first stage before mach. The attempted build must stop here.
 printf '#!/usr/bin/env bash\nprintf "renderer: %%s\\n" "${SKINK_AGENT_SOURCE:-unset}"\nexit 42\n' > "$root/scripts/build-renderer.sh"
+printf '#!/usr/bin/env bash\necho "unexpected slot request"\nexit 44\n' > "$root/scripts/slot.sh"
 printf '#!/usr/bin/env bash\nexit 43\n' > "$tmp/bin/cmake"
-chmod +x "$root/scripts/build-renderer.sh" "$tmp/bin/cmake"
+printf '#!/usr/bin/env bash\necho "${TEST_UNAME:-Linux}"\n' > "$tmp/bin/uname"
+chmod +x "$root/scripts/"*.sh "$tmp/bin/"*
 git init -q "$near"
 commit "$near" unrelated
 git clone -q "$agent" "$configured"
@@ -28,7 +30,7 @@ git -C "$root" add .
 commit "$root" gecko
 git -C "$root" worktree add -q --detach "$wt"
 export PATH="$tmp/bin:$PATH" SKINK_AGENT_PLACE=1 SKINK_FIREFOX_DIR="$tmp/firefox"
-unset SKINK_AGENT_SOURCE SKINK_SHARED_AGENT
+unset SKINK_AGENT_SOURCE SKINK_SHARED_AGENT TEST_UNAME
 
 failed=0
 expect() {
@@ -57,4 +59,8 @@ printf '%s\n' "$missing" > "$wt/agent.txt"
 error="build-agent.sh: no skink-agent checkout with commit $missing; set SKINK_AGENT_SOURCE"
 expect 'lookup with no source for the pin' 1 "$error" "$lookup" --resolve-source
 expect 'faster build stops before the renderer if no source has the pin' 1 "$error" "$wt/scripts/build.sh" --faster
+expect 'build stops before requesting a slot if no source has the pin' 1 "$error" env -u SKINK_FIREFOX_DIR "$wt/scripts/build.sh"
+
+# Windows builds the agent separately; a missing pin must not block Firefox.
+expect 'Windows reaches the renderer without an agent checkout' 42 'renderer: unset' env TEST_UNAME=MINGW64_NT "$wt/scripts/build.sh"
 exit "$failed"
