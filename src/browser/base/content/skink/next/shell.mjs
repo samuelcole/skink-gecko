@@ -441,6 +441,7 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
+  hasPage: task => front.has(task),
   address,
   holder,
   tellHolder,
@@ -538,9 +539,9 @@ const host = {
     };
   },
   // Opens a sign-in page over what's on show. The function it returns closes it,
-  // and all that came of it.
-  openSignIn(url) {
-    const signIn = { signIn: true };
+  // and all that came of it. Only closing the last page independently cancels.
+  openSignIn(url, cancel) {
+    const signIn = { signIn: true, cancel };
     const b = create({ signIn });
     b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
     show(b);
@@ -551,6 +552,7 @@ const host = {
       if (signInOf(shown) === signIn) shown.focus();
     }, { once: true });
     return () => {
+      signIn.cancel = null;
       for (const page of [...panes.children].filter(p => p.skinkHeld === signIn)) host.close(String(page.browserId));
     };
   },
@@ -620,6 +622,8 @@ const host = {
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
     if (typing) shown?.focus();
+    const signIn = signInOf(b);
+    if (signIn?.cancel && ![...panes.children].some(p => p.skinkHeld === signIn)) signIn.cancel();
   },
 };
 window.skinkPaneHost = host;
