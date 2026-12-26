@@ -328,6 +328,45 @@ const live = (list, more = {}) => Object.assign(list, { closest: () => list, mul
   ownerDocument: { defaultView: { Event: class { constructor(type) { this.type = type; } } } }, ...more });
 const nothingPrivate = { around: new Set(), all: [] };
 
+test("approval binds the original list and entry even if replacements look identical", () => {
+  const make = () => live(listOf(["Peru"], ["Portugal"]));
+  const list = make();
+  const mark = one => choice(one, "Portugal", nothingPrivate).list;
+  const before = mark(list);
+  assert.equal(mark(list), before);
+  assert.notEqual(mark(make()), before);
+  list.options[1] = { ...list.options[1] };
+  assert.notEqual(mark(list), before);
+});
+
+test("an indirect reference can't choose whatever list a label points at", () => {
+  const control = live(listOf(["Peru"], ["Portugal"]));
+  const span = { localName: "span", closest: () => ({ localName: "label", control }) };
+  assert.equal(choice(span, "Portugal", nothingPrivate).reason, "not_list");
+});
+
+test("input changing the selection stops change before it can save another entry", () => {
+  const sent = [];
+  const list = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent(event) {
+    sent.push(event.type);
+    list.selectedIndex = event.type === "input" ? 0 : 1;
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+  assert.deepEqual(sent, ["input"]);
+});
+
+test("a cleaned card number is neither suggested nor shown as a group", () => {
+  const number = "4111\u200b1111 1111 1111";
+  const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));
+  assert.deepEqual(choice(list, "Missing", nothingPrivate).names, ["None", "Business"]);
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("the list's name preserves double marks too", () => {
+  const list = live(listOf(["Peru"], ["Portugal"]), { closest: () => null });
+  assert.equal(shown(list, { accName: '6" pipe' }).name, "6″ pipe");
+});
+
 test("a group that is hidden by its style hides its entries too", () => {
   const parentNode = group("Europe");
   const ownerDocument = { defaultView: { getComputedStyle: el => ({ display: el === parentNode ? "none" : "block" }) } };

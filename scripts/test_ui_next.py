@@ -7058,6 +7058,7 @@ class UINext(unittest.TestCase):
 
         with self.subTest("a click on the list names no entry; choosing by name works"):
             before = chosen("Size")
+            in_page("const s = document.getElementById('size'); s.labels[0].appendChild(s)")
             ask_to("Size", do="click")
             self.assertFalse(asks(), said())
             self.assertEqual(chosen("Size"), before)
@@ -7065,6 +7066,7 @@ class UINext(unittest.TestCase):
             self.assertTrue(asks(), said())
             self.assertIn("Large", prompt())
             self.assertIn("Size", prompt())
+            self.assertNotIn("Small", prompt(), "the wrapping label must not include the entries")
             self.assertEqual(chosen("Size"), before)
             allow()
             self.assertEqual(chosen("Size"), "Large")
