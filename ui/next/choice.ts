@@ -118,6 +118,11 @@ export class ModelChoice {
     this.#set({ asking: true });
   }
 
+  /** Leaving a failed setup step shouldn't carry its warning to another one. */
+  clearError(): void {
+    if (this.#state.error) this.#set({ error: null });
+  }
+
   /** `address` is Otari's server. */
   async choose(place: Place, address?: string): Promise<void> {
     if (this.#state.working) return;

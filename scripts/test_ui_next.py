@@ -12368,6 +12368,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Could not connect to Otari" in said(), "a failed sign-in to say so")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=choice-server]').value"), first.api)
         self.screenshot(m, f"{self._testMethodName}-failed")
+        self.choose(m, "back")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-hosted", "the hosted options")
+        self.assertNotIn("Could not connect to Otari", said(), "the custom server error must stay with that address")
         self.real_click(m, "[data-testid=choice-cancel]")
         self.wait(lambda: "isn't set up" in status(), "the task to stay, with what to do")
 
@@ -14063,11 +14066,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         choose_otari()
         signs_in_again(before, "refused-again")
 
-        # Explicit EU sign-in must not reuse a working US account.
+        # A failed EU setup returns to EU even with a working US account.
         there.log.clear()
+        there.fail_models = True
         choose_otari()
         self.press_soon(m, "[data-testid=choice-eu]")
-        self.wait(lambda: there.hosts("models") == [otari.EU], "the EU model list")
+        self.wait(lambda: shown("choice-error"), "the EU model list failure")
+        self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-eu", "the keyboard back at EU")
+        self.assertEqual(there.hosts("models"), [otari.EU])
+        there.fail_models = False
+        self.press_soon(m, "[data-testid=choice-eu]")
+        self.wait(lambda: there.hosts("models") == [otari.EU, otari.EU], "the EU model list on retry")
         self.assertEqual(there.hosts("oauth/apps/token"), [otari.EU])
         self.assertEqual({host for host, _, _ in there.log}, {otari.EU})
 

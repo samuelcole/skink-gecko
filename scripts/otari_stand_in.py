@@ -64,6 +64,8 @@ class Otari(BaseHTTPRequestHandler):
         if not key or key.startswith("refused-"):
             return self.reply(401)
         if what == "models":
+            if self.server.fail_models:
+                return self.reply(503)
             return self.reply(200, {"data": [{"id": "mistralai/mistral-large-4", "type": "chat"}]})
         if what == "search":
             return self.reply(200, {"results": [{"title": "Books", "url": "https://example.org/", "snippet": "Cedar"}]})
@@ -104,6 +106,7 @@ class StandIn(socketserver.ThreadingTCPServer):
         super().__init__(("127.0.0.1", 0), Tunnel)
         self.log = []  # (host, path, key) of every request
         self.offline = False
+        self.fail_models = False
         self.folder = tempfile.TemporaryDirectory()
         cert, key = Path(self.folder.name, "otari.pem"), Path(self.folder.name, "otari.key")
         subprocess.run([shutil.which("openssl"), "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",

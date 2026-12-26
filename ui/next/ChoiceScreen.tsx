@@ -45,7 +45,13 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
     void choice.choose("otari", address);
   }
 
+  function navigate(next: typeof step) {
+    choice.clearError();
+    setStep(next);
+  }
+
   async function custom() {
+    choice.clearError();
     const known = await servers().catch(() => []);
     // Back or Cancel may have ended this visit while the list was loading.
     setStep(current => current === step ? { kind: "custom", address: customAddress(known) } : current);
@@ -90,7 +96,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
               Sign in to Otari
             </button>
             <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => {
-              setStep(null);
+              navigate(null);
               requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[data-testid=choice-otari]")?.focus());
             }}>
               Back
@@ -121,7 +127,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
             <button type="submit" data-testid="choice-connect" className="skink-main" disabled={!step.address.trim()}>
               Connect
             </button>
-            <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => setStep(otariStep())}>
+            <button type="button" data-testid="choice-back" className="skink-plain" onClick={() => navigate(otariStep())}>
               Back
             </button>
           </div>
@@ -135,7 +141,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           className="skink-choice-place"
           data-chosen={state.working === place || undefined}
           disabled={state.working !== null}
-          onClick={() => place === "otari" ? setStep(otariStep()) : void choice.choose(place)}
+          onClick={() => place === "otari" ? navigate(otariStep()) : void choice.choose(place)}
         >
           <strong>{name}</strong>
           {intro && <span>{intro}</span>}
