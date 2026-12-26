@@ -214,7 +214,7 @@ esac
 SH
   printf '#!/bin/sh\nexit 0\n' > "$PROBE/tools/ninja"
   chmod +x "$PROBE"/{tools/*,caller/cmake}
-  cp "$PROBE/tools/cmake" "$PROBE/no-ninja/"
+  cp "$PROBE/tools/"{cmake,xcrun} "$PROBE/no-ninja/"
   echo 'clang version 1' > "$PROBE/clang.version"
   echo 'cmake version 4.0.0' > "$PROBE/cmake.version"
   echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
