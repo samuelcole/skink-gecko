@@ -100,6 +100,25 @@ test("only upstream data resets the wait, even past three minutes", async t => {
   assert.equal(sent[0].signal.aborted, false, "finished timer cleared");
 });
 
+test("silence expires exactly two minutes from start or the last data", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { sent, ask } = service();
+  const quiet = ask(), stalled = ask();
+  t.mock.timers.tick(30000);
+  sent[1].say({ type: "response.output_text.delta", delta: "once" });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const [index, answer] of [quiet, stalled].entries()) {
+    t.mock.timers.tick(index === 0 ? 89999 : 29999);
+    beat();
+    assert.equal(sent[index].signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(sent[index].signal.aborted, true);
+    await answer.finished;
+    assert.match(answer.out.join(""), /unavailable/);
+  }
+  assert.equal(beats.size, 0);
+});
+
 test("a second request leaves the answer before it alone", async () => {
   const { sent, ask } = service();
   const answer = ask(), judging = ask();
