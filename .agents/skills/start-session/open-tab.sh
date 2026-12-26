@@ -13,7 +13,7 @@ note=${3:-}
 [[ -n ${REX_BLOCK:-} ]] && command -v rex >/dev/null || { echo "Not running in Rex." >&2; exit 3; }
 
 open=$(rex session inspect --json | jq -r --arg n "$number" \
-  '.windows[].label // "" | select(test("^skk-" + $n + "(-|$)"))')
+  '.windows[].label // "" | select(test("^([a-z][a-z0-9-]*:)?skk-" + $n + "(-|$)"))')
 [[ -z $open ]] || { echo "Already open in tab: $open" >&2; exit 4; }
 
 # Sessions load their skills from the root checkout, and /start makes the worktree.

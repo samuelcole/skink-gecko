@@ -14,7 +14,7 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## Opening a session
 
-If the maintainer chooses [Rex Fleet](../.agents/skills/start-session/fleet.md), keep one manager and one OpenCode tab per ticket. Include the current machine limits in the brief, with an end time or a pointer to the live rules. Keep those details private. Use Fleet mail for updates and the ticket for the handover. A model switch keeps the same ticket and session.
+If the maintainer chooses [Rex Fleet](../.agents/skills/start-session/fleet.md), use one manager per fleet and one Rex tab per ticket. Each fleet runs OpenCode, Pi or native Claude Code. Include the current machine limits in the brief, with an end time or a pointer to the live rules. Keep those details private. Use Fleet mail for updates and the ticket for the handover. A model switch keeps the same ticket and session.
 
 Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything longer than a line in a file, and point the note at it. A good brief says:
 
@@ -130,7 +130,7 @@ This repo is public. Keep names, partners, plans and personal details out of it,
 
 ## Handing over the manager's job
 
-If using Rex Fleet, save the coordinator session ID in the private handoff. Follow [manager handover](../.agents/skills/start-session/fleet.md#manager-handover) before closing the original manager. A new session cannot take over just by registering.
+If using Rex Fleet, save the fleet name, harness and coordinator session ID in the private handoff. Follow [manager handover](../.agents/skills/start-session/fleet.md#manager-handover) before closing the original manager. A new session cannot take over just by registering.
 
 Write the private file for someone who wasn't there:
 
