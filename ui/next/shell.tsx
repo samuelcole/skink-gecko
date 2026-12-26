@@ -1093,6 +1093,8 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   }
   // A page to look at: there's nothing to start.
   if (!item.sessionId && typedAddress(name) !== null) return null;
+  // Try again resends the last message. Let the person see it first.
+  if (item.sessionId && list.opening(item.sessionId)) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>

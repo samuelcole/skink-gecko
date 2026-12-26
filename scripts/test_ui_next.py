@@ -2440,12 +2440,16 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         self.wait(lambda: status() == "Still opening\u2026", "it to say it's opening, not look blank")
         self.screenshot(m, f"{self._testMethodName}-opening")
+        retry = lambda: m.execute_script("return document.querySelector('.skink-item-head [data-testid=item-run]')?.textContent")
+        self.assertIsNone(retry(), "don't offer to resend words that aren't visible yet")
+        self.assertIsNone(next(row["run"] for row in self.rows(m) if row["name"] == "say one"))
         self.assertEqual(said_text(), [], "nothing of its words yet")
         (self.data_root / "go").touch()
         if other == "ask me":
             self.wait(lambda: any(row["name"] == other and row["status"] == "Needs your answer"
                                   for row in self.rows(m)), "the other task's question")
             self.assertEqual(status(), "Still opening…")
+            self.assertIsNone(retry())
             self.screenshot(m, f"{self._testMethodName}-waiting")
             click_open(other)
             self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-deny]')?.disabled === false"),
@@ -2455,6 +2459,7 @@ class UINext(unittest.TestCase):
             click_open("say one")
         self.wait(lambda: said_text() == ["one"] and status() != "Still opening…",
                   "its words instead of the opening status once its turn comes")
+        self.wait(lambda: retry() == "Try again", "the usual action for this task after replay")
 
     def test_tasks_typed_one_right_after_another(self):
         """Three typed while the agent takes a second to save each, and while
