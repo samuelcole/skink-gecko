@@ -28,6 +28,8 @@ Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything long
 
 ## Closing a session
 
+The manager closes finished ticket tabs without asking again. Keep them open for review until the ticket session has run [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear. Check for later activity. An idle tab, a renamed tab or a message saying the work is done is insufficient on its own.
+
 The test: could someone who has only the ticket carry on? Before closing a tab, read the handover and check that it has:
 
 - what's done, with the branch, commit and worktree, and whether it's pushed
@@ -37,6 +39,8 @@ The test: could someone who has only the ticket carry on? Before closing a tab, 
 - nothing still running, and the claim released
 
 Check the tab's name against its ID right before you close it: names and positions change. Leave the maintainer's own tabs alone. Closing a session never merges or deletes its work. A dialog that's open in a session is for the maintainer: explain it to them in plain words, with a recommendation, and don't answer it yourself.
+
+Confirm the worker is idle and the pane has no pending question, dialog or unsent input. Leave it open if anything is unclear. For [Fleet workers](../.agents/skills/start-session/fleet.md#managing-tickets), use the manager's `close` command. Check that the intended tab disappeared.
 
 ## Reading results
 
@@ -64,6 +68,7 @@ Most wrong reports came from trusting a summary. Before you pass something on:
 - **Say when a rule ends.** A "no builds for now" with no end stopped nearly every session, and nobody asked. Put limits in one shared file, with a time on each, and announce when one is lifted.
 - **Watch disk and memory before starting more work,** and set the floor above the one in `AGENTS.md`, so that there's room to react. Merged worktrees with their own app copies are usually the biggest thing you can clear. Check each one: clean, pushed, nothing running in it, and not needed by a script.
 - **Line up app runs.** Many copies of the app starting at once slow each other into false failures.
+- **Give each branch of the memory tests its own Python virtual environment.** Sharing one between branches has caused false failures.
 - **Put long tests in the night,** as scripts that need no session: absolute paths, results saved to a file, safe to start again, and first lines that say how long they take and what they use.
 - **Rehearse a night script** at least as far as its first real step. In one night, 3 of about 20 failed because of their setup: a missing folder, a missing import, and an earlier job still running.
 
@@ -95,6 +100,8 @@ To check that a helper is running, leave your own command out of the search: `pg
 - Rehearse the whole batch on the current `main`, and compare the landed tree with the tested one.
 - Run the full tests on the merged `main`, even if each PR passed. Then write down exactly what didn't run.
 - Before a release, set a time after which `main` doesn't move.
+- Give one session responsibility for signing. Record the exact commit and bundled versions. If the candidate changes, check which results still apply and repeat the affected checks before signing.
+- Leave time to check the signed app itself: update a disposable copy of the previous release, verify the matching memory download and try the online connection on that build. Follow the [release instructions](../.agents/skills/release/SKILL.md) and get the required approvals first.
 
 ## Talking with the maintainer
 
