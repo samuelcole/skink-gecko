@@ -1215,6 +1215,7 @@ function useKeptInView(ref: { current: HTMLElement | null }, now: unknown) {
 }
 
 function Row({
+  returning,
   item,
   state,
   list,
@@ -1224,6 +1225,7 @@ function Row({
   asking,
   setAsking,
 }: {
+  returning: boolean;
   item: Item;
   state: ListState;
   list: TaskList;
@@ -1261,10 +1263,10 @@ function Row({
   useEffect(() => {
     // Opened to add something, or being looked at: it stays, and the five
     // seconds start again after that, not from when it was completed.
-    if (!done || busy || disabled || open || pointed || focused) return;
+    if (!done || busy || disabled || open || returning || pointed || focused) return;
     const timer = setTimeout(() => void list.archive(id), FADE_MS);
     return () => clearTimeout(timer);
-  }, [done, busy, disabled, open, pointed, focused, id, list]);
+  }, [done, busy, disabled, open, returning, pointed, focused, id, list]);
 
   // On a Mac, pressing a button or a circle with the mouse leaves the keyboard
   // where it was. Whoever does that isn't using it here any more, and a task
@@ -1541,8 +1543,11 @@ function SuggestionRow({ suggestion, list, disabled }: { suggestion: Suggestion;
   );
 }
 
+type Reading = { up: boolean | null; earlier: boolean; news: boolean };
+
 function Conversation({
-  initialUp,
+  initial,
+  reading,
   item,
   state,
   agent,
@@ -1553,7 +1558,8 @@ function Conversation({
   setPermissionRequest,
   shareAsked,
 }: {
-  initialUp: boolean | null;
+  initial: Reading | null;
+  reading: { current: Reading };
   item: Item;
   state: ListState;
   agent: Agent;
@@ -1595,7 +1601,7 @@ function Conversation({
   // open it. It starts open when Skink brought the page to answer you: the
   // answer is there. A page you opened yourself has the window, and Skink waits.
   const page = usePageAddress();
-  const [chosen, setUp] = useState(initialUp);
+  const [chosen, setUp] = useState(initial?.up ?? null);
   const yours = onlyAddress(itemName(item)) !== null && view.turns.length < 2;
   const up = chosen ?? !yours;
   const holder = usePageHolder();
@@ -1606,8 +1612,8 @@ function Conversation({
   const canGoOn = !canHandBack && !busy && item.state === "open" && !state.runErrors[id] && !!view.turns.at(-1)?.goOn;
   // With nothing to go on with, a press has it look at the page on show.
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
-  const [earlier, setEarlier] = useState(false);
-  const [news, setNews] = useState(false);
+  const [earlier, setEarlier] = useState(initial?.earlier ?? false);
+  const [news, setNews] = useState(initial?.news ?? false);
   const bar = narrow && page !== null;
   const asking = busy && item.status === "waiting";
   const working = busy && state.running === id && !asking;
@@ -1617,6 +1623,9 @@ function Conversation({
   const hadPageRef = useRef(false);
   if (onPage) hadPageRef.current = true;
   const away = bar && !up;
+  useLayoutEffect(() => {
+    reading.current = { up: bar ? up : null, earlier, news };
+  }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
   const openLink = useCallback((url: string) => {
     setUp(false);
@@ -1651,7 +1660,7 @@ function Conversation({
     if (!asking) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       const at = document.activeElement;
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || (at && at !== document.documentElement)) return;
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || (at && at !== document.documentElement)) return;
       event.preventDefault();
       list.stop(id);
     };
@@ -1683,10 +1692,10 @@ function Conversation({
   }, [away]);
   const wasBusyRef = useRef(busy);
   useEffect(() => {
-    if (!away) setNews(false);
-    else if (wasBusyRef.current && !busy && !yours && !trouble) setNews(true); // your own page is no answer
+    if (bar && up) setNews(false);
+    else if (away && wasBusyRef.current && !busy && !yours && !trouble) setNews(true); // your own page is no answer
     wasBusyRef.current = busy;
-  }, [away, busy, yours, trouble]);
+  }, [bar, up, away, busy, yours, trouble]);
   // The list is out of sight in a narrow window, so the way to it says when
   // another task wants you.
   const others = state.items?.filter(other => other !== item && other.state === "open") ?? [];
@@ -1721,7 +1730,7 @@ function Conversation({
       data-holder={holder?.who}
       aria-labelledby={headingId}
       onKeyDown={event => {
-        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (!busy && !(bar && up)) return;
         event.preventDefault();
         // Words in the box stay there. While Skink waits for an answer there's
@@ -1878,23 +1887,30 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) 
 
 /** On a narrow screen New task takes the same route as ‹ List. Remember
  * which task to go back to, including how far its conversation was open. */
-function useNewTask(list: TaskList | null, open: Item | undefined, removing: string[]) {
+function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState) {
   const narrow = useNarrow();
-  const [back, setBack] = useState<{ item: Item; up: boolean | null } | null>(null);
+  const reading = useRef<Reading>({ up: null, earlier: false, news: false });
+  const [back, setBack] = useState<{ item: Item; reading: Reading } | null>(null);
   const [fresh, setFresh] = useState<number | undefined>(undefined);
   const onNew = useCallback(() => {
     if (narrow && open && list) {
-      const bar = CONVERSATION_ROOT.querySelector<HTMLElement>("[data-bar]")?.dataset.bar;
-      setBack({ item: open, up: bar ? bar === "up" : null });
+      setBack({ item: open, reading: reading.current });
       void list.show(null);
     }
     setFresh(count => (count ?? 0) + 1);
   }, [narrow, open, list]);
   useLayoutEffect(() => {
-    if (open || !narrow || (back && removing.includes(back.item.identifier))) setBack(null);
-    // The full box over a page would disappear at the breakpoint.
-    if (narrow && open && document.querySelector("[data-testid=add][data-over]")) onNew();
-  }, [narrow, open, onNew, back, removing]);
+    if (open || !narrow || (back && state.removing.includes(back.item.identifier))) setBack(null);
+    else if (back && back.reading.up === false && !back.reading.news && state.unseen.includes(back.item.identifier)) {
+      setBack({ ...back, reading: { ...back.reading, news: true } });
+    }
+  }, [open, narrow, back, state.removing, state.unseen]);
+  const wasNarrow = useRef(narrow);
+  useLayoutEffect(() => {
+    // Don't hide the box the person was typing in at the breakpoint.
+    if (!wasNarrow.current && narrow && open && document.querySelector("[data-testid=add]:is([data-over], :focus-within)")) onNew();
+    wasNarrow.current = narrow;
+  }, [narrow, open, onNew]);
   useEffect(() => {
     const mac = navigator.platform.startsWith("Mac");
     function goBack() {
@@ -1925,7 +1941,7 @@ function useNewTask(list: TaskList | null, open: Item | undefined, removing: str
       window.removeEventListener("keydown", onEscape);
     };
   }, [back, list, onNew]);
-  return { fresh, onNew, back };
+  return { fresh, onNew, back, reading };
 }
 
 /** On screen from the first frame, before `agent` exists: guarded inside,
@@ -1973,7 +1989,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
-  const { fresh, onNew, back } = useNewTask(list, open, state.removing);
+  const { fresh, onNew, back, reading } = useNewTask(list, open, state);
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
@@ -2110,6 +2126,7 @@ function ListScreen({
   const row = (item: Item) => list && (
     <Row
       key={item.identifier}
+      returning={back?.item.identifier === item.identifier}
       item={item}
       state={state}
       list={list}
@@ -2275,7 +2292,8 @@ function ListScreen({
           <div className="skink-pane-root">
             <Conversation
               key={open.identifier}
-              initialUp={back?.item.identifier === open.identifier ? back.up : null}
+              reading={reading}
+              initial={back?.item.identifier === open.identifier ? back.reading : null}
               item={open}
               state={state}
               agent={agent}
