@@ -8379,6 +8379,33 @@ class UINext(unittest.TestCase):
         """)
         self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
 
+    def test_a_download_after_three_failures(self):
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files", "the page")
+        for _ in range(3):
+            self.download(m, "broken")
+        self.wait(lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """) == 3, "three downloads under way")
+        go.set()
+        self.wait(lambda: len(self.notices(m)) == 3, "three failed downloads")
+        failures = self.notices(m)
+        self.assertTrue(all(line.endswith("didn’t download.") for line in failures))
+        m.execute_script("document.querySelectorAll('.notice button')[2].focus()")
+        self.download(m, "now")
+        self.wait(lambda: (self.saved / "now.txt").exists(), "the file")
+        time.sleep(1)
+        self.screenshot(m, self._testMethodName)
+        self.assertIn("now.txt downloaded to Saved here.", self.notices(m))
+        self.assertEqual(len(self.notices(m)), 3)
+        self.wait(lambda: self.notices(m) == failures, "all three failures back in order", 10)
+        self.assertTrue(m.execute_script("return document.activeElement === document.querySelectorAll('.notice button')[2]"))
+
     def test_a_notice_over_the_page(self):
         """The task on show: a line over the bottom of its page, which moves nothing and goes by itself."""
         url, go = self.serve_notice_pages()
@@ -12621,6 +12648,37 @@ class UINext(unittest.TestCase):
         self.open_task(m, "Name a flower")
         time.sleep(1)
         self.assertEqual(self.boxes(m), ["", ""])
+
+    @unittest.skipUnless(MAC, "Skink checks for Mac updates")
+    def test_a_failed_release_list_is_retried(self):
+        requests = []
+
+        class Feed(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(503 if len(requests) == 1 else 200)
+                self.end_headers()
+                self.wfile.write(b"[]")
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Feed))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True)
+        error = m.execute_async_script("""
+            const [url, done] = arguments;
+            const { Updater } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
+            Services.prefs.setStringPref("skink.update.feed", url);
+            Services.prefs.setBoolPref("skink.update.enabled", true);
+            const updater = new Updater(PathUtils.profileDir);
+            updater.build = 1;
+            updater.requirement = "test";
+            updater.retryDelay = 200;
+            updater.check().then(() => done(null), e => done(e.message));
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/releases"])
+        self.assertEqual(error, "The release list answered 503")
+        self.wait(lambda: len(requests) >= 2, "another check after a failed release list", 3)
+        time.sleep(0.6)
+        self.assertEqual(requests, ["/releases", "/releases"])
 
     def test_quitting_loses_no_words(self):
         """Not even what's typed in the last moment, with Skink at work and a
