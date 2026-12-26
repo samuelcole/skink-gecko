@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { randomBytes, createHash, setTimeout } from "./gecko.js";
+import { pagePolicy, signInPage } from "../../ui/src/skink/signInPage.mjs";
 import { serveResponses } from "./responses.js";
 
 const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
@@ -256,8 +257,8 @@ function authorize(config, {client, host, state, nonce, verifier, here}, signal)
       const pageNonce = random();
       res.setHeader("Content-Type", "text/html; charset=utf-8", false);
       res.setHeader("Referrer-Policy", "no-referrer", false);
-      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
-      res.write(`<!doctype html><title>Skink</title><script nonce="${pageNonce}">history.replaceState(null, "", "/")</script>Return to Skink to finish signing in.`);
+      res.setHeader("Content-Security-Policy", pagePolicy + "; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
+      res.write(signInPage(pageNonce));
       if (params.has("error") || !code || !issued || issued === dynamic ||
           (client !== dynamic && issued !== client)) return cancel();
       resolve({code, issued, redirect});

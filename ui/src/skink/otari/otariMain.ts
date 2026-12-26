@@ -20,6 +20,7 @@ import {
   type OtariEndpoints,
   type OtariOperator,
 } from './otariAddress';
+import { pagePolicy, signInPage } from '../signInPage.mjs';
 import type { OtariKeyStore } from './otariKeys';
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -243,10 +244,6 @@ export interface OtariOAuthOptions {
   signal?: AbortSignal;
 }
 
-const CALLBACK_PAGE =
-  '<!doctype html><meta charset="utf-8"><title>Skink</title>' +
-  '<p style="font-family:system-ui;margin:3em">You can close this tab and go back to Skink.</p>';
-
 /**
  * OAuth 2 authorization code with S256 PKCE. The redirect lands on a
  * listener bound to 127.0.0.1 on a free port, which only accepts a request
@@ -282,7 +279,10 @@ export async function runOtariOAuth(options: OtariOAuthOptions): Promise<OtariOA
       res.writeHead(400).end();
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(CALLBACK_PAGE);
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': pagePolicy,
+    }).end(signInPage());
     const issuers = url.searchParams.getAll('iss');
     const code = url.searchParams.get('code');
     const error = url.searchParams.get('error');

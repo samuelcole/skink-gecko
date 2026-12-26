@@ -14028,6 +14028,54 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: status() == "Ready", "the task to run")
         self.assertEqual((asking(), self.panes(m)), (False, []))
 
+    def check_return_page(self, m):
+        # Hold the exchange, not the page: normally Skink closes it as soon
+        # as it has the key. Don't put callback query strings in diagnostics.
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Skink'"), "the return page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        page = self.ui_in_pane(m, tab, """
+            const heading = document.querySelector('h1');
+            return [document.body.textContent.trim(), heading?.textContent,
+                    heading && getComputedStyle(heading).fontSize, location.search === ''];
+        """)
+        self.screenshot(m, self._testMethodName + '-return')
+        sentence = 'Return to Skink to finish signing in.'
+        self.assertEqual(page[:3], [sentence, sentence, '36px'])
+        return page[3]
+
+    def test_chatgpt_return_page(self):
+        m = self.signs_in_here()
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule('resource:///actors/SkinkServices.sys.mjs');
+            const request = ChatGPT.fetch;
+            ChatGPT.fetch = async (url, options) => {
+              if (url.endsWith('/token')) await new Promise(resolve => window.releaseExchange = resolve);
+              return request(url, options);
+            };
+        """)
+        self.add_item(m, 'Name a flower')
+        self.choose(m, 'chatgpt')
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == '/yes', 'the sign-in page')
+        self.press_page(m)
+        self.assertTrue(self.check_return_page(m), 'the callback query was removed')
+        m.execute_script('window.releaseExchange()')
+        self.wait(lambda: not self.panes(m), 'the return page to close')
+        self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+
+    def test_otari_return_page(self):
+        server = self.stand_in()
+        server.issues = 'first-key'
+        server.hold_key = threading.Event()
+        self.addCleanup(server.hold_key.set)
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.add_item(m, 'Name a flower')
+        self.pick_otari(m, server)
+        self.check_return_page(m)
+        server.hold_key.set()
+        self.wait(lambda: not self.panes(m), 'the return page to close')
+        self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+
     def test_closing_the_last_chatgpt_page_cancels_sign_in(self):
         m = self.signs_in_here()
         m.execute_script("window.signIn.page = '/window'")
