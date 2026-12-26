@@ -8,6 +8,8 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 Skink opens to your to-do list, with a few suggestions the first time. Type something and press Enter, or start a suggestion. The first time, Skink asks where its AI should run: Otari, on this computer or ChatGPT. The box you type in names the choice, at its bottom left, and a press on the name changes it.
 
+After a restart, an older task may have to wait for Skink to finish answering in another task. The conversation says it’s still opening until its messages appear.
+
 The parts of this page that mention **Session History**, **Manage providers…** or **Settings → App** are about the old window, which had setup, chats and settings of its own. It opens when `skink.ui.next` is `false`. The new window doesn't show chats made there.
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.

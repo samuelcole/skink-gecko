@@ -285,8 +285,10 @@ test("opening an item from an earlier launch loads its chat once, after any runn
   await settle();
   assert.equal(list.getSnapshot().open, "i2");
   assert.equal(list.conversation("i2"), null, "waits for the turn to finish");
+  assert.equal(list.opening("s9"), true);
   finish("ok");
   await shown;
+  assert.equal(list.opening("s9"), false);
   assert.deepEqual(list.conversation("i2")!.getSnapshot().turns.map(turn => turn.text), ["earlier answer"]);
   await list.show(null);
   await list.show("i2");
@@ -463,9 +465,23 @@ test("a conversation that failed to load is tried again when it's reopened", asy
   failNext({ code: -32602, message: "unreadable" });
   await list.show("i1");
   assert.equal(list.getSnapshot().error, "unreadable");
+  assert.equal(list.opening("s9"), false, "a failed load isn't still opening");
   assert.equal(list.conversation("i1"), null);
   await list.show(null);
   await list.show("i1");
+  assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
+});
+
+test("a failed load doesn't clear a second open still in line", async () => {
+  const { list, failNext } = fakeAgent([{ text: "old", sessionId: "s9" }]);
+  await list.start();
+  failNext({ code: -32602, message: "unreadable" });
+  const first = list.show("i1");
+  const second = list.show("i1");
+  await first;
+  assert.equal(list.opening("s9"), true);
+  await second;
+  assert.equal(list.opening("s9"), false);
   assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
 });
 

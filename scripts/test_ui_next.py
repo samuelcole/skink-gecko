@@ -2395,6 +2395,72 @@ class UINext(unittest.TestCase):
         m.execute_script(press, ["item-open"])
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=composer-input]').value") == "say more", "the words in its box")
 
+    def test_an_old_task_says_its_still_opening_instead_of_looking_blank(self):
+        """After a restart, a task from before it has a session but no store
+        in this fresh window. Opening it while another task holds the turn
+        says it's still opening, not blank; it shows its words once that
+        other task is done."""
+        self.check_old_task_opening("say two")
+
+    def test_an_old_task_opens_while_another_needs_an_answer(self):
+        self.check_old_task_opening("ask me")
+
+    def check_old_task_opening(self, other):
+        # Keep the first session's updates and don't reuse its item id on restart.
+        agent = SCRIPTED_AGENT.replace('item_seq = 0', 'item_seq = len(items)').replace(
+            'said = {}', 'said = json.load(open(data + "/said.json")) if items else {}',
+        ).replace(
+            '    said.setdefault(sid, []).append(u)',
+            '    said.setdefault(sid, []).append(u)\n'
+            '    with open(data + "/said.json", "w") as f: json.dump(said, f)',
+        )
+        m = self.run_app(ui_next=True, agent=agent)
+        self.wait_agent_ready(m)
+        said_text = lambda: m.execute_script(
+            "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.textContent")
+        click_open = lambda name: m.execute_script(
+            "[...document.querySelectorAll('[data-testid=item-open]')].find(b => b.textContent === arguments[0]).click();",
+            script_args=[name])
+
+        self.run_item(m, "say one")  # held until "go": it's the first turn.
+        (self.data_root / "go").touch()
+        self.wait(lambda: said_text() == ["one"], "its answer, before the restart")
+
+        self.quit_app(m)
+        (self.data_root / "go").unlink()
+        (self.data_root / "held").unlink(missing_ok=True)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, other)
+        self.wait((self.data_root / "held").exists, "the second task to hold the turn")
+        self.columns_settled(m)
+        click_open("say one")  # from before the restart: a session, no store.
+        self.columns_settled(m)
+        self.wait(lambda: status() == "Still opening\u2026", "it to say it's opening, not look blank")
+        self.screenshot(m, f"{self._testMethodName}-opening")
+        retry = lambda: m.execute_script("return document.querySelector('.skink-item-head [data-testid=item-run]')?.textContent")
+        self.assertIsNone(retry(), "don't offer to resend words that aren't visible yet")
+        self.assertIsNone(next(row["run"] for row in self.rows(m) if row["name"] == "say one"))
+        self.assertEqual(said_text(), [], "nothing of its words yet")
+        (self.data_root / "go").touch()
+        if other == "ask me":
+            self.wait(lambda: any(row["name"] == other and row["status"] == "Needs your answer"
+                                  for row in self.rows(m)), "the other task's question")
+            self.assertEqual(status(), "Still opening…")
+            self.assertIsNone(retry())
+            self.screenshot(m, f"{self._testMethodName}-waiting")
+            click_open(other)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-deny]')?.disabled === false"),
+                      "the question to be ready")
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait((self.data_root / "reply").exists, "the answer to reach the agent")
+            click_open("say one")
+        self.wait(lambda: said_text() == ["one"] and status() != "Still opening…",
+                  "its words instead of the opening status once its turn comes")
+        self.wait(lambda: retry() == "Try again", "the usual action for this task after replay")
+
     def test_tasks_typed_one_right_after_another(self):
         """Three typed while the agent takes a second to save each, and while
         the task before them ends: all are on the list, in order, with just
