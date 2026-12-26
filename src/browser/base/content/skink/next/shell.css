@@ -2650,7 +2650,11 @@
       }
 
       & button:disabled {
-        visibility: hidden;
+        display: none;
+      }
+
+      & [data-testid="to-list"] {
+        white-space: nowrap;
       }
 
       /* As wide with either of its words, so nothing in the row moves. */
