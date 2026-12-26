@@ -30,7 +30,7 @@ Workers send their questions for the maintainer to the manager, with a recommend
 In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
 
 - It covers only the question it quotes. If the question has changed since, or the reply doesn't clearly answer it, ask again.
-- It never covers a merge, a release, a payment or a credential.
+- It never approves a PR, a merge, a release, a payment or a credential. Those need the maintainer's own words in the session that acts on them.
 - The manager's own decisions go in ordinary mail, marked as the manager's.
 
 ## Opening a session
