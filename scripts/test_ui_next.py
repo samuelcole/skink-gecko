@@ -12193,6 +12193,21 @@ class UINext(unittest.TestCase):
     def panes(self, m):
         return m.execute_script("return window.skinkPaneHost.list().map(pane => pane.url)")
 
+    def test_not_now_after_a_failed_sign_in_returns_to_the_list(self):
+        server = self.stand_in()
+        server.issues, server.sign_in = "first-key", "no"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower")  # Enter, not Shift-Enter: opens the task
+        self.pick_otari(m, server)
+        self.wait(lambda: "Could not connect to Otari" in (m.execute_script(
+            "return document.querySelector('[data-testid=choice-error]')?.innerText") or ""), "the failed sign-in")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting")
+        self.wait(lambda: not self.rows(m)[0]["open"], "back to the list", timeout=3)
+        self.assertEqual(self.chats(server), [])
+
     def test_a_first_task_runs_on_otari(self):
         """From nothing set up: a sign-in that fails and one that's stopped
         each leave the task to retry, and one that works runs it, untyped,
