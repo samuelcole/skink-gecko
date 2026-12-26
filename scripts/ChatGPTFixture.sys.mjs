@@ -33,6 +33,8 @@ ChatGPT.open = async url => {
 
 ChatGPT.fetch = async (url, options) => {
   if (options.redirect !== "error" || options.credentials !== "omit") throw new Error("ambient credentials");
+  if (url === issuer + "/.well-known/openid-configuration" && fixture.mode === "limit-discovery" && fixture.exchanges)
+    return new Response(null, {status:429});
   if (url === issuer + "/.well-known/openid-configuration") return response({issuer,
     authorization_endpoint:issuer + "/api/accounts/authorize", token_endpoint:issuer + "/token",
     jwks_uri:issuer + "/keys", revocation_endpoint:issuer + "/revoke"});

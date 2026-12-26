@@ -13528,6 +13528,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_chatgpt_renewal_limit(self):
         self.chatgpt_failure("limit-renewal", "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
 
+    def test_chatgpt_discovery_limit(self):
+        self.chatgpt_failure("limit-discovery", "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+
     def test_chatgpt_renewal_forbidden(self):
         self.chatgpt_failure("forbid-renewal", "ChatGPT turned this down.", "Choose another AI")
 

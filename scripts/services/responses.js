@@ -109,7 +109,11 @@ export function serveResponses(account, send) {
       if (response.ok) return stream(response, write);
       response.body?.cancel().catch(() => {});
       fail(response.status);
-    }).catch(error => fail(error?.refusalStatus))
+    }).catch(error => {
+      // Discovery can also be rate-limited. Its other errors say nothing
+      // about this account: only the token exchange can refuse renewal.
+      fail(error?.status === 429 ? 429 : error?.refusalStatus);
+    })
       .finally(() => {
         clearInterval(watch);
         open.delete(controller);
