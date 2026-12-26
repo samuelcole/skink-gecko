@@ -16763,6 +16763,78 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to open")
         shot("choice")
 
+    def test_custom_chat_key_retry(self):
+        self.check_chat_key_retry(None)
+
+    def test_eu_chat_key_retry(self):
+        self.check_chat_key_retry(otari.EU)
+
+    def test_hosted_chat_key_retry(self):
+        self.check_chat_key_retry(otari.NOW)
+
+    def check_chat_key_retry(self, host):
+        chat = self.stand_in(Scripted)
+        chat.issues, chat.script = "fixture-key", [401]
+        other = self.stand_in()
+        address = f"https://{host}" if host else chat.api.removesuffix("/v1")
+        selected = SimpleNamespace(api=address + "/api/v1") if host else chat
+        # Gecko uses the test proxy. The native agent ignores it: translate
+        # its gateway on stdin before the packaged agent sees a hosted URL.
+        agent = None
+        if host:
+            real = next(self.app_src.resolve().rglob("bin/skink-agent"))
+            agent = f"""#!PYTHON -u
+import json, os, subprocess, sys
+cmd = [{str(real)!r}, *sys.argv[1:]]
+if '--gateway' not in cmd:
+    os.execv(cmd[0], cmd)
+with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
+    for i, line in enumerate(sys.stdin):
+        message = json.loads(line)
+        gateway = message if not i else (message.get('params') or {{}}).get('route')
+        if gateway is not None:
+            if gateway['api'] != {selected.api!r}: raise ValueError('unexpected gateway')
+            gateway['api'] = {chat.api!r}
+        print(json.dumps(message), file=child.stdin, flush=True)
+"""
+        hosted = self.enterContext(otari.StandIn())
+        self.addCleanup(hosted.shutdown)
+        m = self.run_app(ui_next=True, agent=agent)
+        js = lambda code, *args: m.execute_script(code, script_args=list(args))
+        hosted.attach(js)
+        self.sign_in(m, selected, chat.issues)
+        self.sign_in(m, other, "another-key")
+        self.choose_in_old_ui(m, selected)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        task = "What rhymes with purple?"
+        self.run_item(m, task)
+        retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
+        self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
+        self.real_type(m, "[data-testid=composer-input]", "unsent draft")
+        def requests():
+            return ([(host or 'custom', r['path']) for r in chat.requests] +
+                    [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
+        first = [(host or 'custom', '/v1/chat/completions')]
+        for cancel in (True, False):
+            self.real_click(m, retry)
+            self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
+            value = js("return document.activeElement.value")
+            print("Refused at", address, "focused", value, "requests", requests(), flush=True)
+            self.screenshot(m, self._testMethodName)
+            self.assertEqual(requests(), first)
+            self.assertEqual(value, address)
+            if cancel:
+                self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
+                self.wait(lambda: not js("return document.querySelector('[data-testid=choice]').open"), "back to the task")
+                self.assertEqual(js("return document.querySelector('[data-testid=composer-input]').value"), "unsent draft")
+                self.assertIn(task, js("return document.querySelector('[data-testid=conversation]').innerText"))
+        self.real_click(m, "[data-testid=choice-connect]")
+        self.wait(lambda: len(requests()) > 1, "the model list")
+        self.wait_agent_ready(m)
+        print("After Connect", requests(), flush=True)
+        self.assertEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
+
     def test_otari_credit_refusal(self):
         server = self.stand_in(Scripted)
         server.issues = "chat-key"  # choosing this service again checks /models
