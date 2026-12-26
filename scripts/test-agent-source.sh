@@ -52,6 +52,11 @@ for checkout in "$root" "$wt"; do
 done
 mkdir "$configured/untracked"
 expect 'a subdirectory is not a checkout' 0 "$agent" env SKINK_AGENT_SOURCE="$configured/untracked" "$lookup" --resolve-source
+if ln -s "$root" "$tmp/link" && ln -s "$near" "$tmp/skink-agent" && [[ -L $tmp/link && -L $tmp/skink-agent ]]; then
+  expect 'the printed path is the checkout Git checked' 0 "$agent" env SKINK_AGENT_SOURCE="$tmp/link/../skink-agent" "$lookup" --resolve-source
+else
+  echo 'skip: the filesystem did not create symlinks'
+fi
 lookup_with_cdpath() { cd "$wt" && CDPATH=. scripts/build-agent.sh --resolve-source; }
 expect 'lookup prints just the source path even with CDPATH set' 0 "$agent" lookup_with_cdpath
 expect 'faster build passes the discovered source to the renderer stage' 42 "renderer: $agent" "$wt/scripts/build.sh" --faster
