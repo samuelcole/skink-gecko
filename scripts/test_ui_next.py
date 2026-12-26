@@ -16776,7 +16776,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_hosted_chat_key_retry(self):
         self.check_chat_key_retry(otari.NOW)
 
-    def check_chat_key_retry(self, host):
+    def test_unknown_chat_key_retry(self):
+        self.check_chat_key_retry(None, unknown=True)
+
+    def check_chat_key_retry(self, host, unknown=False):
         chat = self.stand_in(Scripted)
         other = self.stand_in()
         chat.issues, other.issues = "fixture-key", "another-key"
@@ -16814,6 +16817,21 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         m = self.restart(m)
         hosted.attach(js)  # a release's user.js resets the proxy on startup
         self.wait_agent_ready(m)
+        if unknown:
+            # Simulate a host without a readable origin at the window's
+            # incoming JSON boundary. The actual turn still goes to loopback.
+            js("""
+                const parse = window.JSON.parse;
+                window.JSON.parse = (...args) => {
+                  const message = parse(...args);
+                  if (message?.error?.data?.reason === 'key_refused') {
+                    window.JSON.parse = parse;
+                    message.error.data.otariOrigin = null;
+                    window.omittedOrigin = true;
+                  }
+                  return message;
+                };
+            """)
         task = "What rhymes with purple?"
         self.run_item(m, task)
         if not host:
@@ -16824,8 +16842,18 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
         self.real_type(m, "[data-testid=composer-input]", "unsent draft")
-        choice = lambda: js("return ['skink.agent.model', 'skink.agent.gateway', 'skink.next.onlineYes'].map(p => Services.prefs.getStringPref(p))")
-        before = choice()
+        if unknown:
+            self.assertTrue(js("return window.omittedOrigin"))
+        # Compare inside Gecko, without putting the saved credentials or
+        # encrypted chat routes in test output.
+        js("""
+            window.savedChoice = () => JSON.stringify([
+              'skink.agent.model', 'skink.agent.gateway', 'skink.next.onlineYes', 'skink.otari.providers',
+              ...Services.prefs.getChildList('skink.chatRoute.').sort()
+            ].map(p => [p, Services.prefs.getStringPref(p)]));
+            window.beforeRetry = window.savedChoice();
+        """)
+        unchanged = lambda: js("return window.savedChoice() === window.beforeRetry")
 
         def requests():
             return ([(host or 'custom', r['path']) for r in chat.requests] +
@@ -16833,7 +16861,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         first = [(host or 'custom', '/v1/chat/completions')]
         if not host:
             first.append(('other', '/v1/models'))
-        for cancel in ('escape', 'button', None):
+        for cancel in ('escape', 'button', 'back', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
             value = js("return document.activeElement.value")
@@ -16841,18 +16869,22 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             if cancel == 'escape':
                 time.sleep(0.5)  # let the dialog paint before taking the screenshot
                 self.screenshot(m, self._testMethodName)
-            self.assertTrue(choice() == before, "opening the chooser changed the provider or consent")
+            self.assertTrue(unchanged(), "opening the chooser changed the saved choice")
             self.assertEqual(requests(), first)
-            self.assertEqual(value, address)
+            self.assertEqual(value, '' if unknown else address)
             if cancel:
                 if cancel == 'escape':
                     self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
                 else:
-                    self.real_click(m, "[data-testid=choice-back]")
+                    if cancel == 'back':
+                        self.real_click(m, "[data-testid=choice-back]")
                     self.real_click(m, "[data-testid=choice-cancel]")
                 self.wait(lambda: not js("return document.querySelector('[data-testid=choice]').open"), "back to the task")
+                self.assertTrue(unchanged(), "backing out changed credentials, consent or the chat route")
                 self.assertEqual(js("return document.querySelector('[data-testid=composer-input]').value"), "unsent draft")
                 self.assertIn(task, js("return document.querySelector('[data-testid=conversation]').innerText"))
+        if unknown:
+            return  # no address to connect to
         self.real_click(m, "[data-testid=choice-connect]")
         self.wait(lambda: len(requests()) > len(first), "the model list")
         self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
