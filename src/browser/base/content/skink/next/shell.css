@@ -1008,15 +1008,23 @@
 }
 
 .skink-pane-root .skink-item-actions [aria-pressed="true"] {
-  background: var(--press);
+  position: relative;
   text-decoration: underline 2px;
   text-underline-offset: 2px;
 }
 
+.skink-item-actions [aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0 0;
+  z-index: -1;
+  background: var(--press);
+  border-radius: 4px;
+}
+
 @media (forced-colors: active) {
-  .skink-pane-root .skink-item-actions [aria-pressed="true"]:not(:focus-visible) {
-    outline: 1px solid ButtonText;
-    outline-offset: -1px;
+  .skink-item-actions [aria-pressed="true"]::before {
+    border: 1px solid ButtonText;
   }
 }
 
@@ -1210,7 +1218,7 @@
 }
 
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
-:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
+:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) :is(.skink-item-name, .skink-item-edit) {
   font-weight: 500;
 }
 

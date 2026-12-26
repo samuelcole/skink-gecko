@@ -789,6 +789,8 @@ function Composer({
       return;
     }
     setOver(address !== null);
+    // Even if the keyboard never left the address, these are task words now.
+    fromAddressRef.current = false;
     setChanging(false);
     if (document.activeElement !== input) {
       freshRef.current = true;
@@ -1435,6 +1437,7 @@ function Row({
                 </button>
               ) : asking ? (
                 <>
+                  <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>
                   <InPlaceOf was="Reopen">
                     <button type="button" data-testid="item-delete" aria-label={`Delete for good: ${name}`} onClick={() => {
                       const deleted = leave(() => list.remove(id));
@@ -1452,6 +1455,8 @@ function Row({
                 </>
               ) : found ? (
                 <>
+                  {/* A reply can wait for a model before the task reopens. */}
+                  <RunButton item={item} state={state} list={list} />
                   <button type="button" data-testid="item-reopen" aria-label={`Reopen: ${name}`} onClick={() => void reopen()}>
                     Reopen
                   </button>

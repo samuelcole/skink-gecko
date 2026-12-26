@@ -4473,6 +4473,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: box_state()["over"], "over the address edit")
         self.real_type(m, box, url + Keys.ESCAPE)
         self.assertEqual(box_state()["value"], url, "even address-shaped words stay")
+        new_task()
+        self.wait(lambda: box_state()["over"], "opened again")
+        new_task()
+        self.wait(lambda: not box_state()["over"], "closed by shortcut")
+        self.assertEqual(box_state()["value"], url)
 
     def test_a_page_with_no_task_sends_the_list_to_the_left(self):
         """A link from another app opens beside the list, with no task. The
@@ -9534,7 +9539,8 @@ class UINext(unittest.TestCase):
         however long the name."""
         m = self.run_app(ui_next=True, scripted_model=True)
         self.wait_agent_ready(m)
-        long = "find a quiet hotel by the sea for the four of us in the first week of June"
+        # At 390px on a Mac this wraps at weight 500 but fits at 400.
+        long = "Return the library books say something"
         for name in (long, "water the plants"):
             self.add_item(m, name)
         self.wait(lambda: all(row["status"] == "Ready" for row in self.rows(m)), "both answers")
