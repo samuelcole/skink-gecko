@@ -2014,6 +2014,13 @@
   transition: opacity var(--move), display var(--move) allow-discrete, overlay var(--move) allow-discrete;
 }
 
+/* Leave room for Not now when the descriptions wrap. */
+@media (max-width: 620px) {
+  .skink-choice {
+    padding-block-start: 24px;
+  }
+}
+
 .skink-choice[open] {
   opacity: 1;
 }

@@ -13268,6 +13268,10 @@ done
         """), [1, 0], "its words line up, and it doesn't scroll sideways")
         time.sleep(0.4)  # It fades in.
         self.screenshot(m, f"{self._testMethodName}-390-question")
+        self.assertTrue(m.execute_script("""
+            const cancel = document.querySelector('[data-testid=choice-cancel]').getBoundingClientRect();
+            return cancel.top >= 0 && cancel.bottom <= innerHeight;
+        """), "Not now is visible at 390 by 800")
 
     def test_a_new_agent_leaves_the_open_task_open(self):
         """The agent dies while a task is open. Choosing a model starts
