@@ -13358,6 +13358,21 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting", timeout=8)
         self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
         self.assertEqual(self.panes(m), [])
+        time.sleep(0.6)  # screenshot after the list moves back
+
+    def test_completing_a_task_cancels_its_sign_in(self):
+        m = self.signs_in_here()
+        self.add_item(m, "Name a flower")
+        self.choose(m, "cancel")
+        self.open_row(m, "Name a flower")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "the task's sign-in page")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not self.panes(m), "completing the task to close its page")
+        self.wait(lambda: "Set up" in self.model_line(m), "the list to stop waiting", timeout=8)
+        self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
+        time.sleep(0.6)
 
     def test_closing_the_last_otari_page_cancels_sign_in(self):
         server = self.stand_in()
@@ -13372,6 +13387,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting", timeout=8)
         self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
         self.assertEqual(self.panes(m), [])
+        time.sleep(0.6)  # screenshot after the list moves back
 
     def test_a_sign_in_follows_a_waiting_task_into_its_session(self):
         m = self.signs_in_here(agent=SCRIPTED_AGENT)
