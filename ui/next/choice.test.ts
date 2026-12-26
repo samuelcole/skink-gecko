@@ -35,6 +35,23 @@ test("tasks started before there's a model share one question and its answer", a
   assert.equal(choice.getSnapshot().asking, false);
 });
 
+test("ChatGPT's question stays until its sign-in page is in this window", async () => {
+  const { choice, calls } = setup();
+  const answer = choice.ask();
+  const chosen = choice.choose("chatgpt");
+  assert.equal(choice.getSnapshot().asking, true);
+  calls[0].progress("Waiting for you to sign in");
+  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", error: null });
+  calls[0].end.reject(new Error("Couldn't sign in."));
+  await chosen;
+  assert.equal(choice.getSnapshot().asking, true);
+  calls.length = 0;
+  const again = choice.choose("chatgpt");
+  calls[0].end.resolve(true);
+  await again;
+  assert.equal(await answer, true);
+});
+
 test("a download closes the question, reports progress, and holds later tasks too", async () => {
   const { choice, calls } = setup();
   const first = choice.ask();

@@ -517,9 +517,10 @@ export function connect(window) {
   }
 
   // Whether an item was started with the page beside the list, and nothing has
-  // changed since.
+  // changed since. A sign-in is never what an item is about.
   function startedWithPage(session) {
-    return session === added?.key && viewing === null && window.skinkPaneHost?.selected() === added.page;
+    return session === added?.key && viewing === null &&
+      window.skinkPaneHost?.selected() === added.page && !added.page.skinkHeld?.signIn;
   }
 
   // Whether opening an item brings a page with it, so its place can be there first.
@@ -1808,11 +1809,9 @@ export function connect(window) {
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
     const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    let page = null;
+    let closePages = null;
     const otari = otariServices(async url => {
-      page = await window.skinkPaneHost.open(url, { window: true });
-      // A sign-in page is never where a task was, so it isn't kept as that.
-      window.skinkPaneHost.hold(page);
+      closePages = window.skinkPaneHost.openSignIn(url);
       job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
@@ -1828,7 +1827,7 @@ export function connect(window) {
         if (result === "locked") throw new Told("Unlock credential storage and try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
-        if (page?.isConnected) window.skinkPaneHost.close(String(page.browserId));
+        closePages?.();
       }
     }
     let api, route, models;
@@ -1877,9 +1876,20 @@ export function connect(window) {
       const login = new AbortController();
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
+      // The system never hands Skink a page that Skink itself asked it to open.
+      let here = false;
+      try {
+        here = await ShellService.isDefaultBrowserAsync(false, false);
+      } catch {
+        // Not known: ask the system, which says so if it can't.
+      }
+      let closePages = null;
       if (job.cancelled) return false;
       try {
-        await ChatGPT.connect(null, login.signal);
+        await ChatGPT.connect(null, login.signal, here && (url => {
+          job.progress("Waiting for you to sign in");
+          closePages = window.skinkPaneHost.openSignIn(url);
+        }));
       } catch (error) {
         if (job.cancelled) return false;
         throw new Told(error?.name === "BrowserUnavailable"
@@ -1887,6 +1897,7 @@ export function connect(window) {
           : "Could not connect to ChatGPT. " + ChatGPT.failure(error));
       } finally {
         clearTimeout(timer);
+        closePages?.();
       }
     }
     if (job.cancelled) return false;
