@@ -1613,7 +1613,7 @@ function Conversation({
   // With nothing to go on with, a press has it look at the page on show.
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(initial?.earlier ?? false);
-  const [news, setNews] = useState(initial?.news ?? false);
+  const [news, setNews] = useState(!yours && !trouble && !!initial?.news);
   const bar = narrow && page !== null;
   const asking = busy && item.status === "waiting";
   const working = busy && state.running === id && !asking;
@@ -1907,8 +1907,11 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
   }, [open, narrow, back, state.removing, state.unseen]);
   const wasNarrow = useRef(narrow);
   useLayoutEffect(() => {
-    // Don't hide the box the person was typing in at the breakpoint.
-    if (!wasNarrow.current && narrow && open && document.querySelector("[data-testid=add]:is([data-over], :focus-within)")) onNew();
+    // Keep the new-task box in reach, but leave address edits with their page.
+    if (!wasNarrow.current && narrow && open) {
+      const box = document.querySelector("[data-testid=add]");
+      if (box?.hasAttribute("data-over") || (!paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
+    }
     wasNarrow.current = narrow;
   }, [narrow, open, onNew]);
   useEffect(() => {

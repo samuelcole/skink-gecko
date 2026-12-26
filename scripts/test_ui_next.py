@@ -4449,6 +4449,35 @@ class UINext(unittest.TestCase):
         resize(1280)
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'add-input' && document.activeElement.value === 'another task'"), "still typing on the list")
 
+    def test_new_task_distinguishes_the_address(self):
+        # Let the opening turn finish while the list is showing.
+        agent = SCRIPTED_AGENT.replace('open_page(text.split(" ", 1)[1])', '''
+            open_page(text.split(" ", 1)[1])
+            for _ in range(300):
+                if os.path.exists(data + "/go"): break
+                time.sleep(0.05)''')
+        m = self.run_app(ui_next=True, agent=agent)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        url = self.serve_notice_pages()[0]
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=bar]')"), "page")
+        self.new_task_key(m)
+        self.wait(lambda: not self.rows(m)[0]["open"], "list")
+        (self.data_root / "go").touch()
+        self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "opening finished")
+        self.new_task_key(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=bar]')"), "back to the page")
+        with self.subTest(case="opening alone isn't an answer"):
+            self.assertFalse(m.execute_script("return !!document.querySelector('.skink-bar-dot')"))
+        m.set_window_rect(width=1280, height=800)
+        self.real_click(m, "[data-testid=add-input]")
+        self.real_type(m, "[data-testid=add-input]", url + "#section")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "narrow again")
+        time.sleep(0.5)
+        self.assertTrue(self.rows(m)[0]["open"], "editing an address isn't New task")
+
     def test_new_task_keeps_unread_answers(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.wait_agent_ready(m)
