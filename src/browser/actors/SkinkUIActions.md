@@ -112,8 +112,9 @@ file exists at all — a missing or oversized one is the agent's own
 background load to report, through the model state above and, if something
 is run before it's loaded, a `session/prompt` that fails in-band with
 `error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"` (an online
-AI's service that says no gives `"model_refused"`, or `"key_refused"` when it's
-the key it doesn't take, passed on as they are); this
+AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
+the key it doesn't take, or `"limit_reached"` when the plan itself won't take
+more requests right now, passed on as they are); this
 host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a

@@ -1873,7 +1873,11 @@ export function connect(window) {
 
   async function chooseChatGPT(job) {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    if (!(await ChatGPT.accounts()).some(a => a.active && a.connected)) {
+    const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
+    // OpenAI may have refused this account's saved tokens since it last
+    // signed in: still "connected" (see ChatGPT.accounts()), but worth a
+    // fresh sign-in rather than a silent retry with the same tokens.
+    if (!account || account.refused) {
       const login = new AbortController();
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
@@ -1887,7 +1891,7 @@ export function connect(window) {
       let closePages = null;
       if (job.cancelled) return false;
       try {
-        await ChatGPT.connect(null, login.signal, here && (url => {
+        await ChatGPT.connect(account?.id ?? null, login.signal, here && (url => {
           job.progress("Waiting for you to sign in");
           closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
         }));

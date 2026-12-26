@@ -52,9 +52,10 @@ export interface ListState {
   asking: { id: string; text: string; turns: number } | null;
 }
 
-/** What the service wouldn't take: the request, or the key it came with. */
-export type Refusal = "request" | "key";
-const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
+/** What the service wouldn't take: the request, the key it came with, or the
+ * plan's own limit. */
+export type Refusal = "request" | "key" | "limit";
+const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"], ["limit_reached", "limit"]]);
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
@@ -119,7 +120,8 @@ const MAX_TEXT_BYTES = 4096; // the agent's own limit
 function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
+    if (refusal === "limit") return `${ai || "The AI"} isn’t taking more requests from you right now. Try again later, or choose another AI.`;
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";

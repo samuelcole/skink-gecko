@@ -94,6 +94,11 @@ export const ChatGPT = {
     return data.accounts.map(account => ({
       id: account.id, label: accountLabel(data.accounts, account),
       connected: !!account.tokens, active: data.active === account.id,
+      // OpenAI has refused this account's saved tokens since it last signed
+      // in: still "connected" (callers that look it up, sign it out, or list
+      // it in Settings still find it), but due for a fresh sign-in, not a
+      // silent retry.
+      refused: !!account.refused,
     }));
   },
   failure(error) {
@@ -133,6 +138,7 @@ export const ChatGPT = {
       account.tokens = tokens;
       account.model = model.slug;
       account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
+      delete account.refused; // a fresh sign-in is worth trying again
       data.active = account.id;
     }, signal);
   },
@@ -177,8 +183,15 @@ export const ChatGPT = {
       body.model = route.model;
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
-      return ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
+      const res = await ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
         headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
+      // A late 401 must not undo a new sign-in. Even if saving fails,
+      // return the service's original refusal.
+      if (res.status === 401) await update(latest => {
+        const current = latest.accounts.find(a => a.id === account.id);
+        if (current?.tokens?.access === access) current.refused = true;
+      }).catch(() => {});
+      return res;
     });
     try {
       if (!account.port) await update(latest => {
@@ -200,7 +213,9 @@ async function request(url, options, signal) {
     signal:signal ? AbortSignal.any([signal, timeout]) : timeout});
   if (!res.ok) {
     const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
-    throw new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    const error = new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    error.status = res.status; // currentAccess reads this for a refused refresh
+    throw error;
   }
   return res.json();
 }
@@ -291,17 +306,35 @@ async function currentAccess(id, signal) {
   const account = data.accounts.find(a => a.id === id);
   requireValue(account?.tokens && data.active === id);
   if (account.tokens.expires > Date.now()+30000) return account.tokens.access;
-  return update(async latest => {
+  const access = await update(async latest => {
     const current = latest.accounts.find(a => a.id === id);
     requireValue(current?.tokens && latest.active === id);
     if (current.tokens.expires <= Date.now()+30000) {
       const config = await discovery(signal);
-      const result = await exchange(config, {grant_type:"refresh_token", client_id:current.client,
-        refresh_token:current.tokens.refresh});
+      let result;
+      try {
+        result = await exchange(config, {grant_type:"refresh_token", client_id:current.client,
+          refresh_token:current.tokens.refresh});
+      } catch (error) {
+        // Only a refusal of the refresh itself (400 or 401 from the token
+        // endpoint) means the sign-in was refused. A 5xx, a network error or
+        // an abort says nothing about the sign-in, and must not look like one.
+        if (error?.status === 400 || error?.status === 401) {
+          current.refused = true;
+          return null; // Commit the mark before reporting the failure.
+        }
+        throw error;
+      }
       const next = credentials(result);
       next.identity = current.tokens.identity;
       current.tokens = next;
     }
     return current.tokens.access;
   });
+  if (access === null) {
+    const error = new SignInError("Authorization failed.");
+    error.refused = true;
+    throw error;
+  }
+  return access;
 }

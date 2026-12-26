@@ -45,6 +45,7 @@ ChatGPT.fetch = async (url, options) => {
     // Each account has tokens of its own, so a mix-up can't pass.
     const own = grant.client_id === clients[1] ? "-second" : "";
     if (grant.refresh_token) {
+      if (fixture.mode === "refuse-renewal") return new Response(null, {status:400});
       if (grant.refresh_token !== "refresh1" + own) throw new Error("Wrong refresh token");
       return response({token_type:"Bearer", access_token:"access2" + own, refresh_token:"refresh2" + own,
         expires_in:3600, scope:"chatgpt.tokens.use.direct resource.invoke"});
@@ -77,6 +78,7 @@ ChatGPT.fetch = async (url, options) => {
   if (body.store !== false || !body.stream || !["fixture", "second"].includes(body.model)) throw new Error("Invalid request");
   fixture.requests.push(body);
   fixture.senders.push(options.headers.Authorization.endsWith("-second") ? clients[1] : clients[0]);
+  if (typeof fixture.mode === "number") return new Response(null, {status:fixture.mode});
   if (fixture.mode === "drop") throw new Error("Connection lost");
   if (fixture.mode === "stream") return new Promise((_, reject) => {
     options.signal.addEventListener("abort", () => {

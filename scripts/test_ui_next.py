@@ -13292,6 +13292,56 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: rung() == 2, "the press they allowed", timeout=30)
 
+    def chatgpt_failure(self, failure, message, action):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        fixture = 'const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");'
+        mode = lambda value: m.execute_script(fixture + "fixture.mode = arguments[0]", script_args=[value])
+        mode(failure)
+        self.run_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        pane = lambda: m.execute_script(self.CONVERSATION)
+        choice = "[data-testid=conversation] [data-testid=item-choose-ai]"
+        retry = "[data-testid=conversation] [data-testid=item-run]"
+        button = lambda: m.execute_script("return document.querySelector(arguments[0])?.innerText", script_args=[choice + ", " + retry])
+        self.wait(lambda: button() in ("Try again", "Sign in again", "Choose another AI"), "the failed turn", timeout=30)
+        self.screenshot(m, self._testMethodName)
+        self.assertIn(message, pane())
+        self.assertEqual(button(), action)
+        mode("ok")
+        if action == "Sign in again":
+            exchanges = lambda: m.execute_script(fixture + "return fixture.exchanges")
+            before = exchanges()
+            self.real_click(m, choice)
+            self.choose(m, "chatgpt")
+            self.wait(lambda: exchanges() > before, "a new sign-in")
+            self.wait(lambda: "Try again" in pane(), "a way to send the task again")
+        elif action == "Choose another AI":
+            self.real_click(m, choice)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]')?.open"), "the choice")
+            return
+        self.real_click(m, retry)
+        self.wait(lambda: "An orchid." in pane(), "the answer after trying again", timeout=30)
+
+    def test_chatgpt_unauthorized(self):
+        self.chatgpt_failure(401, "ChatGPT needs you to sign in again.", "Sign in again")
+
+    def test_chatgpt_refused_renewal(self):
+        self.chatgpt_failure("refuse-renewal", "ChatGPT needs you to sign in again.", "Sign in again")
+
+    def test_chatgpt_limit(self):
+        self.chatgpt_failure(429, "ChatGPT isn’t taking more requests from you right now. Try again later, or choose another AI.", "Choose another AI")
+
+    def test_chatgpt_refusal(self):
+        self.chatgpt_failure(403, "ChatGPT turned this down.", "Choose another AI")
+
+    def test_chatgpt_connection_lost(self):
+        self.chatgpt_failure("drop", "This didn't work. Try again.", "Try again")
+
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -16003,7 +16053,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Choose another AI")
 
         self.run_item(m, "What rhymes with purple?")
-        self.wait(lambda: "didn’t accept your key" in pane(), "the key to be the trouble", timeout=60)
+        self.wait(lambda: "Otari needs you to sign in again." in pane(), "the sign-in to be the trouble", timeout=60)
         shot("key", "item-choose-ai")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=conversation] [data-testid=item-choose-ai]').innerText"), "Sign in again")
         self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
