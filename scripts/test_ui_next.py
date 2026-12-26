@@ -16296,6 +16296,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_retry_leaves_a_different_page_in_place(self):
         self.retry_after_open("move")
 
+    def test_retry_leaves_a_background_page_in_place(self):
+        self.retry_after_open("background")
+
     def test_retry_after_closing_the_page_and_switching_ai(self):
         self.retry_after_open("close")
 
@@ -16316,11 +16319,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             other.issues = "other-key"
             other.script = [403]
         before_model_open = []
-        if action in ("move", "reopen"):
+        moved = action in ("move", "background")
+        if moved or action == "reopen":
             def ask_to_open(messages):
                 before_model_open.append(opens())
                 return url
             other.script.append(ask_to_open)
+            if action == "reopen":
+                other.script.append(url)  # two calls, only one reopen
         other.script.extend(["Summary complete.", "Another summary."])
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, server.issues)
@@ -16338,7 +16344,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: "Otari turned this down." in pane(), "the refusal", timeout=60)
             if attempt == 0:
                 self.assertEqual(opens(), 1)
-                if action == "move":
+                if moved:
                     (folder / "rose.html").write_text("<!doctype html><title>Roses</title>")
                     m.execute_script("""
                         window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0],
@@ -16353,7 +16359,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.pick_otari(m, other)
             self.wait(lambda: "Try again" in pane(), "retry after choosing an AI")
             counts.append(opens())
-            self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+            if action == "background":
+                other.script.insert(0, "A second task.")
+                self.run_item(m, "Name a flower")
+                self.wait(lambda: "A second task." in pane(), "another task")
+                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-run]")
+                self.wait(lambda: len(other.script) == 1, "the background answer", timeout=60)
+                self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+                self.columns_settled(m)
+            else:
+                self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
             if switch and attempt == 0:
                 self.wait(lambda: self.question(m), "sharing consent for another destination")
                 self.assertFalse(any(r["path"].endswith("/chat/completions") for r in other.requests))
@@ -16362,9 +16377,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
-        if action in ("move", "reopen"):
+        if moved or action == "reopen":
             self.assertEqual(before_model_open, [1], "no automatic open before the AI was asked")
-        if action == "move":
+            self.assertEqual(counts[-1], 1 if moved else 2, "repeated the model's open")
+        if moved:
             self.assertTrue(m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"))
         self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
         self.wait(lambda: "Another summary." in pane(), "a fresh answer", timeout=60)
