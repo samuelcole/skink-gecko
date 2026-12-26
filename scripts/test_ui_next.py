@@ -3710,11 +3710,17 @@ class UINext(unittest.TestCase):
             return {height: Math.round(frame.height), site: [site.top - frame.top, site.bottom - frame.top], under: below && [below.top - frame.top, below.bottom - frame.top], needs: up ? parseFloat(getComputedStyle(box.querySelector("textarea")).lineHeight) : 0};
         """)
         problems = []
+        back_positions = {}
         def check(where, zoom, height):
             m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
             time.sleep(0.8)
             self.screenshot(m, f"{self._testMethodName}-{where}-{zoom}".replace(" ", "-"))
             now = lines()
+            if where.startswith("open"):
+                # Enabling Show earlier must not shift Back to page.
+                left = m.execute_script("return document.querySelector('[data-testid=put-away]').getBoundingClientRect().left")
+                if abs(back_positions.setdefault(zoom, left) - left) > 1:
+                    problems.append(f"{where}, text x{zoom}: Back to page moved from {back_positions[zoom]} to {left}")
             if zoom == 1 and now["height"] != height:
                 problems.append(f"{where}: {now['height']} px high, not {height}")
             under = now["under"]
