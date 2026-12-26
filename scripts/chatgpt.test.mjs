@@ -163,7 +163,7 @@ test("the token endpoint refusing a refresh (400) marks the account", async () =
     { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });
   await finished;
   assert.equal(answer.status, 200);
-  assert.match(out.join(""), /"error":"ChatGPT unavailable"/);
+  assert.deepEqual(JSON.parse(out.join("").slice(5)), {error: "ChatGPT unavailable", status: 401});
   assert.equal((await ChatGPT.accounts()).find(a => a.id === account.id).refused, true);
 });
 
@@ -247,6 +247,7 @@ test("only a 401 from /responses marks the account", async () => {
       { setStatusLine: (_, s) => { answer.status = s; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });
     await finished;
     assert.equal(answer.status, 200);
+    assert.deepEqual(JSON.parse(out.join("").slice(5)), {error: "ChatGPT unavailable", status});
     assert.equal((await ChatGPT.accounts()).find(a => a.id === account.id).refused, status === 401);
   }
 });

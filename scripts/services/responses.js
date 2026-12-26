@@ -21,7 +21,6 @@ function input({messages, tools = []}, model) {
 }
 
 async function stream(response, write) {
-  if (!response.ok) throw new Error("ChatGPT request failed");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -99,8 +98,14 @@ export function serveResponses(account, send) {
         controller.abort();
       }
     }, 1000);
-    send(asked, signal).then(response => stream(response, write))
-      .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
+    // A heartbeat may already have committed HTTP 200. Send just the
+    // refusal status, never OpenAI's response body, in the error frame.
+    const fail = status => write("data: " + JSON.stringify({error:"ChatGPT unavailable", status}) + "\n\n");
+    send(asked, signal).then(response => {
+      if (response.ok) return stream(response, write);
+      response.body?.cancel().catch(() => {});
+      fail(response.status >= 400 && response.status < 500 ? response.status : undefined);
+    }).catch(error => fail(error?.refused ? 401 : undefined))
       .finally(() => {
         clearInterval(watch);
         open.delete(controller);
