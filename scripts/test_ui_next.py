@@ -3729,6 +3729,25 @@ class UINext(unittest.TestCase):
                     return range.getBoundingClientRect();
                 };
                 const box = document.querySelector("[data-testid=conversation]"), wrong = [];
+                if (box.dataset.bar === "up") {
+                    const list = box.querySelector("[data-testid=to-list]");
+                    const label = document.createRange();
+                    label.selectNodeContents(list.firstChild);
+                    if (label.getClientRects().length > 1) wrong.push("‹ List wraps");
+                    const field = box.querySelector("textarea");
+                    if (!field.value) {
+                        // Measure the hint as text in an identical box, without typing into the draft.
+                        const probe = field.cloneNode();
+                        probe.style.position = "absolute";
+                        probe.style.width = getComputedStyle(field).width;
+                        probe.style.height = getComputedStyle(field).height;
+                        probe.value = field.placeholder;
+                        field.after(probe);
+                        if (!probe.value || probe.scrollHeight > field.clientHeight + 1)
+                            wrong.push(`${probe.value} needs ${probe.scrollHeight}px, has ${field.clientHeight}px`);
+                        probe.remove();
+                    }
+                }
                 const buttons = [...box.querySelectorAll("button:not(.skink-bar-open)")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}) && el.getBoundingClientRect().height);
                 const around = [...box.querySelectorAll(".skink-bar-site, .skink-bar-note, textarea")].filter(el => el.checkVisibility({visibilityProperty: true, opacityProperty: true}));
                 for (const button of buttons) {
