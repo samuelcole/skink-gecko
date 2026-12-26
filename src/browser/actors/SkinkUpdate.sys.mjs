@@ -153,6 +153,8 @@ export class Updater {
   opener = "/usr/bin/open";
   #relaunch = false;
   #checking = null;
+  #interval = null;
+  #timers;
 
   constructor(app) {
     this.app = app;
@@ -179,7 +181,7 @@ export class Updater {
     return !!this.requirement;
   }
 
-  async start() {
+  async start(timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager)) {
     if (!(await this.#identify())) {
       return;
     }
@@ -187,9 +189,22 @@ export class Updater {
     // Left behind if an install was cut short.
     await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
     await this.#restore();
-    Cc["@mozilla.org/updates/timer-manager;1"]
-      .getService(Ci.nsIUpdateTimerManager)
-      .registerTimer("skink-update", () => this.check().catch(console.error), DAY);
+    this.#timers = timers;
+    this.#schedule(DAY);
+  }
+
+  #schedule(seconds) {
+    // A one-off check without start() must not start a timer.
+    if (!this.#timers || this.#interval === seconds) {
+      return;
+    }
+    // The manager ignores a second registration. Reuse the same ID so it
+    // measures the new interval from the check that just ran.
+    if (this.#interval !== null) {
+      this.#timers.unregisterTimer("skink-update");
+    }
+    this.#timers.registerTimer("skink-update", () => this.check().catch(console.error), seconds);
+    this.#interval = seconds;
   }
 
   // An update staged earlier may not have been installed: the app crashed, or
@@ -238,7 +253,19 @@ export class Updater {
     if (!this.enabled || !(await this.#identify())) {
       return;
     }
-    const release = newestRelease(await fetchReleases());
+    // Only retry a failed release list, never a failed download or install.
+    let release;
+    try {
+      const releases = await fetchReleases();
+      if (!Array.isArray(releases)) {
+        throw new Error("Expected a release list");
+      }
+      release = newestRelease(releases);
+    } catch (error) {
+      this.#schedule(60 * 60);
+      throw error;
+    }
+    this.#schedule(DAY);
     const current = this.status.state === "ready" ? this.status.build : this.build;
     if (!release || release.build <= current) {
       return;

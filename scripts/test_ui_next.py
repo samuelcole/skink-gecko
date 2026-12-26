@@ -8518,6 +8518,50 @@ class UINext(unittest.TestCase):
         """)
         self.wait(lambda: m.execute_script("return !window.gone.isConnected"), "the crashed page to be replaced")
 
+    def test_a_download_after_three_failures(self):
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files", "the page")
+        for _ in range(3):
+            self.download(m, "broken")
+        downloading = lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """)
+        self.wait(lambda: downloading() == 3, "three downloads under way")
+        go.set()
+        self.wait(lambda: any("Then 1 more failed." in line for line in self.notices(m)), "three failures in two lines")
+        failures = self.notices(m)
+        self.assertEqual(len(failures), 2)
+        m.execute_script("document.querySelectorAll('.notice button')[1].focus()")
+        self.download(m, "now")
+        self.wait(lambda: (self.saved / "now.txt").exists(), "the file")
+        time.sleep(1)
+        self.screenshot(m, self._testMethodName)
+        self.assertIn("now.txt downloaded to Saved here.", self.notices(m))
+        self.assertEqual(len(self.notices(m)), 3)
+        self.wait(lambda: self.notices(m) == failures, "only the failures left", 10)
+        self.assertTrue(m.execute_script("return document.activeElement === document.querySelectorAll('.notice button')[1]"))
+
+        # The first task's failures follow us after its pages close. A new
+        # task's failure waits for room, but its successful download doesn't.
+        m.execute_script("window.skinkPaneHost.closeTask(window.skinkPaneHost.selected().skinkTask)")
+        self.run_item(m, f"open {url}?second")
+        self.wait(lambda: (m.execute_script("return window.skinkPaneHost.selected()?.currentURI?.spec") or "").endswith("?second"), "the second page")
+        go.clear()
+        self.download(m, "broken")
+        self.wait(lambda: downloading() == 1, "another download under way")
+        go.set()
+        self.wait(lambda: downloading() == 0, "the new task's failure")
+        self.download(m, "later")
+        self.wait(lambda: "later.txt downloaded to Saved here." in self.notices(m), "a line alongside the closed task's failures")
+        self.assertEqual(self.notices(m)[:2], failures)
+        self.real_click(m, ".notice button")
+        self.wait(lambda: sum("didn’t download." in line for line in self.notices(m)) == 2, "the waiting failure")
+
     def test_a_notice_over_the_page(self):
         """The task on show: a line over the bottom of its page, which moves nothing and goes by itself."""
         url, go = self.serve_notice_pages()
@@ -8611,9 +8655,9 @@ class UINext(unittest.TestCase):
             Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
         """) == 5, "the downloads to be under way")
         go.set()
-        self.wait(lambda: self.notices(m)[-1].endswith(" didn’t download. Then 3 more failed."), "the count")
+        self.wait(lambda: self.notices(m)[-1].endswith(" didn’t download. Then 4 more failed."), "the count")
         lines = self.notices(m)
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 2, lines)
         self.assertEqual(lines[0], "127.0.0.1 stopped working.")
 
         # With no page to sit over, a line stays off the buttons.
@@ -12775,6 +12819,68 @@ class UINext(unittest.TestCase):
         self.open_task(m, "Name a flower")
         time.sleep(1)
         self.assertEqual(self.boxes(m), ["", ""])
+
+    @unittest.skipUnless(MAC, "Skink checks for Mac updates")
+    def test_a_failed_release_list_is_retried(self):
+        requests = []
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        class Feed(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                if len(requests) == 1:
+                    release.wait(10)
+                self.send_response(503 if len(requests) <= 2 else 200)
+                self.end_headers()
+                self.wfile.write({3: b'{}', 4: b'""'}.get(len(requests), b'[]'))
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Feed))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True)
+        error = m.execute_async_script("""
+            const [url, done] = arguments;
+            const { Updater } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
+            Services.prefs.setStringPref("skink.update.feed", url);
+            Services.prefs.setBoolPref("skink.update.enabled", true);
+            // A signed test app can already have registered the daily timer.
+            const timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager);
+            timers.unregisterTimer("skink-update");
+            Services.prefs.clearUserPref("app.update.lastUpdateTime.skink-update");
+            const updater = window.testUpdater = new Updater(PathUtils.profileDir);
+            updater.build = 1;
+            updater.requirement = "test";
+            // Record the real schedule, shortening only the wait for a retry.
+            window.intervals = [];
+            updater.start({
+              registerTimer(id, callback, seconds) {
+                window.intervals.push(seconds);
+                timers.registerTimer(id, callback, seconds === 3600 ? 1 : seconds);
+              },
+              unregisterTimer(id) { timers.unregisterTimer(id); },
+            }).then(() => done(null), e => done(e.message));
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/releases"])
+        self.assertIsNone(error)
+
+        def tick():
+            m.execute_script("""
+                const tick = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+                tick.initWithCallback(() => {}, 60000, Ci.nsITimer.TYPE_ONE_SHOT);
+                Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsITimerCallback).notify(tick);
+                tick.cancel();
+            """)
+            time.sleep(0.2)
+            return len(requests)
+
+        self.wait(lambda: tick() >= 1, "the daily check", 5)
+        self.assertTrue(m.execute_script("return window.testUpdater.check() === window.testUpdater.check()"))
+        release.set()
+        self.wait(lambda: tick() >= 5, "retries after two 503s and two unusable release lists", 8)
+        self.wait(lambda: m.execute_script("return window.intervals") == [86400, 3600, 86400], "daily checks restored")
+        time.sleep(1.5)
+        self.assertEqual(tick(), 5, "no hourly timer left after success")
+        self.assertEqual(requests, ["/releases"] * 5)
 
     def test_quitting_loses_no_words(self):
         """Not even what's typed in the last moment, with Skink at work and a
