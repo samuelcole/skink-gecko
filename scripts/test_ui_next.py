@@ -2400,21 +2400,15 @@ class UINext(unittest.TestCase):
         in this fresh window. Opening it while another task holds the turn
         says it's still opening, not blank; it shows its words once that
         other task is done."""
-        # SCRIPTED_AGENT's own "said" is lost on restart (a fresh process).
-        # This one saves it to disk and reads it back, so a restarted agent
-        # can still answer session/load for a session from before.
-        agent = SCRIPTED_AGENT.replace(
-            "said = {}\n",
-            "said = {}\n"
-            'if os.path.exists(data + "/said.json"):\n'
-            '    with open(data + "/said.json") as f: said = json.load(f)\n',
+        # Keep the first session's updates and don't reuse its item id on restart.
+        agent = SCRIPTED_AGENT.replace('item_seq = 0', 'item_seq = len(items)').replace(
+            'said = {}', 'said = json.load(open(data + "/said.json")) if items else {}',
         ).replace(
-            "    said.setdefault(sid, []).append(u)\n",
-            "    said.setdefault(sid, []).append(u)\n"
-            '    with open(data + "/said.json", "w") as f: json.dump(said, f)\n',
+            '    said.setdefault(sid, []).append(u)',
+            '    said.setdefault(sid, []).append(u)\n'
+            '    with open(data + "/said.json", "w") as f: json.dump(said, f)',
         )
         m = self.run_app(ui_next=True, agent=agent)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         said_text = lambda: m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
@@ -2428,17 +2422,22 @@ class UINext(unittest.TestCase):
         self.wait(lambda: said_text() == ["one"], "its answer, before the restart")
 
         self.quit_app(m)
+        (self.data_root / "go").unlink()
+        (self.data_root / "held").unlink(missing_ok=True)
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        (self.data_root / "go").unlink()  # held again for "say two" below.
-        self.run_item(m, "say two")  # a fresh item: holds the turn once more.
+        self.run_item(m, "say two")
+        self.wait((self.data_root / "held").exists, "the second task to hold the turn")
+        self.columns_settled(m)
         click_open("say one")  # from before the restart: a session, no store.
+        self.columns_settled(m)
         self.wait(lambda: status() == "Still opening\u2026", "it to say it's opening, not look blank")
         self.screenshot(m, f"{self._testMethodName}-opening")
         self.assertEqual(said_text(), [], "nothing of its words yet")
         (self.data_root / "go").touch()  # lets "say two" finish, and "say one" load.
-        self.wait(lambda: said_text() == ["one"], "its words, once its turn comes")
+        self.wait(lambda: said_text() == ["one"] and status() != "Still opening…",
+                  "its words instead of the opening status once its turn comes")
 
     def test_tasks_typed_one_right_after_another(self):
         """Three typed while the agent takes a second to save each, and while
