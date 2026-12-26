@@ -694,7 +694,7 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", "otari"]);
   assert.deepEqual(await refuse("limit_reached"),
     ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
-  assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn’t enough credit for this request.", "request"]);
+  assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn't enough credit for this request.", "request"]);
   assert.deepEqual(await refuse("otari_credit", "ChatGPT"), ["ChatGPT turned this down.", "request"]);
   // The host knows which provider took the turn, even after a change of default.
   assert.deepEqual(await refuse("key_refused", "ChatGPT"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
