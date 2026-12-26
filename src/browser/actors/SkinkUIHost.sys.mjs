@@ -348,12 +348,24 @@ export function connect(window) {
   // the one on show. With no refs, takes the outlines away.
   function showAsked(session, refs = []) {
     const browser = panes.get(session)?.browser;
-    if (refs.length && (!browser || window.skinkPaneHost?.selected() !== browser)) return;
+    if (refs.length && !visibleDocument(browser)) return;
     try {
       webDocument(browser)?.global.getActor("SkinkPage").sendAsyncMessage("Skink:ActShow", { refs, mayScroll: !inUse(session) });
     } catch {
       // The page is gone, and its outlines with it.
     }
+  }
+
+  // A popup can replace the page between the agent's last look and the
+  // answer. Stop that turn rather than answering on the person's behalf.
+  function stopHiddenQuestion(session) {
+    const question = turn?.question;
+    if (!question || turn.session !== session) return false;
+    if (question.global && visibleDocument(panes.get(session)?.browser)?.global === question.global) return false;
+    pendingAgentRequests.delete(question.id);
+    turn.question = null;
+    void sendToAgent(JSON.stringify({ method: "session/cancel", params: { sessionId: session } })).catch(console.error);
+    return true;
   }
 
   // A step on its way to the task's page must not happen now.
@@ -550,6 +562,7 @@ export function connect(window) {
         // flips (the browser's own visibility) and republish on every change.
         if (browser) {
           selectionObserver = new window.MutationObserver(() => {
+            if (viewing === pane.task) stopHiddenQuestion(pane.task);
             pane.report();
             pointAgain(pane);
           });
@@ -597,6 +610,7 @@ export function connect(window) {
     if (!host) return;
     host.holderOf = holder;
     host.view(session || null);
+    if (session) stopHiddenQuestion(session);
   }
 
   // The pages of `from` become `to`'s: an item gets its session, or one with
@@ -836,7 +850,7 @@ export function connect(window) {
     if (!pointed || window.skinkPaneHost?.selected() !== browser) return;
     // Drawn once the page has its new size, unless it's out of sight again.
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      if (pane.pointed !== pointed || window.skinkPaneHost?.selected() !== browser) return;
+      if (pane.pointed !== pointed || browser.skinkCovered || window.skinkPaneHost?.selected() !== browser) return;
       pane.pointed = null;
       if (visibleDocument(browser)?.global !== pointed.global || SkinkAgent.uses.get(pane.task)?.at > pointed.at) return;
       pointed.global.getActor("SkinkPage").sendQuery("Skink:Point", { quote: pointed.quote, near: pointed.near, requireVisible: true }).catch(() => {});
@@ -1338,7 +1352,14 @@ export function connect(window) {
               toolCall._meta.skink.share = { to: route ? route.provider : "this AI", known };
             }
             const steps = toolCall._meta.skink.ask?.steps;
-            if (Array.isArray(steps)) showAsked(parsed.params.sessionId, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
+            if (Array.isArray(steps)) {
+              const session = parsed.params.sessionId;
+              if (turn?.session === session && toolCall.title === "pages__webpane_act") {
+                turn.question = { id: parsed.id, global: webDocument(panes.get(session)?.browser)?.global };
+                if (viewing === session && stopHiddenQuestion(session)) return;
+              }
+              showAsked(session, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
+            }
             text = JSON.stringify(parsed);
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
@@ -1674,6 +1695,10 @@ export function connect(window) {
       // A reply to a request skink-agent itself sent.
       const asked = pendingAgentRequests.get(msg.id);
       if (msg.id == null || !("result" in msg || "error" in msg) || !asked) return;
+      if (turn?.question?.id === msg.id) {
+        if (stopHiddenQuestion(turn.session)) return;
+        turn.question = null;
+      }
       pendingAgentRequests.delete(msg.id);
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&

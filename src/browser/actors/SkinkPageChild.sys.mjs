@@ -657,6 +657,10 @@ export class SkinkPageChild extends JSWindowActorChild {
     scroll();
     let was = place();
     this.#watch = win.setInterval(() => {
+      if (win.document.hidden) {
+        win.clearInterval(this.#watch);
+        return;
+      }
       const now = place();
       const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
       // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.

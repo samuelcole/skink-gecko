@@ -15335,7 +15335,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_type(m, "[data-testid=composer-input]", "Press it once more." + Keys.ENTER)
         self.wait(asking, "the question before switching")
         show(second)
-        self.wait(lambda: not asking(), "the pending question to close")
+        self.wait(lambda: m.execute_script("""
+            return !document.querySelector('[data-testid=permission-prompt]') &&
+              document.querySelector('[data-testid=task-status]')?.dataset.status !== 'waiting';
+        """), "the pending question to close")
+        self.screenshot(m, f"{self._testMethodName}-question-closed")
         self.assertEqual((count(first), count(second)), before)
 
     def test_an_online_model_sees_a_long_page_in_one_look(self):
