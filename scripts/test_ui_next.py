@@ -14041,6 +14041,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.screenshot(m, self._testMethodName + '-return')
         sentence = 'Return to Skink to finish signing in.'
         self.assertEqual(page[:3], [sentence, sentence, '36px'])
+        # The narrow sign-in pane gets only part of the window's height.
+        self.look(m, 390, 820)
+        self.assertTrue(self.ui_in_pane(m, tab, """
+            document.documentElement.style.fontSize = '32px';
+            const h = document.querySelector('h1'), r = h.getBoundingClientRect();
+            return getComputedStyle(h).fontSize === '72px' && r.top >= 0 && r.bottom <= innerHeight &&
+                   document.documentElement.scrollWidth <= innerWidth;
+        """), 'the whole sentence fits at twice the text size')
         return page[3]
 
     def test_chatgpt_return_page(self):
@@ -14119,6 +14127,13 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: not self.panes(m), 'the sign-in to close')
         if not denied:
             self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+        elif not chatgpt:
+            self.wait(lambda: m.execute_script("""
+                const address = document.querySelector('[data-testid=choice-server]');
+                return address?.checkVisibility() && address.value === arguments[0];
+            """, script_args=[server.api]), 'the Otari address step to return')
+            self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice-error]')?.innerText"))
+            self.assertFalse(any(r['path'] == '/v1/oauth/apps/token' for r in server.requests))
 
     def test_chatgpt_callback_headers(self):
         self.check_callback_response(chatgpt=True, denied=False)
