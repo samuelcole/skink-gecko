@@ -694,6 +694,8 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", "otari"]);
   assert.deepEqual(await refuse("limit_reached"),
     ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn’t enough credit for this request.", "request"]);
+  assert.deepEqual(await refuse("otari_credit", "ChatGPT"), ["ChatGPT turned this down.", "request"]);
   // The host knows which provider took the turn, even after a change of default.
   assert.deepEqual(await refuse("key_refused", "ChatGPT"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
   assert.deepEqual(await refuse("limit_reached", "ChatGPT"),
@@ -718,12 +720,15 @@ test("trying again sends what didn't work, once, and not the task's first words"
   await settle();
   finish("an answer");
   await first;
-  const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
+  // Older hosts ignore the optional subtype and still offer another AI.
+  const no = { code: -32603, message: "raw words", data: { reason: "model_refused", refusal: "otari_credit" } };
   refused.set("and then?", no);
   const box: unknown[] = [];
   list.retaken = (id, text) => box.push(["out", id, text]);
   list.returned = (id, text, shown) => box.push(["back", id, text, shown]);
   await list.run("i1", "and then?");
+  assert.equal(list.getSnapshot().refusals.i1, "request");
+  assert.equal(list.getSnapshot().runErrors.i1, "The AI turned this down.");
   list.chose(1);
   // It's in the box too, so it leaves that, and comes back if it fails again.
   assert.equal(await list.again("i1"), false);
