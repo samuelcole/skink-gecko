@@ -6,6 +6,8 @@ description: Resolve and claim one ready Skink Gecko task before building. Check
 
 # Start
 
+If this ticket was dispatched through Rex Fleet, follow the [ticket session instructions](../start-session/fleet.md#ticket-session) for sender checks and progress reports. All intake, claim and worktree steps below still apply. Other sessions skip Fleet.
+
 Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a task's scope, a worktree and a ledger, and records a claim in Linear. Then it invokes **orchestrate**.
 
 1. **Resolve the request.** Skink's tracker is team `SKK` in Mozilla's Linear workspace (`linear.app/mozillaorg`), through the `linear-server-mozilla` MCP server.
@@ -59,7 +61,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a ta
    - To compare against the base, add a detached worktree at the base SHA. Never use `git stash`.
    - Record in the ledger the ports, the temporary profiles and the `skink.goose.dataRoot` folders you'll use.
    - Use absolute paths in every brief.
-   - Name the current tab after the task where the harness allows. In Rex a tab is a window: `rex window rename "$(rex block inspect "$REX_BLOCK" | awk '/^window:/{print $2}')" skk-<n>-<slug>`. Never rename the Rex session; every tab shares it.
+   - Name the current tab after the task where the harness allows. For a Fleet ticket, use [pane verification](../start-session/fleet.md#pane-verification) before renaming. For other Rex tabs: `rex window rename "$(rex block inspect "$REX_BLOCK" | awk '/^window:/{print $2}')" skk-<n>-<slug>`. Never rename the Rex session; every tab shares it.
 6. **Write the ledger** in the SKK description, using the workflow's [template](../../../docs/agent-workflow.md#ledger): outcomes, exclusions, base SHA, worktree, acceptance source, expected files and size, and open decisions. Anything on the [maintainer-decides list](../../../docs/agent-workflow.md#what-the-maintainer-decides) goes to the maintainer before coding. Keep the human-readable issue text at the top, and put the ledger in a collapsed `+++ Ledger` section at the end.
 7. **Hand off** by invoking the **orchestrate** skill, which sizes the work. Don't carry on building inside this skill. Intake alone finishes nothing, unless the request was explicitly intake-only.
 
