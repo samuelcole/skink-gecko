@@ -721,6 +721,7 @@ function Composer({
   const [changing, setChanging] = useState(false);
   const fromAddressRef = useRef(false);
   const keptRef = useRef(false); // some of the page's address is still in the draft
+  const pressedRef = useRef(false); // clicked since it got the keyboard
   // New Task's own focus, consumed by the very onFocus it causes, below.
   const freshRef = useRef(false);
   // A new task over a page: the box at its full size, on top of the page.
@@ -748,9 +749,11 @@ function Composer({
   }, [over]);
   // The page can change while its address is waiting to be typed over. The new
   // one is selected too, or the words would be added to its end.
+  // So is one drawn only after the box got the keyboard: when that happens in an
+  // effect, as when a dialog closes, onFocus selects before the address is there.
   useLayoutEffect(() => {
     if (showsAddress && document.activeElement === inputRef.current) inputRef.current?.select();
-  }, [whole]);
+  }, [whole, showsAddress]);
 
   // Words kept from before go on where they stopped.
   useLayoutEffect(() => cursorAtEnd(inputRef.current), []);
@@ -917,10 +920,16 @@ function Composer({
               setDraft(value);
             }}
             onMouseDown={event => {
-              // The click would put the cursor somewhere in the address instead.
-              if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
+              // The first click would put the cursor somewhere in the address
+              // instead. The box can have the keyboard without a click, as
+              // when a dialog closes. The next click does place the cursor.
+              const here = document.activeElement === event.currentTarget;
+              if (whole === "" || draft !== "" || event.button !== 0) return;
+              if (here && (pressedRef.current || !showsAddress)) return;
+              pressedRef.current = true;
               event.preventDefault();
-              event.currentTarget.focus();
+              if (here) event.currentTarget.select();
+              else event.currentTarget.focus();
             }}
             onFocus={event => {
               // New Task: fresh, not the page's address selected for editing.
@@ -931,6 +940,7 @@ function Composer({
               input.select();
             }}
             onBlur={() => {
+              pressedRef.current = false;
               setChanging(false);
               // An address isn't where the page is, whole or half changed. Words stay.
               if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
