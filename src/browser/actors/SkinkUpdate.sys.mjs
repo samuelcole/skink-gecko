@@ -153,6 +153,8 @@ export class Updater {
   opener = "/usr/bin/open";
   #relaunch = false;
   #checking = null;
+  #interval = null;
+  retrySeconds = 60 * 60;
 
   constructor(app) {
     this.app = app;
@@ -187,9 +189,21 @@ export class Updater {
     // Left behind if an install was cut short.
     await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
     await this.#restore();
-    Cc["@mozilla.org/updates/timer-manager;1"]
-      .getService(Ci.nsIUpdateTimerManager)
-      .registerTimer("skink-update", () => this.check().catch(console.error), DAY);
+    this.#schedule(DAY);
+  }
+
+  #schedule(seconds) {
+    if (this.#interval === seconds) {
+      return;
+    }
+    const timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager);
+    // The manager ignores a second registration. Reuse the same ID so it
+    // measures the new interval from the check that just ran.
+    if (this.#interval !== null) {
+      timers.unregisterTimer("skink-update");
+    }
+    timers.registerTimer("skink-update", () => this.check().catch(console.error), seconds);
+    this.#interval = seconds;
   }
 
   // An update staged earlier may not have been installed: the app crashed, or
@@ -238,7 +252,21 @@ export class Updater {
     if (!this.enabled || !(await this.#identify())) {
       return;
     }
-    const release = newestRelease(await fetchReleases());
+    // Only retry a failed release list, never a failed download or install.
+    // A one-off check without start() must not start a timer.
+    let releases;
+    try {
+      releases = await fetchReleases();
+    } catch (error) {
+      if (this.#interval !== null) {
+        this.#schedule(this.retrySeconds);
+      }
+      throw error;
+    }
+    if (this.#interval !== null) {
+      this.#schedule(DAY);
+    }
+    const release = newestRelease(releases);
     const current = this.status.state === "ready" ? this.status.build : this.build;
     if (!release || release.build <= current) {
       return;
