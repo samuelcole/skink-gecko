@@ -1096,10 +1096,10 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   // Its service said no, so the same thing again won't do.
   const refusal = state.refusals[id];
   if (refusal) {
-    const again = refusal === "key" && list.ai === "Otari";
-    const label = again ? "Sign in again" : "Choose another AI";
+    const place = refusal === "otari" || refusal === "chatgpt" ? refusal : null;
+    const label = place ? "Sign in again" : "Choose another AI";
     return (
-      <button type="button" data-testid="item-choose-ai" aria-label={`${label}: ${name}`} onClick={() => chooseAI(again ? { place: "otari", server: null } : null)}>
+      <button type="button" data-testid="item-choose-ai" aria-label={`${label}: ${name}`} onClick={() => chooseAI(place ? { place, server: null } : null)}>
         {label}
       </button>
     );

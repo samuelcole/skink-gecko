@@ -33,6 +33,8 @@ ChatGPT.open = async url => {
 
 ChatGPT.fetch = async (url, options) => {
   if (options.redirect !== "error" || options.credentials !== "omit") throw new Error("ambient credentials");
+  if (url === issuer + "/.well-known/openid-configuration" && fixture.mode === "limit-discovery" && fixture.exchanges)
+    return new Response(null, {status:429});
   if (url === issuer + "/.well-known/openid-configuration") return response({issuer,
     authorization_endpoint:issuer + "/api/accounts/authorize", token_endpoint:issuer + "/token",
     jwks_uri:issuer + "/keys", revocation_endpoint:issuer + "/revoke"});
@@ -45,6 +47,9 @@ ChatGPT.fetch = async (url, options) => {
     // Each account has tokens of its own, so a mix-up can't pass.
     const own = grant.client_id === clients[1] ? "-second" : "";
     if (grant.refresh_token) {
+      if (fixture.mode === "limit-renewal") return new Response(null, {status:429});
+      if (fixture.mode === "forbid-renewal") return new Response(null, {status:403});
+      if (fixture.mode === "refuse-renewal") return new Response(null, {status:400});
       if (grant.refresh_token !== "refresh1" + own) throw new Error("Wrong refresh token");
       return response({token_type:"Bearer", access_token:"access2" + own, refresh_token:"refresh2" + own,
         expires_in:3600, scope:"chatgpt.tokens.use.direct resource.invoke"});
@@ -67,6 +72,7 @@ ChatGPT.fetch = async (url, options) => {
   }
   if (url === api + "/models" && /^Bearer access[12](-second)?$/.test(options.headers.Authorization)) {
     fixture.models++;
+    if (fixture.mode === "new-model") return response({models:[{slug:"second", display_name:"GPT Second", visibility:"list"}]});
     return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"},
       {slug:"second", display_name:"GPT Second", visibility:"list"},
       {slug:"hidden", display_name:"Unavailable", visibility:"hide"}]});
@@ -77,6 +83,7 @@ ChatGPT.fetch = async (url, options) => {
   if (body.store !== false || !body.stream || !["fixture", "second"].includes(body.model)) throw new Error("Invalid request");
   fixture.requests.push(body);
   fixture.senders.push(options.headers.Authorization.endsWith("-second") ? clients[1] : clients[0]);
+  if (typeof fixture.mode === "number") return new Response(null, {status:fixture.mode});
   if (fixture.mode === "drop") throw new Error("Connection lost");
   if (fixture.mode === "stream") return new Promise((_, reject) => {
     options.signal.addEventListener("abort", () => {

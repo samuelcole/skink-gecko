@@ -682,8 +682,8 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
 test("a service that said no is named, and marked as not worth trying again", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
-  const refuse = async (reason: string) => {
-    failNext({ code: -32603, message: "raw words from the service", data: { reason } });
+  const refuse = async (reason: string, provider?: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason, provider } });
     assert.equal(await list.run("i1"), null);
     const { runErrors, refusals } = list.getSnapshot();
     return [runErrors.i1, refusals.i1];
@@ -691,7 +691,15 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", "otari"]);
+  assert.deepEqual(await refuse("limit_reached"),
+    ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  // The host knows which provider took the turn, even after a change of default.
+  assert.deepEqual(await refuse("key_refused", "ChatGPT"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
+  assert.deepEqual(await refuse("limit_reached", "ChatGPT"),
+    ["ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  list.ai = "ChatGPT";
+  assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", "chatgpt"]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.

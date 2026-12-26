@@ -14,6 +14,8 @@ The parts of this page that mention **Session History**, **Manage providers…**
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
 
+If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. If the service refuses the request or reaches a limit, you can choose another AI instead.
+
 ## Manage saved chats
 
 Open **Session History** to rename a chat with the pencil or delete it with the trash button. Confirm the chat name before deleting. Closing a chat keeps its transcript. Deleting removes the stored transcript from the selected provider on this machine and leaves separate memory entries alone. If the agent cannot save the change, the original chat remains available.
