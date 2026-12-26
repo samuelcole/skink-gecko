@@ -714,7 +714,7 @@ test("a service that said no is named, and marked as not worth trying again", as
 });
 
 test("trying again sends what didn't work, once, and not the task's first words", async () => {
-  const { list, refused, prompts, finish } = fakeAgent([{ text: "first" }]);
+  const { list, refused, prompts, finish, sent } = fakeAgent([{ text: "first" }]);
   await list.start();
   const first = list.run("i1");
   await settle();
@@ -737,6 +737,8 @@ test("trying again sends what didn't work, once, and not the task's first words"
   const again = list.again("i1");
   await settle();
   assert.deepEqual(prompts(), ["first", "and then?", "and then?", "and then?"]);
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.retry),
+    [undefined, undefined, true, true]);
   finish("another");
   await again;
   assert.deepEqual(box.splice(0), [["out", "i1", "and then?"]]);

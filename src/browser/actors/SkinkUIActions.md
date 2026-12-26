@@ -76,7 +76,12 @@ skink-agent process per shell window, started (and read) with
 off, so the agent itself asks before every site-tool call. Every model gets
 the one memory service, and the host turns memory on before the agent starts. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
-as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
+`retry` (passed on as `_meta.skinkRetry`), so the agent can check its own
+record before opening a page again. On retries only, the host adds
+`_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
+its address or contents. Neither flag grants sharing or page permission.
+`handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
 `look` (passed on as `_meta.skinkLook`) is the same button with nothing left to go
