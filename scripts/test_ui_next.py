@@ -13308,7 +13308,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         time.sleep(0.5)
         self.assertEqual(look(), ["/yes", True])
         self.screenshot(m, f"{self._testMethodName}-notice")
-        self.real_click(m, "[data-testid=asking]")
+        self.assertEqual(self.rows(m)[0]["status"], "Needs your answer")
+        self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
 
     def test_an_otari_sign_in_from_before_its_move(self):
