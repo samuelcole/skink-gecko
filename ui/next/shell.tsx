@@ -789,13 +789,16 @@ function Composer({
       return;
     }
     setOver(address !== null);
+    // Even if the keyboard never left the address, these are task words now.
+    fromAddressRef.current = false;
     setChanging(false);
     if (document.activeElement !== input) {
       freshRef.current = true;
       input.focus();
       freshRef.current = false;
     }
-  }, [fresh, disabled, over, address]);
+    if (draft) input.select();
+  }, [fresh, disabled, over, address, draft]);
 
   async function submit(send = onSend) {
     if (showsAddress) return paneHost()?.selected?.()?.focus(); // already there
@@ -1249,6 +1252,7 @@ function Row({
   const news = state.open === id || item.state !== "open" ? null : item.status === "waiting" ? "Needs you" : state.unseen.includes(id) ? "Ready" : null;
   const open = state.open === id;
   const nameRef = useRef<HTMLButtonElement | null>(null);
+  const editRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(false);
   const rowRef = useRef<HTMLLIElement | null>(null);
   const [pointed, setPointed] = useState(false);
@@ -1358,9 +1362,11 @@ function Row({
       onBlur={() => setFocused(false)}
       onKeyDown={event => {
         setFocused(true);
-        if (event.key !== "Escape" || !asking) return;
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        if (draft !== null) close(true);
+        else if (asking) ask(false);
+        else return;
         event.preventDefault();
-        ask(false);
       }}
     >
       <fieldset disabled={disabled || state.removing.includes(id)}>
@@ -1399,14 +1405,15 @@ function Row({
                 autoFocus
                 value={draft}
                 onChange={event => setDraft(event.target.value)}
-                onBlur={() => void save(false)}
+                onBlur={event => {
+                  if (event.relatedTarget !== editRef.current) void save(false);
+                }}
                 onKeyDown={event => {
                   if (event.nativeEvent.isComposing) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     void save(true);
                   }
-                  if (event.key === "Escape") close(true);
                 }}
               />
             </div>
@@ -1430,8 +1437,8 @@ function Row({
                 </button>
               ) : asking ? (
                 <>
-                  <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>
-                  <InPlaceOf was={found ? "Reopen" : "Edit"}>
+                  {busy && <span className="skink-held"><RunButton item={item} state={state} list={list} /></span>}
+                  <InPlaceOf was="Reopen">
                     <button type="button" data-testid="item-delete" aria-label={`Delete for good: ${name}`} onClick={() => {
                       const deleted = leave(() => list.remove(id));
                       setAsking(false);
@@ -1446,20 +1453,36 @@ function Row({
                     </button>
                   </InPlaceOf>
                 </>
+              ) : found ? (
+                <>
+                  {/* A reply can wait for a model before the task reopens. */}
+                  <RunButton item={item} state={state} list={list} />
+                  <button type="button" data-testid="item-reopen" aria-label={`Reopen: ${name}`} onClick={() => void reopen()}>
+                    Reopen
+                  </button>
+                  <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => ask(true)}>
+                    Remove
+                  </button>
+                </>
               ) : (
                 <>
                   <RunButton item={item} state={state} list={list} />
-                  {found ? (
-                    <button type="button" data-testid="item-reopen" aria-label={`Reopen: ${name}`} onClick={() => void reopen()}>
-                      Reopen
-                    </button>
-                  ) : (
-                    <button type="button" data-testid="item-edit" aria-label={`Edit: ${name}`} onClick={() => setDraft(item.text ?? "")}>
-                      Edit
-                    </button>
-                  )}
-                  <button type="button" data-testid="item-remove" aria-label={`Remove: ${name}`} onClick={() => ask(true)}>
-                    Remove
+                  <button
+                    type="button"
+                    ref={editRef}
+                    data-testid="item-edit"
+                    aria-label={`Edit: ${name}`}
+                    aria-pressed={draft !== null}
+                    onMouseDown={event => {
+                      // Toggling Edit off must not blur (and save) the field first.
+                      if (draft !== null) event.preventDefault();
+                    }}
+                    onBlur={event => {
+                      if (draft !== null && event.relatedTarget !== rowRef.current?.querySelector("textarea")) void save(false);
+                    }}
+                    onClick={() => draft === null ? setDraft(item.text ?? "") : close(true)}
+                  >
+                    Edit
                   </button>
                 </>
               )}
@@ -2017,14 +2040,18 @@ function ListScreen({
   }, [list]);
   // The row whose Remove was pressed: one at a time.
   const [removing, setRemoving] = useState<string | null>(null);
-  // Completed tasks are found by what's in the box, once typing pauses. One
-  // letter says nothing yet; one Chinese or Japanese character can.
-  const query = /^[\x00-\x7f]?$/.test(draft.trim()) ? "" : draft.trim();
+  // A space after a word counts even though the search drops it. Don't
+  // mistake an accent typed separately for punctuation.
   useEffect(() => {
     if (!list) return;
-    const timer = setTimeout(() => void list.find(query), query ? 250 : 0);
+    const letters = draft.replace(/\p{M}/gu, "");
+    const ready = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(letters)
+      || /[\p{L}\p{N}]{5}|[\p{L}\p{N}][^\p{L}\p{N}]/u.test(letters);
+    if (!ready) void list.find(""); // also cancels any answer on its way
+    if (!draft.trim()) return;
+    const timer = setTimeout(() => void list.find(draft.trim()), ready ? 250 : 3000);
     return () => clearTimeout(timer);
-  }, [list, query]);
+  }, [list, draft]);
   const completed = [...state.found, ...(state.visiting && !state.found.some(item => item.identifier === state.visiting!.identifier) ? [state.visiting] : [])];
   const foundRef = useRef<HTMLElement | null>(null);
   // Once for what they typed, not when a task they completed joins the others.
@@ -2220,7 +2247,7 @@ function ListScreen({
 
 const MEMORY_WORDS = {
   installing: "Memory is downloading. Nothing is remembered yet.",
-  installed: "Memory is on.",
+  installed: "", // Keep reporting the state, without a row or an announcement.
   failed: "Memory didn’t download. Nothing is being remembered.",
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
@@ -2260,7 +2287,8 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       clearTimeout(timer);
     };
   }, [wire, about, tries]);
-  const shown = hidden ? "" : words;
+  const state = hidden ? "" : words;
+  const shown = state === "installed" ? "" : state;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
   const list = () => document.querySelector<HTMLElement>(".skink-rows");
@@ -2278,7 +2306,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
         const now = list();
         rowsRef.current = now && snapshotRows(now);
       }} />
-      <span role="status" data-testid="memory-state" data-state={shown}>
+      <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
         {(shown === "failed" || shown === "room" || shown === "start") && (
           <>
