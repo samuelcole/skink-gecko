@@ -16302,6 +16302,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_otari_credit_refusal(self):
         server = self.stand_in(Scripted)
+        server.issues = "chat-key"  # choosing this service again checks /models
         server.script = [401, 429, None, 402, {"billing": "pricing_required"},
                          "Bread and cheese.", {"billing": "insufficient_funds"}, "A blanket."]
         m = self.run_app(ui_next=True)
@@ -16323,6 +16324,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "Otari says there isn't enough credit for this request." in pane(), "a credit refusal")
         self.assertIn("Choose another AI", pane())
         self.assertNotIn("private-billing-detail", pane())
+        time.sleep(1)  # let the list and reply button finish moving
         self.screenshot(m, self._testMethodName)
         self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
         self.pick_otari(m, server)
