@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test checkout discovery and preflight without building Firefox or the agent.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+CDPATH= cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
@@ -50,6 +50,8 @@ for checkout in "$root" "$wt"; do
   expect "$(basename "$checkout"): valid setting wins" 0 "$configured" env SKINK_AGENT_SOURCE="$configured" "$lookup" --resolve-source
   expect "$(basename "$checkout"): wrong setting falls back" 0 "$agent" env SKINK_AGENT_SOURCE="$near" "$lookup" --resolve-source
 done
+lookup_with_cdpath() { cd "$wt" && CDPATH=. scripts/build-agent.sh --resolve-source; }
+expect 'lookup prints just the source path even with CDPATH set' 0 "$agent" lookup_with_cdpath
 expect 'faster build passes the discovered source to the renderer stage' 42 "renderer: $agent" "$wt/scripts/build.sh" --faster
 git -C "$near" fetch -q "$agent" HEAD
 expect 'worktree sibling wins once it has the pin' 0 "$near" "$lookup" --resolve-source

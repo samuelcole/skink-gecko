@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+CDPATH= cd "$(dirname "$0")/.."
 # $0 may be relative to the folder the cd above just left.
 self="$PWD/scripts/$(basename "$0")"
 revision=$(cat agent.txt)
