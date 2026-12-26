@@ -65,7 +65,7 @@ elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && take_base; then
   fi
   rm -rf dist && mkdir dist
   mv "$stage/Skink Gecko.app" dist/
-  SKINK_SHARED_AGENT=1 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
+  scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin" --shared
   if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
     scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
   fi

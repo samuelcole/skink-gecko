@@ -49,11 +49,29 @@ fi
 tool_identity() {
   local tool path version
   for tool in "$@"; do
-    path=$(type -P "$tool") || return 1
+    case $tool in
+      */*) path=$tool ;;
+      *) path=$(type -P -- "$tool") || return 1 ;;
+    esac
     [[ $path == /* ]] || path="$PWD/$path"
     version=$("$path" --version) || return 1
     printf '%s\0' "$path" "$version"
   done
+}
+
+ninja_on_path() {
+  # Match CMakeNinjaFindMake's NAMES_PER_DIR search on the default PATH.
+  local rest="$PATH:" dir name
+  while [[ $rest == *:* ]]; do
+    dir=${rest%%:*}; rest=${rest#*:}
+    for name in ninja-build ninja samu; do
+      if [[ -f ${dir:-.}/$name && -x ${dir:-.}/$name ]]; then
+        printf '%s\n' "${dir:-.}/$name"
+        return
+      fi
+    done
+  done
+  return 1
 }
 
 # CMake caches compiler and environment flags on first configure.
@@ -64,7 +82,8 @@ key=$({
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
     "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \
     "${VCToolsVersion-}" "${WindowsSDKVersion-}"
-  if [[ -n ${CMAKE_TOOLCHAIN_FILE-} ]]; then
+  # CMake may resolve a relative toolchain file from its build/source tree.
+  if [[ -f ${CMAKE_TOOLCHAIN_FILE-} ]]; then
     shasum -a 256 "$CMAKE_TOOLCHAIN_FILE" || exit 1
   fi
   uname -m || exit 1
@@ -72,15 +91,20 @@ key=$({
     # The usual macOS Ninja build finds cc, c++ and ninja in PATH. Record
     # those tools instead of unrelated PATH entries. Leave CMake's search
     # alone when a compiler, toolchain or alternate search is configured.
-    if [[ -z ${CC-}${CXX-}${CMAKE_TOOLCHAIN_FILE-}${CMAKE_PREFIX_PATH-}${CMAKE_PROGRAM_PATH-} ]] &&
-       ! type -P ninja-build >/dev/null && ! type -P samu >/dev/null &&
-       tool_identity cmake ninja cc c++; then
+    ninja=$(ninja_on_path) || ninja=
+    if [[ -z ${CC-}${CXX-}${CMAKE_TOOLCHAIN_FILE-}${CMAKE_PREFIX_PATH-}${CMAKE_PROGRAM_PATH-} && ${ninja##*/} == ninja ]] &&
+       tool_identity cmake "$ninja" cc c++; then
       for tool in xcrun ar ld ranlib nm strip install_name_tool otool objdump pkg-config; do
         printf '%s\0' "$(type -P "$tool" || true)"
       done
     else
       printf '%s\0' "$PATH" "${CMAKE_PROGRAM_PATH-}"
       tool_identity cmake || exit 1
+      [[ -z $ninja ]] || tool_identity "$ninja" || true
+      # CC/CXX can include arguments. Probe plain executable overrides; let
+      # CMake interpret compound commands and custom toolchain files.
+      tool_identity "${CC:-cc}" 2>/dev/null || true
+      tool_identity "${CXX:-c++}" 2>/dev/null || true
     fi
     xcrun --find clang || exit 1
     xcrun clang --version || exit 1
@@ -104,11 +128,11 @@ key=$({
 } | shasum -a 256 | cut -d' ' -f1)
 
 # Finished agents, shared by every worktree on this Mac, by commit and
-# toolchain. Only `scripts/build.sh --faster` uses one (SKINK_SHARED_AGENT);
-# any other build, a release's included, compiles its own.
+# toolchain. The --faster overlay opts in explicitly; release and standalone
+# builds compile locally even if their caller also uses the shared cache.
 agents="${SKINK_SLOT_ROOT:-$HOME/Code/skink-gecko-builds}/agents"
 shared="$agents/$revision-$key"
-if [[ -n ${SKINK_SHARED_AGENT:-} && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
+if [[ ${2:-} == --shared && $("$shared" --version 2>/dev/null) == "skink-agent 0.2.0" ]]; then
   mkdir -p "$1"
   tmp=$(mktemp "$1/.agent.XXXXXX")
   # Another session may clear it away just now; then compile.

@@ -31,8 +31,9 @@ pin() {
   git rev-parse HEAD > ../gecko/agent.txt
 }
 build() {
-  ../gecko/scripts/build-agent.sh "test bin" > "$tmp/build.log"
-  test "$("../gecko/test bin/skink-agent")" = "$1"
+  local expected=$1; shift
+  ../gecko/scripts/build-agent.sh "test bin" "$@" > "$tmp/build.log"
+  test "$("../gecko/test bin/skink-agent")" = "$expected"
 }
 pin
 mkdir a b
@@ -51,6 +52,9 @@ sed 's/first-/second-/' main.cpp > next.cpp
 mv next.cpp main.cpp
 pin
 build second-2b
+# CMake resolves a relative toolchain file from its build directory first.
+echo '# Fixture toolchain' > ../gecko/custom.cmake
+CMAKE_TOOLCHAIN_FILE=../../../../custom.cmake build second-2b
 
 # The agent runs on the oldest macOS in macos.txt, whatever this Mac has, and
 # a change there builds another one.
@@ -74,15 +78,15 @@ if [ "$(uname)" = Darwin ]; then
   build second-2b
 fi
 
-# With SKINK_SHARED_AGENT, another worktree takes the finished agent, and only
-# one built with the same flags.
+# With --shared, another worktree takes the finished agent, and only one
+# built with the same flags.
 if [ "$(uname)" = Darwin ]; then
   rm -rf ../gecko/.agent-build
-  SKINK_SHARED_AGENT=1 build second-2b
+  build second-2b --shared
   test ! -e ../gecko/.agent-build
-  CXXFLAGS=-DSETTING=3 SKINK_SHARED_AGENT=1 build second-3b
+  CXXFLAGS=-DSETTING=3 build second-3b --shared
   test -e ../gecko/.agent-build
-  SKINK_SHARED_AGENT=1 build second-2b
+  build second-2b --shared
 fi
 
 # --- The agent build queue: compiling (CPU-bound, llama.cpp via cmake)
@@ -90,7 +94,7 @@ fi
 # build waiting for a place reuses one another session finishes meanwhile
 # instead of compiling itself. See scripts/slot.sh's `agent` kind;
 # build-agent.sh only re-execs through it on a Mac with /usr/bin/lockf,
-# same as the SKINK_SHARED_AGENT block above, so this needs it too.
+# same as the --shared block above, so this needs it too.
 if [ "$(uname)" = Darwin ]; then
   export SKINK_AGENT_COUNT=1 CPATH="$PWD/a" # one place, whatever the default
   slot="$tmp/gecko/scripts/slot.sh"
@@ -134,7 +138,7 @@ if [ "$(uname)" = Darwin ]; then
   "$slot" agent -- bash -c "$hold" _ "$tmp/agent.held2" &
   hold_pid=$!
   wait_for 10 test -e "$tmp/agent.held2"
-  (SKINK_SHARED_AGENT=1 ../gecko/scripts/build-agent.sh "test bin2" > "$tmp/build2.log" 2>"$tmp/build2.err") &
+  (../gecko/scripts/build-agent.sh "test bin2" --shared > "$tmp/build2.log" 2>"$tmp/build2.err") &
   wpid=$!
   wait_for 10 grep -q 'waiting for an agent' "$tmp/build2.err"
   # "Another session" finishes the identical build directly: bypassing the
@@ -158,7 +162,7 @@ if [ "$(uname)" = Darwin ]; then
   hold_pid=$!
   wait_for 10 test -e "$tmp/agent.held3"
   start=$(date +%s)
-  SKINK_SHARED_AGENT=1 ../gecko/scripts/build-agent.sh "$tmp/reused" > "$tmp/reused.log" 2>&1
+  ../gecko/scripts/build-agent.sh "$tmp/reused" --shared > "$tmp/reused.log" 2>&1
   elapsed=$(( $(date +%s) - start ))
   check second-5a "$("$tmp/reused/skink-agent")" "a reuse gets the right, already-shared agent"
   check yes "$([ "$elapsed" -lt 5 ] && echo yes || echo no)" "a reuse doesn't wait while the agent place is held"
@@ -170,7 +174,7 @@ fi
 # Keep the real-tool tests above for flags and the macOS deployment target.
 if [ "$(uname)" = Darwin ]; then
   export PROBE="$tmp/toolchain"
-  mkdir -p "$PROBE"/{tools,other-cmake,unrelated,sdk}
+  mkdir -p "$PROBE"/{tools,other-cmake,unrelated,alternates,sdk}
   export PROBE_XCRUN=$(command -v xcrun)
   cat > "$PROBE/tools/cmake" <<'SH'
 #!/bin/bash
@@ -195,12 +199,14 @@ SH
 #!/bin/bash
 if [[ $1 == --show-sdk-path ]]; then echo "$PROBE/sdk"; else exec "$PROBE_XCRUN" "$@"; fi
 SH
-  chmod +x "$PROBE"/{tools/*,other-cmake/cmake}
+  printf '#!/bin/sh\nexit 99\n' > "$PROBE/alternates/samu"
+  chmod +x "$PROBE"/{tools/*,other-cmake/cmake,alternates/samu}
   echo 'compiler version 1' > "$PROBE/compiler.version"
   echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
   probe_path="$PROBE/tools:$PATH"
   probe_build() {
-    PATH="$1" SKINK_SHARED_AGENT="$2" ../gecko/scripts/build-agent.sh "$PROBE/out" > "$PROBE/build.log"
+    env -u CC -u CXX -u CMAKE_TOOLCHAIN_FILE -u CMAKE_PREFIX_PATH -u CMAKE_PROGRAM_PATH -u SDKROOT \
+      PATH="$1" "${@:3}" ../gecko/scripts/build-agent.sh "$PROBE/out" ${2:+"$2"} > "$PROBE/build.log"
     test "$("$PROBE/out/skink-agent" --version)" = 'skink-agent 0.2.0'
   }
   failures=0
@@ -214,24 +220,29 @@ SH
       failures=$((failures + 1))
     fi
   }
-  probe_build "$probe_path" 1
+  probe_build "$probe_path" --shared
   expect_configures 1 'cold build configures'
-  probe_build "$PROBE/unrelated:$probe_path" 1
-  expect_configures 1 'unrelated PATH change reuses the finished agent'
+  probe_build "$PROBE/unrelated:$probe_path:$PROBE/alternates" --shared
+  expect_configures 1 'unrelated PATH change, including unused samu, reuses the finished agent'
   before=$(wc -l < "$PROBE/configures")
   echo 'compiler version 2' > "$PROBE/compiler.version"
-  probe_build "$probe_path" 1
+  probe_build "$probe_path" --shared
   expect_configures "$((before + 1))" 'compiler version change configures'
   before=$(wc -l < "$PROBE/configures")
   echo 'SDK version 2' > "$PROBE/sdk/SDKSettings.plist"
-  probe_build "$probe_path" 1
+  probe_build "$probe_path" --shared
   expect_configures "$((before + 1))" 'SDK update at the same path configures'
   before=$(wc -l < "$PROBE/configures")
-  probe_build "$PROBE/other-cmake:$probe_path" 1
+  probe_build "$PROBE/other-cmake:$probe_path" --shared
   expect_configures "$((before + 1))" 'different cmake at the same version configures'
   before=$(wc -l < "$PROBE/configures")
-  probe_build "$probe_path" ''
-  expect_configures "$((before + 1))" 'non-shared build configures with a finished agent available'
+  probe_build "$probe_path" '' SKINK_SHARED_AGENT=1
+  expect_configures "$((before + 1))" 'non-shared build configures even with the old sharing variable set'
+  probe_build "$probe_path" --shared CXX="$PROBE/tools/c++"
+  before=$(wc -l < "$PROBE/configures")
+  echo 'compiler version 3' > "$PROBE/compiler.version"
+  probe_build "$probe_path" --shared CXX="$PROBE/tools/c++"
+  expect_configures "$((before + 1))" 'explicit compiler change configures'
   test "$failures" -eq 0
 fi
 
