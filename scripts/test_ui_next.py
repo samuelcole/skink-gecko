@@ -13415,6 +13415,73 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: status() == "Ready", "the task to run")
         self.assertEqual((asking(), self.panes(m)), (False, []))
 
+    def test_closing_the_last_chatgpt_page_cancels_sign_in(self):
+        m = self.signs_in_here()
+        m.execute_script("window.signIn.page = '/window'")
+        self.add_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/window", "the sign-in page")
+        self.press_page(m)
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "its popup")
+        close = "const host = window.skinkPaneHost; host.close(String(host.selected().browserId))"
+        m.execute_script(close)
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/window", "the first page again")
+        self.assertIn("Waiting for you to sign in", self.model_line(m))
+        m.execute_script(close)
+        self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting", timeout=8)
+        self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
+        self.assertEqual(self.panes(m), [])
+        time.sleep(0.6)  # screenshot after the list moves back
+
+    def test_completing_a_task_cancels_its_sign_in(self):
+        m = self.signs_in_here()
+        self.add_item(m, "Name a flower")
+        self.choose(m, "cancel")
+        self.open_row(m, "Name a flower")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "the task's sign-in page")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: not self.panes(m), "completing the task to close its page")
+        self.wait(lambda: "Set up" in self.model_line(m), "the list to stop waiting", timeout=8)
+        self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
+        time.sleep(0.6)
+
+    def test_closing_the_last_otari_page_cancels_sign_in(self):
+        server = self.stand_in()
+        server.issues, server.sign_in = "first-key", "wait"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.add_item(m, "Name a flower")
+        self.pick_otari(m, server)
+        self.wait(lambda: any("/oauth/apps/authorize" in url for url in self.panes(m)), "the sign-in page")
+        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.selected().browserId))")
+        self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting", timeout=8)
+        self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice]').open"))
+        self.assertEqual(self.panes(m), [])
+        time.sleep(0.6)  # screenshot after the list moves back
+
+    def test_a_sign_in_follows_a_waiting_task_into_its_session(self):
+        m = self.signs_in_here(agent=SCRIPTED_AGENT)
+        self.add_item(m, "say First.")
+        self.add_item(m, "say Second.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Waiting for its turn…", "a queued task")
+        self.open_row(m, "say Second.")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "the sign-in page")
+        owner = lambda: m.execute_script("return document.querySelector('#panes > browser').skinkTask")
+        self.assertTrue(owner().startswith("item:"))
+        m.set_window_rect(width=760, height=820)
+        self.real_click(m, "[data-testid=to-list]")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] is None, "back on the list")
+        (self.data_root / "go").touch()
+        self.wait(lambda: self.rows(m)[1]["status"] == "Ready", "the queued task to run")
+        self.assertEqual(owner(), "s2")
+        self.open_row(m, "say Second.")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "its sign-in again")
+
     def test_a_sign_in_page_never_becomes_a_tasks(self):
         """Nor does a window it opens, or the copy that takes its place after
         a crash. They all close with the sign-in, and other pages stay."""

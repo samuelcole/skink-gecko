@@ -98,7 +98,7 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, sta
         const result = await wire.providers.chooseProvider(place, address, number);
         const error = (result as { error?: unknown } | null)?.error;
         if (typeof error === "string") throw new Error(error);
-        return result === true;
+        return result === "cancelled" ? result : result === true;
       } finally {
         stop();
       }

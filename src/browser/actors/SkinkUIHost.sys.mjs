@@ -453,7 +453,8 @@ export function connect(window) {
     const session = typeof item.sessionId === "string" ? item.sessionId : null;
     // Its pages were opened before it had a session to keep them by.
     if (session && !moved.has(key)) {
-      if (panes.has(key) || viewing === key) adoptPage(key, session);
+      // A sign-in belongs to the window, not the agent's pane map.
+      if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key)) adoptPage(key, session);
       moved.set(key, session);
       if (added?.key === key) added = null;
       addresses.delete(key);
@@ -1811,7 +1812,7 @@ export function connect(window) {
     const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
     const otari = otariServices(async url => {
-      closePages = window.skinkPaneHost.openSignIn(url);
+      closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
       job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
@@ -1888,7 +1889,7 @@ export function connect(window) {
       try {
         await ChatGPT.connect(null, login.signal, here && (url => {
           job.progress("Waiting for you to sign in");
-          closePages = window.skinkPaneHost.openSignIn(url);
+          closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
         }));
       } catch (error) {
         if (job.cancelled) return false;
@@ -1930,15 +1931,19 @@ export function connect(window) {
     check(!modelJob);
     const job = modelJob = {
       number,
+      cancel: () => {
+        if (modelJob === job && !job.cancelled) cancelModel();
+      },
       progress: text => emit({ pane: "modelProgress", args: [text] }),
       ended: Promise.withResolvers(),
     };
     modelJobs.add(job);
     try {
       if (place === "local") return await installLocalModel(job);
-      return await (place === "otari" ? chooseOtari(job, address) : chooseChatGPT(job));
+      const ready = await (place === "otari" ? chooseOtari(job, address) : chooseChatGPT(job));
+      return job.cancelled ? "cancelled" : ready;
     } catch (error) {
-      if (job.cancelled) return false;
+      if (job.cancelled) return "cancelled";
       return { error: error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
         : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
