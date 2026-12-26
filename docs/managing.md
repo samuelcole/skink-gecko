@@ -14,6 +14,8 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## Opening a session
 
+If the maintainer chooses [Rex Fleet](../.agents/skills/start-session/fleet.md), keep one manager and one OpenCode tab per ticket. Include the current machine limits in the brief, with an end time or a pointer to the live rules. Keep those details private. Use Fleet mail for updates and the ticket for the handover. A model switch keeps the same ticket and session.
+
 Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything longer than a line in a file, and point the note at it. A good brief says:
 
 - the one question to answer, or the one thing to finish
@@ -115,6 +117,8 @@ To check that a helper is running, leave your own command out of the search: `pg
 This repo is public. Keep names, partners, plans and personal details out of it, and never describe how to get around a protection that's still in use.
 
 ## Handing over the manager's job
+
+If using Rex Fleet, save the coordinator session ID in the private handoff. Follow [manager handover](../.agents/skills/start-session/fleet.md#manager-handover) before closing the original manager. A new session cannot take over just by registering.
 
 Write the private file for someone who wasn't there:
 
