@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { clearInterval, randomBytes, setInterval } from "./gecko.js";
+import { clearInterval, clearTimeout, randomBytes, setInterval, setTimeout } from "./gecko.js";
+
+const RESPONSE_IDLE_MS = 120_000;
 
 function input({messages, tools = []}, model) {
   const items = [];
@@ -20,7 +22,7 @@ function input({messages, tools = []}, model) {
     tools:tools.map(t => ({...t.function, type:"function", strict:false}))};
 }
 
-async function stream(response, write) {
+async function stream(response, write, resetIdle) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -31,6 +33,7 @@ async function stream(response, write) {
     for (;;) {
       const {value, done} = await reader.read();
       if (done) throw new Error("Incomplete ChatGPT response");
+      if (value.byteLength) resetIdle();
       buffer += decoder.decode(value, {stream:true});
       const lines = buffer.split("\n");
       buffer = lines.pop();
@@ -88,7 +91,13 @@ export function serveResponses(account, send) {
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
     output.setOutputStream(res.bodyOutputStream);
     const write = text => output.writeByteArray(new TextEncoder().encode(text));
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+    // Only data from ChatGPT buys more time, never our own heartbeat.
+    let idle;
+    const resetIdle = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => controller.abort(), RESPONSE_IDLE_MS);
+    };
+    resetIdle();
     // The agent closes its side when the person presses Stop. Only a write tells,
     // and ChatGPT can say nothing for minutes. The agent passes over this one.
     const watch = setInterval(() => {
@@ -105,8 +114,8 @@ export function serveResponses(account, send) {
       if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
       write("data: " + JSON.stringify(frame) + "\n\n");
     };
-    send(asked, signal).then(response => {
-      if (response.ok) return stream(response, write);
+    send(asked, controller.signal).then(response => {
+      if (response.ok) return stream(response, write, resetIdle);
       response.body?.cancel().catch(() => {});
       fail(response.status);
     }).catch(error => {
@@ -115,6 +124,7 @@ export function serveResponses(account, send) {
       fail(error?.status === 429 ? 429 : error?.refusalStatus);
     })
       .finally(() => {
+        clearTimeout(idle);
         clearInterval(watch);
         open.delete(controller);
         res.finish();

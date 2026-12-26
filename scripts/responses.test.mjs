@@ -15,7 +15,8 @@ class HttpServer {
   stop() {}
 }
 globalThis.ChromeUtils = {
-  importESModule: () => ({ HttpServer, setTimeout, clearTimeout,
+  importESModule: () => ({ HttpServer,
+    setTimeout: (...args) => setTimeout(...args), clearTimeout: id => clearTimeout(id),
     setInterval(one) { beats.add(one); return one; }, clearInterval(one) { beats.delete(one); } }),
   base64URLEncode: bytes => Buffer.from(bytes).toString("base64url"),
 };
@@ -69,6 +70,35 @@ const done = one => {
   one.say({ type: "response.output_text.delta", delta: "An orchid." });
   one.say({ type: "response.completed", response: { output: [] } });
 };
+
+test("only upstream data resets the wait, even past three minutes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Native AbortSignal.timeout runs outside Node's mock clock.
+  t.mock.method(AbortSignal, "timeout", ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  const { sent, ask } = service();
+  const active = ask(), quiet = ask();
+  for (let minute = 1; minute <= 4; minute++) {
+    t.mock.timers.tick(60000);
+    beat();
+    assert.equal(sent[0].signal.aborted, false, `active at minute ${minute}`);
+    if (minute === 1) sent[1].say({ type: "response.output_text.delta", delta: "once" });
+    assert.equal(sent[1].signal.aborted, minute >= 3, `silent at minute ${minute}`);
+    sent[0].say({ type: "response.output_text.delta", delta: "more" });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  done(sent[0]);
+  await active.finished;
+  assert.match(active.out.join(""), /\[DONE\]/);
+  assert.equal(sent[1].signal.aborted, true, "local heartbeats cannot extend silence");
+  await quiet.finished;
+  assert.match(quiet.out.join(""), /unavailable/);
+  t.mock.timers.tick(240000);
+  assert.equal(sent[0].signal.aborted, false, "finished timer cleared");
+});
 
 test("a second request leaves the answer before it alone", async () => {
   const { sent, ask } = service();
@@ -130,4 +160,8 @@ for (const how of ["cancel", "close"])
     const after = ask();
     assert.equal(after.status, how === "close" ? 403 : 200);
     assert.equal(sent.length, how === "close" ? 4 : 5);
+    if (how === "cancel") {
+      made.close();
+      await after.finished;
+    }
   });
