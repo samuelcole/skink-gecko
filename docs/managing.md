@@ -118,6 +118,8 @@ This repo is public. Keep names, partners, plans and personal details out of it,
 
 ## Handing over the manager's job
 
+If using Rex Fleet, save the coordinator session ID in the private handoff. Follow [manager handover](../.agents/skills/start-session/fleet.md#manager-handover) before closing the original manager. A new session cannot take over just by registering.
+
 Write the private file for someone who wasn't there:
 
 - the next few days, with dates
