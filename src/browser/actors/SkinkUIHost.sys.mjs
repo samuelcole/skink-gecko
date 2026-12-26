@@ -780,13 +780,19 @@ export function connect(window) {
   }
 
   // Only looks: the agent asks before it decides anything, and again before each step.
+  // A task in the background may ask about its own page: the question waits, and
+  // nothing is pressed until that page is in front. One its own popup covers may not.
   async function describeTargets(session, { refs }, signal) {
-    const shown = visibleDocument(panes.get(session)?.browser);
+    const page = () => {
+      const browser = panes.get(session)?.browser;
+      return viewing === session ? visibleDocument(browser) : browser?.skinkCovered ? null : webDocument(browser);
+    };
+    const shown = page();
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
     const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
-    if (!found || visibleDocument(panes.get(session)?.browser)?.global !== shown.global) {
+    if (!found || page()?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
     return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
