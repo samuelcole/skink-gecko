@@ -54,8 +54,11 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
     if (!state.asking) return ref.current?.close();
     ref.current?.showModal();
     const { at } = choice;
-    if (at?.place === "otari") setServer(offeredServer(at.server ? [at.server] : []));
-    else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
+    if (at?.place === "otari") {
+      // No saved startup address (null) offers the hosted service. An
+      // unknown chat destination (empty string) must leave the field blank.
+      setServer(at.server === null ? offeredServer([]) : at.server && offeredServer([at.server]));
+    } else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
   }, [state.asking, choice]);
 
   return (

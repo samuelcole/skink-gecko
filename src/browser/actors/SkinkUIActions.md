@@ -121,6 +121,9 @@ AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
 the key it doesn't take, or `"limit_reached"` when the plan itself won't take
 more requests right now). On those refusals the host adds the turn's
 `error.data.provider`, since the default can change before the reply.
+For an Otari `key_refused`, the host also gives the window
+`error.data.otariOrigin` from that turn’s route, not from the error message.
+It’s just the origin for the sign-in field, or `null` to leave it blank.
 Only on an Otari turn, the host translates `"model_refused"` with
 `error.data.refusal` `"otari_credit"` to reason `"otari_credit"`. Older hosts
 ignore the extra field and still offer another AI.
