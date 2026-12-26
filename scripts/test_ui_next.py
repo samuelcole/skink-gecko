@@ -16430,15 +16430,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.addCleanup(proceed.set)
         seats = base + "/seats.html"
 
-        def next_page(messages):
-            ready.set()
-            return seats if proceed.wait(30) else "Timed out."
+        def next_page(url):
+            def respond(messages):
+                ready.set()
+                return url if proceed.wait(30) else "Timed out."
+            return respond
 
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         server.script = ["Ready."]
         self.run_item(m, "Find a film.")
         self.wait(idle, "the first task to finish")
-        server.script = [base + "/times.html", ("webpane_point", {"text": "Evening showing"}), next_page, "Found seats."]
+        server.script = [base + "/times.html", ("webpane_point", {"text": "Evening showing"}), next_page(seats), "Found seats."]
         self.run_item(m, "Show the evening time and find seats.")
         self.wait(ready.is_set, "the model to ask for the next page", timeout=30)
         self.wait(lambda: self.pointed(m, "show") == {"marked": True, "inView": True}, "the highlighted time on screen")
@@ -16475,12 +16477,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertFalse(offered())
 
         # Control: a press on the page does interrupt the next open. One
-        # hand-back should finish it, with just one more request for seats.
+        # hand-back should finish it. Use the server's uncached page so a
+        # second open can't hide behind the browser cache.
+        (folder / "slow.html").write_text("<!doctype html><title>Row</title><h1>Row three</h1>")
+        self.slow.set()
+        row = base + "/slow.html"
         ready.clear()
         proceed.clear()
-        server.script = [base + "/times.html", next_page, "Stopped.", seats, "Resumed."]
+        server.script = [base + "/times.html", next_page(row), "Stopped.", row, "Resumed."]
         self.real_type(m, "[data-testid=composer-input]", "Check again." + Keys.ENTER)
         self.wait(ready.is_set, "the second visit", timeout=30)
+        self.assertEqual(showing(), base + "/times.html")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "skink")
         m.execute_script("""
             const r = window.skinkPaneHost.selected().getBoundingClientRect();
             for (const type of ['mousedown', 'mouseup'])
@@ -16489,11 +16497,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
         proceed.set()
         self.wait(lambda: idle() and offered(), "the hand-back offer", timeout=30)
-        self.assertEqual((showing(), self.requests.count("/seats.html")), (base + "/times.html", 1))
+        self.assertEqual((showing(), len(self.slow_requests)), (base + "/times.html", 0))
         time.sleep(0.7)  # A press just after Stop disappears is ignored.
         self.real_click(m, hand_back)
-        self.wait(lambda: idle() and showing() == seats, "the interrupted open to finish", timeout=30)
-        self.assertEqual(self.requests.count("/seats.html"), 2)
+        self.wait(lambda: idle() and showing() == row, "the interrupted open to finish", timeout=30)
+        self.assertEqual(len(self.slow_requests), 1)
         self.assertFalse(offered())
 
     def test_handing_the_page_back_to_an_online_model(self):
