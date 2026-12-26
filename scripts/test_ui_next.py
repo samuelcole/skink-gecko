@@ -133,6 +133,8 @@ record every request, need no model either:
 - test_an_online_model_looks_things_up: a fact is searched for, answered from
   an open page and pointed out. The search goes to the Otari server set up for
   searches, or to the other service (a stand-in too) once there is none.
+- test_watching_a_page: focus, hover and automatic scrolling leave Skink free
+  to open the next page without a hand-back.
 - test_handing_the_page_back_to_an_online_model: Otari, then ChatGPT, goes on
   with what it left once the page is handed back.
 - test_a_result_that_is_gone_is_passed_over: a first result that doesn't exist
@@ -16402,6 +16404,97 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("Denied. Do not retry.", told())
         self.assertEqual(left(), ["Left “Keep this fern” alone"] * 2)
         self.assertEqual(pressed, [])
+
+    def test_watching_a_page(self):
+        """Watch an online model point out a passage and open the next page.
+        Unlike a wheel event, even a trusted scroll event isn't a takeover."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "times.html").write_text("""<!doctype html><title>Times</title>
+            <input autofocus><div style="height:3000px"></div><p id=show>Evening showing</p>
+            <script>
+              for (const type of ['mousemove', 'scroll', 'keydown'])
+                addEventListener(type, e => { if (e.isTrusted) document.body.dataset[type] = 'seen'; });
+            </script>""")
+        (folder / "seats.html").write_text("<!doctype html><title>Seats</title><h1>Seats</h1>")
+        base = self.pages_server(folder, "cinema.example.com")
+        server = self.stand_in(Scripted)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+
+        # Hold the model's next response, not the browser's navigation.
+        ready, proceed = threading.Event(), threading.Event()
+        self.addCleanup(proceed.set)
+        seats = base + "/seats.html"
+
+        def next_page(messages):
+            ready.set()
+            return seats if proceed.wait(30) else "Timed out."
+
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        server.script = ["Ready."]
+        self.run_item(m, "Find a film.")
+        self.wait(idle, "the first task to finish")
+        server.script = [base + "/times.html", ("webpane_point", {"text": "Evening showing"}), next_page, "Found seats."]
+        self.run_item(m, "Show the evening time and find seats.")
+        self.wait(ready.is_set, "the model to ask for the next page", timeout=30)
+        self.wait(lambda: self.pointed(m, "show") == {"marked": True, "inView": True}, "the highlighted time on screen")
+        tab = m.execute_script("""
+            const b = window.skinkPaneHost.selected(), r = b.getBoundingClientRect();
+            b.focus();
+            window.synthesizeMouseEvent("mousemove", r.left + 50, r.top + 50, {button: 0}, {});
+            // A modifier on its own, as when switching apps.
+            const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+            if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+            const event = new KeyboardEvent("", {key: "Meta", code: "MetaLeft"});
+            tip.keydown(event);
+            tip.keyup(event);
+            return String(b.browserId);
+        """)
+        self.wait(lambda: self.ui_in_pane(m, tab, """
+            const {mousemove, scroll, keydown} = document.body.dataset;
+            return !!(mousemove && scroll && keydown);
+        """), "the page to receive the hover, scroll and modifier")
+        self.ui_in_pane(m, tab, "window.scrollTo(0, 200)")
+        self.wait(lambda: self.ui_in_pane(m, tab, "return window.scrollY === 200"), "the page to scroll itself")
+        self.real_click(m, "[data-testid=composer-input]")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "skink")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.rows(m)[0]["open"], "the first task")
+        self.real_click(m, ":nth-last-child(1 of [data-testid=item]) [data-testid=item-open]")
+        self.wait(lambda: self.rows(m)[1]["open"], "the second task again")
+        proceed.set()
+        self.wait(idle, "the answer to finish", timeout=30)
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected().currentURI.spec")
+        hand_back = "[data-testid=hand-back]"
+        offered = lambda: m.execute_script("return !!document.querySelector(arguments[0])", [hand_back])
+        self.assertEqual(showing(), seats)
+        self.assertFalse(offered())
+
+        # Control: a press on the page does interrupt the next open. One
+        # hand-back should finish it, with just one more request for seats.
+        ready.clear()
+        proceed.clear()
+        server.script = [base + "/times.html", next_page, "Stopped.", seats, "Resumed."]
+        self.real_type(m, "[data-testid=composer-input]", "Check again." + Keys.ENTER)
+        self.wait(ready.is_set, "the second visit", timeout=30)
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ['mousedown', 'mouseup'])
+                window.synthesizeMouseEvent(type, r.left + 50, r.top + 80, {button: 0, clickCount: 1}, {});
+        """)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.holder().who") == "you", "the page to be yours")
+        proceed.set()
+        self.wait(lambda: idle() and offered(), "the hand-back offer", timeout=30)
+        self.assertEqual((showing(), self.requests.count("/seats.html")), (base + "/times.html", 1))
+        time.sleep(0.7)  # A press just after Stop disappears is ignored.
+        self.real_click(m, hand_back)
+        self.wait(lambda: idle() and showing() == seats, "the interrupted open to finish", timeout=30)
+        self.assertEqual(self.requests.count("/seats.html"), 2)
+        self.assertFalse(offered())
 
     def test_handing_the_page_back_to_an_online_model(self):
         """Otari and ChatGPT go on too: they're told the page is theirs again, not what to open."""
