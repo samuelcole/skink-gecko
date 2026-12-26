@@ -100,12 +100,16 @@ export function serveResponses(account, send) {
     }, 1000);
     // A heartbeat may already have committed HTTP 200. Send just the
     // refusal status, never OpenAI's response body, in the error frame.
-    const fail = status => write("data: " + JSON.stringify({error:"ChatGPT unavailable", status}) + "\n\n");
+    const fail = status => {
+      const frame = {error:"ChatGPT unavailable"};
+      if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
+      write("data: " + JSON.stringify(frame) + "\n\n");
+    };
     send(asked, signal).then(response => {
       if (response.ok) return stream(response, write);
       response.body?.cancel().catch(() => {});
-      fail(response.status >= 400 && response.status < 500 ? response.status : undefined);
-    }).catch(error => fail(error?.refused ? 401 : error?.status === 429 ? 429 : undefined))
+      fail(response.status);
+    }).catch(error => fail(error?.refusalStatus))
       .finally(() => {
         clearInterval(watch);
         open.delete(controller);

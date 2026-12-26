@@ -334,6 +334,8 @@ async function currentAccess(id, signal) {
           current.refused = true;
           return null; // Commit the mark before reporting the failure.
         }
+        // Other refusals of this exchange don't invalidate the sign-in.
+        if (error instanceof SignInError) error.refusalStatus = error.status;
         throw error;
       }
       const next = credentials(result);
@@ -347,7 +349,7 @@ async function currentAccess(id, signal) {
   });
   if (access === null) {
     const error = new SignInError("Authorization failed.");
-    error.refused = true;
+    error.refusalStatus = 401;
     throw error;
   }
   return access;

@@ -46,6 +46,7 @@ ChatGPT.fetch = async (url, options) => {
     const own = grant.client_id === clients[1] ? "-second" : "";
     if (grant.refresh_token) {
       if (fixture.mode === "limit-renewal") return new Response(null, {status:429});
+      if (fixture.mode === "forbid-renewal") return new Response(null, {status:403});
       if (fixture.mode === "refuse-renewal") return new Response(null, {status:400});
       if (grant.refresh_token !== "refresh1" + own) throw new Error("Wrong refresh token");
       return response({token_type:"Bearer", access_token:"access2" + own, refresh_token:"refresh2" + own,
