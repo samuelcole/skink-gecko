@@ -881,6 +881,12 @@
   color: var(--ink);
 }
 
+/* The next line can hold the pressed Edit button. Keep the focus ring
+   inside the field rather than under that button. */
+.skink-pane-root .skink-item-edit textarea:focus-visible {
+  outline-offset: -1px;
+}
+
 .skink-item-second {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -907,7 +913,7 @@
 }
 
 /* What a row can do takes its status line's place while you point at it. */
-/* Three of them fit on one line in the narrowest list by starting a little
+/* They fit on one line in the narrowest list by starting a little
    further left, under the circle, only as far as they need. With larger text
    they take another line. */
 .skink-item-actions {
@@ -928,9 +934,7 @@
   margin-inline-end: calc(-1 * var(--between));
 }
 
-/* Remove's question takes the place of what was there: each word is held to the
-   width of the one before it, so Keep is under a pointer that pressed Remove.
-   Delete is wider than Edit, and grows to the left. */
+/* Keep stays under the pointer that pressed Remove. */
 .skink-in-place {
   position: relative;
   font-weight: 500;
@@ -992,7 +996,31 @@
   white-space: nowrap;
 }
 
-.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover {
+/* Leave room for Start or Try again so Edit stays under the pointer.
+   Stop, when present instead, is still needed. */
+.skink-item-body:has(.skink-item-edit) [data-testid="item-run"] {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed] {
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed="true"] {
+  background: var(--press);
+  text-decoration: underline 2px;
+  text-underline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .skink-pane-root .skink-item-actions [aria-pressed="true"]:not(:focus-visible) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+}
+
+.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover:not([aria-pressed="true"]) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }

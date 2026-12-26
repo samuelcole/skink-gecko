@@ -1343,14 +1343,16 @@ class UINext(unittest.TestCase):
         """A completed task stays while it's pointed at, for its Undo."""
         m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth - 3, innerHeight - 3, {button: 0}, {})")
 
-    def remove_item(self, m: Marionette, row: str = "[data-testid=item]") -> None:
-        """Remove, and yes to its question. A task just completed has Undo
-        where that was, so it goes back on the list first."""
-        if m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "done":
-            self.real_click(m, f"{row} [data-testid=item-undo]")
-            self.wait(lambda: m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "open", "undone")
-        self.real_click(m, f"{row} [data-testid=item-remove]")
-        self.real_click(m, f"{row} [data-testid=item-delete]")
+    def complete_item(self, m: Marionette, row: str = "[data-testid=item]") -> None:
+        """Complete a task and let its Undo expire."""
+        if m.execute_script("return document.querySelector(arguments[0]).dataset.state", script_args=[row]) == "open":
+            self.real_click(m, f"{row} [data-testid=item-check]")
+        self.point_away(m)
+
+    def remove_item(self, m: Marionette) -> None:
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "one completed task")
+        self.real_click(m, "[data-testid=found] [data-testid=item-remove]")
+        self.real_click(m, "[data-testid=found] [data-testid=item-delete]")
 
     def window_color(self, m: Marionette) -> str:
         """The color everything in the window lies on."""
@@ -1938,8 +1940,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-ticked")
         self.point_away(m)
         self.wait(lambda: [r["name"] for r in self.rows(m)] == ["water the plants"], "the chore to leave the list")
-        self.remove_item(m)
-        self.wait(lambda: self.rows(m) == [], "the removed item to go")
+        self.complete_item(m)
+        self.wait(lambda: self.rows(m) == [], "the last task to go")
 
     def test_list_runs_an_item(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -2944,11 +2946,13 @@ class UINext(unittest.TestCase):
         before = look()["at"]
         m.execute_script("const l = document.querySelector('.skink-list'); l.style.maxHeight = '200px'; l.scrollTop = 150;")
         self.assertEqual(look()["at"], before, "it stays as the list scrolls")
+        self.real_type(m, "[data-testid=add-input]", "unfinished")
         for want in (True, False, True):  # As Command-T: again puts the address back.
             self.real_click(m, "[data-testid=new-task]")
             self.wait(lambda: look()["over"] == want, f"the box at its full size: {want}")
             if want:
                 self.assertEqual(look()["focus"], "add-input")
+                self.assertEqual(m.execute_script("const b = document.activeElement; return b.value.slice(b.selectionStart, b.selectionEnd)"), "unfinished")
             time.sleep(0.5)
         self.assertGreaterEqual(look()["high"], 104)
         self.screenshot(m, f"{self._testMethodName}-over")
@@ -3560,9 +3564,9 @@ class UINext(unittest.TestCase):
         self.assertEqual([row["name"] for row in self.rows(m)], ["say Hello.", "say Goodbye."])
         self.wait(lambda: not self.rows(m)[1]["status"], "the second one to finish")
         m.execute_script("window.eased = 0")
-        self.remove_item(m)
+        self.complete_item(m)
         self.wait(lambda: [row["name"] for row in self.rows(m)] == ["say Goodbye."], "the first one to go")
-        self.assertGreater(m.execute_script("return window.eased"), 0, "a deleted task moved the rows in one step")
+        self.assertGreater(m.execute_script("return window.eased"), 0, "a completed task moved the rows in one step")
         still()
 
     def test_an_ai_chosen_later_is_said_on_the_task(self):
@@ -3973,10 +3977,6 @@ class UINext(unittest.TestCase):
         decided before that reflow lands on the wrong row. It moves as
         little as possible (block: "nearest"), and never scrolls the
         list at any other time."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
-        (self.data_root / "go").touch()
-        self.wait_agent_ready(m)
         # Whichever ancestor of the rows actually clips/scrolls them right
         # now: .skink-list itself (today's app, always; this one's own
         # narrow column), or .skink-rows (this one's own box-on-top layout,
@@ -3996,6 +3996,9 @@ class UINext(unittest.TestCase):
             return r.top >= list.top - 1 && r.bottom <= list.bottom + 1;
         """, script_args=[index])
         for width in (1280, 900):  # Narrower, the conversation has the window to itself.
+            m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+            (self.data_root / "go").touch()
+            self.wait_agent_ready(m)
             for i in range(24):
                 self.add_item(m, f"say the plumber about the kitchen tap, item {i}, and whether Thursday morning still works for him")
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "all settled", timeout=30)
@@ -4053,13 +4056,8 @@ class UINext(unittest.TestCase):
             self.assertEqual(m.execute_script(f"return ({scroller}).scrollTop"), before,
                               "ticking a row off, without opening it, must not scroll the list")
             self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-check]")
-            # Remove everything before the next width, so item counts and
-            # indices start clean.
-            while self.rows(m):
-                before = len(self.rows(m))
-                self.remove_item(m, "[data-testid=item]:first-child")
-                self.wait(lambda before=before: len(self.rows(m)) < before, "one fewer")
-            self.wait(lambda: self.rows(m) == [], "list emptied for the next width")
+            self.screenshot(m, f"{self._testMethodName}-{width}")
+            self.quit_app(m)
 
     def box_rect(self, m: Marionette) -> dict:
         return m.execute_script("""
@@ -4367,6 +4365,11 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        box = "[data-testid=add-input]"
+        self.real_type(m, box, "draft")
+        self.real_type(m, box, (Keys.META if MAC else Keys.CONTROL) + "t")
+        self.wait(lambda: m.execute_script("const b = document.activeElement; return b.value?.slice(b.selectionStart, b.selectionEnd)") == "draft", "selected at home")
+        self.real_type(m, box, Keys.BACK_SPACE)
         self.run_item(m, f"open {url}")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.currentURI?.spec") == url, "the page")
         grown = lambda: m.execute_script("return !document.querySelector('[data-testid=add]').getAnimations().length")
@@ -4442,7 +4445,17 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=add]').hasAttribute('data-over')"),
                   "Command-T opens it again")
         self.assertEqual(box_state()["value"], "notes about it", "still kept, opening it again")
-        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * len("notes about it") + Keys.ESCAPE)
+        self.assertTrue(box_state()["selected"], "typing replaces the draft")
+        self.wait(grown, "box expanded")
+        self.screenshot(m, f"{self._testMethodName}-selected")
+        self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
+        self.wait(lambda: not box_state()["over"], "closed with Escape")
+        self.assertEqual(box_state()["value"], "notes about it")
+        new_task()
+        self.wait(lambda: box_state()["over"], "open for replacement")
+        self.real_type(m, "[data-testid=add-input]", "x")
+        self.assertEqual(box_state()["value"], "x")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE + Keys.ESCAPE)
         self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=add]').hasAttribute('data-over')"),
                   "Escape closes it too")
         self.wait(lambda: m.execute_script(
@@ -4597,7 +4610,7 @@ class UINext(unittest.TestCase):
                     const row = document.querySelectorAll("[data-testid=item]")[arguments[0]];
                     // By its end: with large text a row can be taller than the list.
                     row.scrollIntoView({block: "end", behavior: "instant"});
-                    const h = row.getBoundingClientRect(), at = row.querySelector("[data-testid=item-remove]").getBoundingClientRect();
+                    const h = row.getBoundingClientRect(), at = row.querySelector("[data-testid=item-edit]").getBoundingClientRect();
                     window.synthesizeMouseEvent("mousemove", h.left + 60, at.top + 8, {button: 0}, {});
                     return h.height;
                 """, script_args=[n])
@@ -4690,7 +4703,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "say Nor this.")
         problems += everywhere(m, "refused")
         self.assertEqual(problems, [], "\n".join(map(str, problems)))
-        for expected in (("Stopped.", "Try again", "Edit", "Remove"), ("This didn't ", "Try again", "Edit", "Remove"), ("Starting…", "Stop", "Edit", "Remove")):
+        for expected in (("Stopped.", "Try again", "Edit"), ("This didn't ", "Try again", "Edit"), ("Starting…", "Stop", "Edit")):
             self.assertIn(expected, seen, f"never looked at: {seen}")
     def test_a_rows_fixed_status_is_never_cut(self):
         """A fixed status, one of a short, known set of sentences, must
@@ -4776,7 +4789,6 @@ class UINext(unittest.TestCase):
                     name: rect(li.querySelector('[data-testid=item-open]')),
                     check: rect(li.querySelector('[data-testid=item-check]')),
                     edit: rect(li.querySelector('[data-testid=item-edit]')),
-                    remove: rect(li.querySelector('[data-testid=item-remove]')),
                 };
             """, script_args=[i])
 
@@ -4852,12 +4864,12 @@ class UINext(unittest.TestCase):
         self.settled(marked, "the mark state to settle after undo")
         self.assertEqual(marked(), [False, False, False, False], "undoing doesn't reopen anything, so nothing is marked")
 
-        # Remove: taking away the open row leaves nothing marked, not a
+        # Completing the open row leaves nothing marked, not a
         # stray mark on whichever row now sits where it did.
         self.real_click(m, "[data-testid=item]:nth-child(3) [data-testid=item-open]")
         self.wait(lambda: marked() == [False, False, True, False], "the third, open")
-        self.remove_item(m, "[data-testid=item]:nth-child(3)")
-        self.wait(lambda: len(self.rows(m)) == 3, "the row removed")
+        self.complete_item(m, "[data-testid=item]:nth-child(3)")
+        self.wait(lambda: len(self.rows(m)) == 3, "the completed row to leave")
         self.assertEqual(marked(), [False, False, False], "removing the open row leaves nothing marked behind")
 
         # A row with the needs-you dot too, alongside the open mark on a
@@ -5476,7 +5488,7 @@ class UINext(unittest.TestCase):
         run started while the model is still loading waits, says so in
         plain words on the row and in the conversation, offers Stop, and
         starts by itself once the model becomes ready, with nothing typed
-        lost. The list itself — opening, editing, ticking and removing any
+        lost. The list itself — opening, renaming and completing any
         item — keeps working throughout."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -5550,8 +5562,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[1]["state"] == "done", "ticking a waiting item off stops its own wait")
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[1]["state"] == "open", "and undo")
-        self.remove_item(m, "[data-testid=item]:nth-child(2)")
-        self.wait(lambda: len(self.rows(m)) == 2, "removing a waiting item, leaving the first and the stopped one")
+        self.complete_item(m, "[data-testid=item]:nth-child(2)")
+        self.wait(lambda: len(self.rows(m)) == 2, "completing a waiting item, leaving the first and the stopped one")
 
         # A fourth item, queued behind the first while both still wait for
         # the model: proves the agent sees them in the order they were
@@ -5573,7 +5585,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(
             (self.data_root / "prompts.log").read_text().splitlines(),
             ["say The answer.", "say And more.", "say second."],
-            "the stopped item, and the edited-then-removed one, never reached the agent; the other two did, in order, with the reply after its own",
+            "the stopped item, and the renamed-then-completed one, never reached the agent; the other two did, in order, with the reply after its own",
         )
 
     def test_first_start_with_the_real_agent(self):
@@ -5648,8 +5660,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["name"] == "say This never runs. (edited)", "editing still works after the failure")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking off still works after the failure")
-        self.remove_item(m)
-        self.wait(lambda: self.rows(m) == [], "removing still works after the failure")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "the completed task leaves after the failure")
 
     def test_suggestions_are_offered_started_and_dismissed(self):
         """Before there's a model, the list offers suggestions that don't
@@ -5774,7 +5786,7 @@ class UINext(unittest.TestCase):
 
         # The same from the line at the bottom, with no task to say it on.
         line = lambda: self.model_line(m)
-        self.remove_item(m)
+        self.complete_item(m)
         self.wait(lambda: self.rows(m) == [], "the task to go")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
@@ -8290,8 +8302,8 @@ class UINext(unittest.TestCase):
             time.sleep(0.5)  # the page is hidden after the conversation goes, and takes its focus along
             self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), "add-input",
                               f"after a click in the page, closing by {way} must leave the keyboard in the list's box")
-            self.remove_item(m)
-            self.wait(lambda: self.rows(m) == [], "removed, for the next way")
+            self.complete_item(m)
+            self.wait(lambda: self.rows(m) == [], "completed, for the next way")
 
     def test_an_opening_page_does_not_interrupt_typing(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -8890,8 +8902,8 @@ class UINext(unittest.TestCase):
         self.assertEqual(
             m.execute_script("return document.querySelector('[data-testid=composer-input]')?.value"),
             "half a reply", "the reply draft, still there")
-        self.remove_item(m, "[data-testid=item]:nth-child(2)")
-        self.wait(lambda: len(self.rows(m)) == 1, "the throwaway item removed")
+        self.complete_item(m, "[data-testid=item]:nth-child(2)")
+        self.wait(lambda: len(self.rows(m)) == 1, "the throwaway item completed")
         # Escape drops an edit, and leaves the keyboard on the item.
         self.real_click(m, "[data-testid=item-edit]")
         self.real_type(m, "[data-testid=item-edit-input]", " and more")
@@ -8911,21 +8923,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "the error")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=item-edit-input]')?.value.length"), 5000)
         self.real_type(m, "[data-testid=item-edit-input]", Keys.ESCAPE)
-        # Removing an item from the keyboard leaves the keyboard in the box.
-        self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
-        self.wait(lambda: m.execute_script(focus) == "item-keep", "the question, on the answer that changes nothing")
-        self.real_type(m, "[data-testid=item-keep]", Keys.SHIFT + Keys.TAB)
-        self.wait(lambda: m.execute_script(focus) == "item-delete", "Delete, one step back")
-        self.real_type(m, "[data-testid=item-delete]", Keys.ENTER)
-        self.wait(lambda: self.rows(m) == [], "the item to be removed")
-        self.wait(lambda: m.execute_script(focus) == "add-input", "focus in the box")
 
     def test_three_columns_and_no_back_button(self):
         """The three-column shell's own layout contract: the list is never
         fully replaced — it and the open item's conversation are both on
         screen (non-zero size) at once, and there is no "<- List" button
         anywhere. The list column, its add box and Go, and a row's
-        checkbox, name, Edit and Remove never move while a page is there,
+        checkbox, name and Edit never move while a page is there,
         loading (even mid-load, not just after) or loaded. All of it makes
         room when the task's page opens, and is back exactly where it was
         when the page closes. The line being read, the reply draft, the
@@ -8976,7 +8980,6 @@ class UINext(unittest.TestCase):
               rowCheck: rect(row('[data-testid=item-check]')),
               rowName: rect(row('[data-testid=item-open]')),
               rowEdit: rect(row('[data-testid=item-edit]')),
-              rowRemove: rect(row('[data-testid=item-remove]')),
               conv: rect(document.querySelector('[data-testid=conversation]')),
               header: rect(document.querySelector('[data-testid=conversation] .skink-item-head')),
               reply: rect(document.querySelector('[data-testid=composer-input]')),
@@ -8986,13 +8989,13 @@ class UINext(unittest.TestCase):
             };
         """)
         # Compared throughout, since none of these ever move for a page,
-        # whatever its state. The checkbox, name, Edit and Remove stay in
+        # whatever its state. The checkbox, name and Edit stay in
         # the same run state (not running, nothing queued) for the whole
         # test, so comparing them against every capture is safe; a
         # conversation Stop would need comparing only between alike states,
         # since it comes and goes with the run — this test never starts
         # one, so it never renders at all and isn't compared.
-        unmoving = ["list", "add", "go", "rowCheck", "rowName", "rowEdit", "rowRemove",
+        unmoving = ["list", "add", "go", "rowCheck", "rowName", "rowEdit",
                     "conv", "header", "reply", "send", "done"]
 
         before = rects()
@@ -9438,7 +9441,7 @@ class UINext(unittest.TestCase):
 
         Also checks, during the delay: an existing conversation (seeded at
         ordinary speed first, then reopened on a slow relaunch) opens with
-        no run needed; edit, tick, undo and remove (a second seeded item,
+        no run needed; rename, tick, undo and complete (a second seeded item,
         so the first stays around for the edit/tick steps) all still
         work; and a run started during all of that still says it's
         waiting once that's done, proving the model genuinely hadn't
@@ -9489,7 +9492,7 @@ class UINext(unittest.TestCase):
 
         # During the delay: the existing conversation opens with no run
         # needed, edit, tick and undo all still work on the first seeded
-        # item, and removing works too, on the second.
+        # item, and the second one can leave the list.
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
         self.wait(lambda: bool(m.execute_script(
             "return document.querySelector('[data-testid=turn-text]')?.innerText")),
@@ -9502,8 +9505,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["state"] == "done", "ticking during the delay")
         self.real_click(m, "[data-testid=item]:first-child [data-testid=item-check]")
         self.wait(lambda: self.rows(m)[0]["state"] == "open", "and undo")
-        self.remove_item(m, "[data-testid=item]:nth-child(2)")
-        self.wait(lambda: len(self.rows(m)) == 1, "removing a second seeded item during the delay too")
+        self.complete_item(m, "[data-testid=item]:nth-child(2)")
+        self.wait(lambda: len(self.rows(m)) == 1, "completing a second seeded item during the delay too")
 
         self.add_item(m, "Reply with only the word heron.")
         self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
@@ -9511,8 +9514,8 @@ class UINext(unittest.TestCase):
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
-        self.remove_item(m, "[data-testid=item]:first-child")
-        self.wait(lambda: len(self.rows(m)) == 1, "removing still works once the delay is over too")
+        self.complete_item(m, "[data-testid=item]:first-child")
+        self.wait(lambda: len(self.rows(m)) == 1, "completing still works once the delay is over too")
 
     def test_rename_in_the_list(self):
         """Edit changes a task's name in its row, by mouse and keyboard
@@ -9527,10 +9530,11 @@ class UINext(unittest.TestCase):
         names = lambda: [row["name"] for row in self.rows(m)]
         field = "[data-testid=item-edit-input]"
         edit = "[data-testid=item]:first-child [data-testid=item-edit]"
+        toggle = lambda: m.execute_script(f"const b = document.querySelector('{edit}'); return [b.textContent, b.ariaLabel, b.ariaPressed]")
         closed = lambda: self.wait(lambda: not m.execute_script(f"return !!document.querySelector('{field}')"), "the field to close")
         places = lambda: m.execute_script("""
             return [...document.querySelectorAll('[data-testid=item]')].flatMap(row =>
-              [row, ...row.querySelectorAll('[data-testid=item-check], [data-testid=item-edit], [data-testid=item-remove]')]
+              [row, ...row.querySelectorAll('[data-testid=item-check], [data-testid=item-edit]')]
                 .map(part => { const {x, y, width, height} = part.getBoundingClientRect(); return [x, y, width, height].map(Math.round); }));
         """)
 
@@ -9547,7 +9551,7 @@ class UINext(unittest.TestCase):
                 # The styles follow the new settings a few milliseconds later.
                 self.wait(lambda: m.execute_script("""
                     return [...document.querySelectorAll('.skink-item-actions')].map(row => getComputedStyle(row).opacity)""") == ["1", "1"],
-                          "Edit and Remove always on show")
+                          "Edit always on show")
             before = places()
             self.real_click(m, edit)
             self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "item-edit-input", "the field")
@@ -9560,9 +9564,11 @@ class UINext(unittest.TestCase):
             for when, now in (("opening", opened), ("typing", typed)):
                 if now != before:
                     moved[f"{label}, {when}"] = [(a, b) for a, b in zip(before, now) if a != b]
-            self.real_type(m, field, Keys.ESCAPE)
+            self.assertEqual(toggle(), ["Edit", f"Edit: {long}", "true"])
+            self.real_click(m, edit)
             closed()
-            self.assertEqual(names(), [long, "water the plants"], "Escape puts the old name back")
+            self.assertEqual(names(), [long, "water the plants"], "toggling Edit off puts the old name back")
+            self.assertEqual(toggle(), ["Edit", f"Edit: {long}", "false"])
             self.assertEqual(places(), before, "and everything is where it was")
         self.assertEqual(moved, {}, "nothing in the list moves")
 
@@ -9573,6 +9579,17 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
         # On its own: the key stays down for the rest of what one call types.
         select_all = lambda: self.real_type(m, field, (Keys.META if MAC else Keys.CONTROL) + "a")
+        self.real_type(m, edit, Keys.ENTER)
+        self.real_type(m, field, " tomorrow" + Keys.TAB)
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "item-edit")
+        self.real_type(m, edit, Keys.ENTER)
+        closed()
+        self.assertEqual(names()[0], long)
+        self.real_type(m, edit, Keys.ENTER)
+        self.real_type(m, field, " today")
+        self.real_click(m, "[data-testid=add-input]")
+        closed()
+        self.assertEqual(names()[0], long + " today", "leaving saves")
         # Without the mouse, and an empty name changes nothing.
         self.real_type(m, edit, Keys.ENTER)
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{field}')"), "the field, from the keyboard")
@@ -9581,7 +9598,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script(f"return document.querySelector('{field}').value"), "")
         self.real_type(m, field, Keys.ENTER)
         closed()
-        self.assertEqual(names()[0], long, "an empty name changes nothing")
+        self.assertEqual(names()[0], long + " today", "an empty name changes nothing")
         self.real_type(m, edit, Keys.ENTER)
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{field}')"), "the field again")
         select_all()
@@ -9624,6 +9641,34 @@ class UINext(unittest.TestCase):
         {"identifier": "c4", "created_at": "", "updated_at": "", "state": "archived", "text": "Hold two places in Saturday\u2019s pottery class",
          "status": "idle", "sessionId": "s94", "finished_at": "2025-01-09T12:00:00Z"},
     ]
+
+    def test_when_completed_tasks_appear(self):
+        item = {**self.COMPLETED[2], "text": "café-12345 日本語 한글 かな"}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": [item]})
+        self.wait_agent_ready(m)
+        box = "[data-testid=add-input]"
+        found = lambda: bool(m.execute_script(self.FOUND))
+
+        def type_words(words):
+            m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+            self.real_type(m, box, words or Keys.BACK_SPACE)
+
+        for words in (" café", "1234", "café"):
+            type_words(words)
+            time.sleep(0.6)
+            self.assertFalse(found(), words)
+        self.real_type(m, box, "-")
+        self.wait(found, "punctuation", timeout=2)
+        self.real_type(m, box, Keys.BACK_SPACE)
+        self.wait(lambda: not found(), "back below the threshold", timeout=1)
+        time.sleep(2.5)
+        self.assertFalse(found())
+        self.wait(found, "three seconds without typing", timeout=1.5)
+        for words in ("caf ", "marro", "12345", "日", "か", "한"):
+            type_words("")
+            self.wait(lambda: not found(), "cleared", timeout=1)
+            type_words(words)
+            self.wait(found, words, timeout=2)
 
     def test_a_completed_task_is_found_in_the_box(self):
         """Its name or what was said in it finds a completed task, under the
@@ -9677,6 +9722,8 @@ class UINext(unittest.TestCase):
                     """)
                     pointed = found()[0]
                     self.assertEqual(pointed["buttons"], ["Reopen", "Remove"], where)
+                    if where == "pottery-1440-light-mouse":
+                        self.screenshot(m, f"{self._testMethodName}-pointed")
                     m.execute_script("""for (const type of ["mousedown", "mouseup"])
                         window.synthesizeMouseEvent(type, ...arguments, {button: 0, clickCount: 1}, {});""", script_args=at)
                     self.wait(lambda: found()[0]["buttons"] == ["Delete", "Keep"], f"the question, {where}")
@@ -9748,7 +9795,7 @@ class UINext(unittest.TestCase):
         # Delete is for good.
         search("pottery")
         self.wait(lambda: names() == [pottery], "the other one")
-        self.remove_item(m, "[data-testid=found]")
+        self.remove_item(m)
         self.wait(lambda: names() == [], "it to go")
         self.assertNotIn(pottery, (self.data_root / "items.json").read_text())
 
@@ -9842,8 +9889,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: names() == [name], "found again")
         self.real_click(m, "[data-testid=found] [data-testid=item-reopen]")
         self.wait(lambda: [(r["name"], r["state"]) for r in self.rows(m)] == [(name, "open")] and names() == [], "back on the list")
+        self.complete_item(m)
+        self.wait(lambda: self.rows(m) == [], "completed again")
+        search("marrow")
         self.remove_item(m)
-        self.wait(lambda: self.rows(m) == [], "deleted")
+        self.wait(lambda: names() == [], "deleted")
         search("marrow of")
         time.sleep(1.5)
         self.assertEqual(names(), [], "what's deleted isn't found")
@@ -9990,10 +10040,9 @@ class UINext(unittest.TestCase):
         self.assertIn("A different AI may have done them.", m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText"))
 
     def test_remove_asks_first(self):
-        """On a task Skink is working on, nothing stops before the yes. Keep
-        is where Remove was, on every row."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": [
-            {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}, self.COMPLETED[0]]})
+        """Only a completed search result offers Remove. Keep is where it was."""
+        unstarted = {"identifier": "c0", "created_at": "", "updated_at": "", "state": "open", "text": "Never started"}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, files={"items.json": [unstarted, *self.COMPLETED[1:]]})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         (self.data_root / "slow-stop").touch()
@@ -10002,48 +10051,49 @@ class UINext(unittest.TestCase):
         self.rows_settled(m)
         working = lambda: m.execute_script("return !!document.querySelector('[data-testid=item]:nth-child(3) [data-testid=item-stop]')")
         self.wait(working, "Skink to work on it")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-remove]')"))
+        for n, expected in ((1, ["Edit"]), (2, ["Edit"]), (3, ["Stop", "Edit"])):
+            row = f"[data-testid=item]:nth-child({n})"
+            self.real_click(m, f"{row} [data-testid=item-edit]")
+            self.point_away(m)
+            self.assertEqual(m.execute_script("""
+                return [...document.querySelector(arguments[0]).querySelectorAll('.skink-item-actions button')]
+                    .filter(b => b.checkVisibility({opacityProperty: true, visibilityProperty: true})).map(b => b.innerText);
+            """, script_args=[row]), expected)
+            self.real_type(m, "[data-testid=item-edit-input]", Keys.ESCAPE)
+        self.real_type(m, "[data-testid=add-input]", "pottery")
+        self.wait(lambda: m.execute_script(self.FOUND), "the completed task")
         focus = "return document.activeElement?.dataset.testid ?? null"
         for width in (1440, 1000, 390):
             m.set_window_rect(width=width, height=820)
             self.wait(lambda: m.execute_script("return innerWidth") == width, f"{width}px")
-            for n in (1, 2, 3):
-                row = f"[data-testid=item]:nth-child({n})"
-                get = "const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(x => Math.round(x * 10) / 10);"
-                height = "return document.querySelector(arguments[0]).getBoundingClientRect().height"
-                before = m.execute_script(height, script_args=[row])
-                remove = m.execute_script(get, script_args=[f"{row} [data-testid=item-remove]"])
-                self.real_click(m, f"{row} [data-testid=item-remove]")
-                keep = m.execute_script(get, script_args=[f"{row} [data-testid=item-keep]"])
-                self.assertEqual((keep, m.execute_script(height, script_args=[row])), (remove, before), f"row {n} at {width}px")
-                self.screenshot(m, f"{self._testMethodName}-{width}-{n}")
-                inside = m.execute_script("""
-                    const row = document.querySelector(arguments[0]), r = row.getBoundingClientRect(), d = row.querySelector("[data-testid=item-delete]").getBoundingClientRect();
-                    return d.left >= r.left && document.elementFromPoint(d.left + 2, d.top + d.height / 2)?.dataset.testid === "item-delete";
-                """, script_args=[row])
-                self.assertTrue(inside, f"all of Delete can be seen and pressed, row {n} at {width}px")
-                self.assertTrue(working(), "asking stops nothing")
-                self.real_click(m, f"{row} [data-testid=item-keep]")
-                self.wait(lambda: m.execute_script("return !document.querySelector('[data-testid=item-keep]')"), "the row as it was")
+            rect = "const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(x => Math.round(x * 10) / 10);"
+            remove = m.execute_script(rect, script_args=["[data-testid=item-remove]"])
+            self.real_click(m, "[data-testid=item-remove]")
+            self.assertEqual(m.execute_script(rect, script_args=["[data-testid=item-keep]"]), remove, width)
+            inside = m.execute_script("""
+                const row = document.querySelector('[data-testid=found]'), r = row.getBoundingClientRect(), d = row.querySelector("[data-testid=item-delete]").getBoundingClientRect();
+                return d.left >= r.left && document.elementFromPoint(d.left + 2, d.top + d.height / 2)?.dataset.testid === "item-delete";
+            """)
+            self.assertTrue(inside, f"all of Delete can be seen and pressed at {width}px")
+            self.assertTrue(working(), "asking stops nothing")
+            self.real_click(m, "[data-testid=item-keep]")
         self.assertEqual(len(self.rows(m)), 3)
-        # Completing it from its conversation takes the question back, for good.
-        second = "[data-testid=item]:nth-child(2)"
-        self.real_click(m, f"{second} [data-testid=item-remove]")
-        self.real_click(m, f"{second} [data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=conversation]')"), "its conversation")
-        self.real_click(m, "[data-testid=composer-done]")
-        self.wait(lambda: self.rows(m)[1]["state"] == "done", "completed")
-        self.real_click(m, "[data-testid=item-undo]")
-        self.wait(lambda: self.rows(m)[1]["state"] == "open", "undone")
-        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-delete]')"), "no question left over")
-        self.real_type(m, "[data-testid=item]:nth-child(3) [data-testid=item-remove]", Keys.ENTER)
+        self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
         self.wait(lambda: m.execute_script(focus) == "item-keep", "the keyboard on Keep")
         self.real_type(m, "[data-testid=item-keep]", Keys.ESCAPE)
         self.wait(lambda: m.execute_script(focus) == "item-remove", "Escape to keep it")
         self.assertTrue(working())
-        self.remove_item(m, "[data-testid=item]:nth-child(3)")
-        # This agent is slow to stop, and the row says what it's waiting for.
-        self.wait(lambda: self.rows(m)[-1]["status"] == "Will be deleted once Skink stops.", "the yes to count")
+        self.complete_item(m, "[data-testid=item]:nth-child(3)")
+        self.wait(lambda: self.rows(m)[-1]["state"] == "done", "completed while running")
+        self.real_type(m, "[data-testid=item-remove]", Keys.ENTER)
+        self.real_type(m, "[data-testid=item-keep]", Keys.SHIFT + Keys.TAB)
+        self.wait(lambda: m.execute_script(focus) == "item-delete", "Delete, one step back")
+        self.real_type(m, "[data-testid=item-delete]", Keys.ENTER)
+        # Deletion waits for the agent's turn, even on a different task.
         (self.data_root / "go").touch()
+        self.wait(lambda: not m.execute_script(self.FOUND), "deleted")
+        self.wait(lambda: m.execute_script(focus) == "add-input", "focus in the box")
         self.wait(lambda: len(self.rows(m)) == 2, "it to go")
 
     def test_undo_is_there_after_completing(self):
@@ -10673,6 +10723,9 @@ class UINext(unittest.TestCase):
 
     def wait_memory(self, m: Marionette, state: str, timeout=15) -> None:
         self.wait(lambda: (self.memory_line(m) or [None])[0] == state, f"memory to be {state!r}", timeout)
+        if state == "installed":
+            self.assertEqual(self.memory_line(m)[1], "")
+            self.assertEqual(m.execute_script("return document.querySelector('[data-testid=memory-state]').parentElement.getBoundingClientRect().height"), 0)
 
     def typed_turns(self) -> list:
         chats = self.data_root / "service/native/chats.json"
@@ -10782,7 +10835,6 @@ class UINext(unittest.TestCase):
         self.assertFalse(self.kept("maple"))
         self.let_memory_through(m)
         self.wait_memory(m, "installed", UNPACKED)
-        self.check_memory_line_moves_nothing(m, "installed")
         self.assertEqual(self.leftovers(), [])
 
         # The same agent, which started without it.
@@ -10961,7 +11013,7 @@ class UINext(unittest.TestCase):
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):
         """The service can take a minute to start. Meanwhile messages are
-        answered and items removed, and what was said is remembered after."""
+        answered and tasks completed, and what was said is remembered after."""
         m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -10970,12 +11022,12 @@ class UINext(unittest.TestCase):
         for words in ("Plan a desk.", "I like birch spoons."):
             self.ask_scripted(m, words)
         print(f"two answers after {time.monotonic() - started:.1f} s", flush=True)
-        self.remove_item(m, ":nth-child(1 of [data-testid=item])")
+        self.complete_item(m, ":nth-child(1 of [data-testid=item])")
         self.wait(lambda: len(self.rows(m)) == 1, "the first item to go")
         self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
         self.assertEqual(self.facts(), [])
         self.wait_memory(m, "installed", 60)
-        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
+        self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one task is complete")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_each_item_goes_to_the_model_it_was_sent_to(self):
@@ -12490,6 +12542,9 @@ class UINext(unittest.TestCase):
 
         routes = lambda: m.execute_script("return Services.prefs.getBranch('skink.chatRoute.').getChildList('').length")
         self.assertEqual(routes(), 1)
+        self.complete_item(m)
+        self.wait(lambda: self.rows(m) == [], "completed")
+        self.real_type(m, "[data-testid=add-input]", "flower")
         self.remove_item(m)
         self.wait(lambda: self.rows(m) == [] and routes() == 0, "the task to go, with where it went")
 
