@@ -310,10 +310,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.refs.map(ref => this.#outlined.get(ref)), data.options));
       }
       case "Skink:ActStep": {
+        if (doc.hidden) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
+          taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
       case "Skink:ActShow": {
         const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
@@ -338,7 +339,8 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
-        return this.#point(data.quote, data.near);
+        if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
+        return this.#point(data.quote, data.near, data.checkOnly);
       case "Skink:Candidates":
         return this.#candidates(data.target);
       case "Skink:SimUser": {
@@ -499,7 +501,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  #point(quote, near) {
+  #point(quote, near, checkOnly) {
     const doc = this.document;
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
@@ -512,6 +514,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
+    if (checkOnly) return { ok: true };
     let el = found.range?.commonAncestorContainer ?? doc.body;
     if (el.nodeType !== 1) el = el.parentElement;
     let range = found.range;
@@ -654,6 +657,10 @@ export class SkinkPageChild extends JSWindowActorChild {
     scroll();
     let was = place();
     this.#watch = win.setInterval(() => {
+      if (win.document.hidden) {
+        win.clearInterval(this.#watch);
+        return;
+      }
       const now = place();
       const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
       // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.

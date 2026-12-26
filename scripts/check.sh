@@ -20,7 +20,19 @@ ini() { sed -n "s/^$1=//p" "$res/application.ini" 2>/dev/null | tr -d '\r' | hea
 if [ -d "$app/Contents" ]; then
   expect "bundle ID" "$(plist CFBundleIdentifier)" "io.github.samuelcole.skink-gecko"
   expect "executable" "$(plist CFBundleExecutable)" "skink"
-  expect "name" "$(plist CFBundleName)" "Skink Gecko"
+  expect "name" "$(plist CFBundleName)" "Skink"
+  names="$res/en.lproj/InfoPlist.strings"
+  # patches/finder-name.patch: Finder shows Skink for a file called "Skink Gecko.app" only with all three.
+  expect "old file name" "$(plist CFBundleDisplayName)" "Skink Gecko"
+  expect "localized name allowed" "$(plist LSHasLocalizedDisplayName)" "true"
+  expect "name in Finder" "$(plutil -extract CFBundleDisplayName raw "$names" 2>/dev/null)" "Skink"
+  expect "name in the menu bar" "$(plutil -extract CFBundleName raw "$names" 2>/dev/null)" "Skink"
+  # A helper under its old name, left from an earlier build, would ship beside the new one.
+  expect "GPU helper" "$(ls "$app/Contents/MacOS/gpu-helper.app/Contents/MacOS")" "Skink GPU Helper"
+  expect "media helper" "$(ls "$app/Contents/MacOS/media-plugin-helper.app/Contents/MacOS")" "Skink Media Plugin Helper"
+  for helper in gpu-helper media-plugin-helper; do
+    expect "$helper's bundle ID" "$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$app/Contents/MacOS/$helper.app/Contents/Info.plist")" "io.github.samuelcole.skink-gecko-$helper"
+  done
   # An older Mac then says so itself, rather than opening a window that can't work.
   expect "oldest macOS" "$(plist LSMinimumSystemVersion)" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../macos.txt")"
   memory="$(dirname "$app")/Skink-Memory.zip"; [ -f "$memory" ] || memory=
@@ -47,7 +59,7 @@ PY
   else echo "FAIL Info.plist takes over kinds of files that another app opens"; fail=1; fi
 else
   # application.ini's Name is Firefox's internal base name on every system; Linux shows the brand name.
-  expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p' | tr -d '\r')" "Skink Gecko"
+  expect "name" "$(unzip -p "$res/browser/omni.ja" localization/en-US/branding/brand.ftl 2>/dev/null | sed -n 's/^-brand-full-name = //p' | tr -d '\r')" "Skink"
 fi
 # The Linux .desktop entry (scripts/package-linux.sh builds it into the .deb,
 # a separate artifact from the app this script otherwise checks) needs its

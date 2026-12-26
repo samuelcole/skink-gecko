@@ -7,7 +7,7 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | Skill | Outcome |
 | --- | --- |
 | [start](../.agents/skills/start/SKILL.md) | One ready SKK issue, a recorded claim, an isolated worktree, a scope ledger |
-| [start-session](../.agents/skills/start-session/SKILL.md) | A new Rex tab for each issue the maintainer names, with a fresh session running start in it |
+| [start-session](../.agents/skills/start-session/SKILL.md) | Start each requested issue in a separate session, optionally managed through [Rex Fleet](../.agents/skills/start-session/fleet.md) |
 | [orchestrate](../.agents/skills/orchestrate/SKILL.md) | Thin units built red then green, and integrated on the feature branch |
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
 | [approve](../.agents/skills/approve/SKILL.md) | The maintainer's approval of one PR recorded at its exact commit, for a later merge-all |
@@ -17,11 +17,15 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | [release](../.agents/skills/release/SKILL.md) | A signed, tested build published with release notes, once the maintainer says so |
 | [pre-close](../.agents/skills/pre-close/SKILL.md) | Work preserved, everything left recorded where `/start` finds it, unmerged work merged or explicitly parked by the maintainer, claims released, owned resources stopped |
 
-The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md).
+The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md). A session that manages the others for the maintainer follows [managing](managing.md). Before choosing words, scope or behavior that people will see, read [what Skink is, and how to decide](product.md).
 
 "The maintainer" means Skink's lead, Sam.
 
 ## Portable execution
+
+Rex and Rex Fleet are optional. Use `start` directly for a single ticket. For a manager with one tab per ticket, ask `start-session` to use [Rex Fleet with OpenCode, Pi or native Claude Code](../.agents/skills/start-session/fleet.md). Its agent messages carry no maintainer authority.
+
+OpenCode v2 reads [opencode.json](../opencode.json) for the same Linear endpoint as `.mcp.json`. Keep the server name and URL in sync. Sign in to `linear-server-mozilla` through `/mcps` in OpenCode when working on tracked issues.
 
 Use a skill by name if your harness discovers it. Otherwise read its `SKILL.md`. No particular vendor, model, MCP server or hook is required. Without workers, run the same passes one after another and call the review a self-review. Tooling changes how the work is done, never the bar for evidence.
 
@@ -94,7 +98,7 @@ Each Linear **project** is one stream of work: a goal, the issues that reach it,
 
 Two standing projects never complete: **Upkeep** (flakes, small bugs, docs pitfalls, workflow fixes), which stays In Progress, and **Offer upstream** (Upstream issues), which stays Planned until the maintainer starts offering them. Neither counts as stalled.
 
-**Filing an issue.** Any session may file known work; starting it is what needs authorization. Before filing, search for an existing issue. Then:
+**Filing an issue.** Any session may file known work. Starting it takes the maintainer's request, or the [manager's choice](managing.md#following-a-workstream). Before filing, search for an existing issue. Then:
 
 - **Put it in a project.** Pick the stream it moves forward. If none fits, create a project in **Planned** with a one-line goal and a "done when", and name it in your report so the maintainer can rename, merge or cancel it. A one-off goes in Upkeep.
 - **Set its state.** Backlog, unless it's the obvious next step of its project and ready to start (nothing blocking, no question for the maintainer): then Todo.

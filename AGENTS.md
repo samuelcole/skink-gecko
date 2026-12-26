@@ -14,6 +14,27 @@ The workflow's skills (`start`, `start-session`, `orchestrate`, `finalize`, `app
 - Only the maintainer approves a merge, with `/approve`, `/merge` or `/merge-all`. A merge moves its issue to Done when its outcome is delivered.
 - The repo is public and the tracker is internal. PR titles carry no ticket ID; the body says `Fixes SKK-<n>`. No partner material, internal strategy, tokens or personal data in code, commits or PRs.
 
+## Commit attribution
+
+Every commit an AI agent writes, or substantially helps write, ends with a `Co-Authored-By` trailer. It names the model that did the work, with its version, and the harness that ran it. Workers that commit under a coordinator's brief do this too.
+
+```text
+Co-Authored-By: <model and version> (<harness>) <model vendor's address>
+```
+
+For example:
+
+```text
+Co-Authored-By: Claude Opus 5.6 (Claude Code) <noreply@anthropic.com>
+Co-Authored-By: gpt-6.3-astra (Pi) <codex@openai.com>
+```
+
+- Name the model that actually ran, not the one you asked for.
+- Use the model vendor's address, not the harness's: `noreply@anthropic.com` for Anthropic, `codex@openai.com` for OpenAI. For another vendor, use the address of its official GitHub account if it has one.
+- If your harness adds its own trailer, replace it with one in this format. Don't add a second.
+- A squash merge replaces the branch's commit messages, so its message carries one trailer for each model and harness that wrote them.
+- Leave older commits as they are.
+
 ## Build
 
 - A worktree holds only Skink's files. Run `scripts/fetch-goose.sh` once, then `scripts/build.sh`: it takes one of two shared Firefox trees (build slots, in `~/Code/skink-gecko-builds/slot-<N>`), sets it to the pinned release (`firefox.txt`) plus this worktree's `src/`, `branding/` and patches, builds there and leaves the app in `dist/`. Don't run `scripts/fetch.sh` in a worktree: a Firefox tree of its own is about 22 GB more. A slot's first build takes about 25 minutes; later ones, from any worktree, are incremental. Check `df -h ~` first, and keep 15 GiB free.
@@ -45,7 +66,7 @@ Record each command's own exit code, never through a pipe.
 ## Pitfalls
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
-- To check a published release, download both its zips: `scripts/check.sh "<app>" --signed` also checks the memory archive and fails unless `Skink-Memory.zip` sits beside the app. The app path comes first; `--signed` second. Check an older release with the script from its own commit (a detached worktree at the release SHA): `main`'s script expects files added since and fails on them.
+- To check a published release, download all its zips: `scripts/check.sh "<app>" --signed` also checks the memory archive and fails unless `Skink-Memory.zip` sits beside the app. The app path comes first; `--signed` second. Check an older release with the script from its own commit (a detached worktree at the release SHA): `main`'s script expects files added since and fails on them.
 - mach's debug build logs (`~/.mozbuild/logs/build/` or the state path's `logs/`) dump the build's whole environment, including every API key in your shell. One agent read a whole log while debugging, which sent the maintainer's tokens to its model. Run mach with a stripped environment (`env -i HOME="$HOME" PATH="$PATH" MOZBUILD_STATE_PATH=… ./mach …`), and read its logs only with `tail` or `grep`, never in full.
 - Two full builds at once can lock up a Mac: one panicked with a watchdog timeout under concurrent Firefox builds. Run builds as `nice -n 15 env CARGO_BUILD_JOBS=6 ./mach build -j6`, and check for another session's build first.
 - `nsIURI.host` throws for an address with no host (`about:blank`, `data:`). Read `displayHost` inside a `try`, or compare `spec`.
@@ -68,6 +89,8 @@ Record each command's own exit code, never through a pipe.
 - Run every test and app launch headless. Use `./mach mochitest --headless`, and `--headless` or `MOZ_HEADLESS=1` when you start the app. Screens are often locked and several workers run at once, so a visible window steals focus. A locked screen also hangs the browser-chrome runner, which waits for its window to take focus. Don't count a visible window as proof that anyone saw it.
 - Browser-chrome tests need `--setpref skink.app.enabled=false`. Skink's branding opens its own `skink:app` window at startup, and the test runner waits for a `navigator:browser` window that never comes.
 - The shipping mozconfig has `--disable-tests`, so tests need their own objdir. Copy the mozconfig without that flag and set `MOZ_OBJDIR=@TOPSRCDIR@/obj-skink-tests`, then build and test in a slot: `scripts/slot.sh run -- env MOZCONFIG=<that file> ./mach build -j6`. The first one in each slot is a full build; after that it's shared by every worktree.
+- Firefox never hands a page to itself. With Skink as the default browser, opening an address through the system (`launchWithURI`) throws `NS_ERROR_FILE_NOT_FOUND`, and no page opens anywhere. `ChatGPT.open` turns that into `BrowserUnavailable`. A stand-in for either in a test must throw what it throws.
+- When every test in a `node --test` file fails at once with `ERR_MODULE_NOT_FOUND`, the worktree has no `ui/node_modules`. That isn't a red test: read the error before you count it as one.
 - `AbortSignal.timeout()` throws "Could not find window" in a system module (`.sys.mjs`). Use an `AbortController` with `setTimeout` from `Timer.sys.mjs`.
 - A process a test started still answers `kill -0` after it exits, until the test collects it (`os.waitpid`). A helper that waits for the app to quit then waits for its full timeout.
 - `fetch()` drops the `Origin` header in chrome tests. To test an Origin check, build the request on an `nsIHttpChannel`.
@@ -86,7 +109,7 @@ Record each command's own exit code, never through a pipe.
 - The packaged Mac agent runs the model on the GPU (Metal), so CPU load barely slows it: a recall prompt takes 1–2 seconds, against about 20 on the CPU of an idle Mac and more than 60 on a busy one, up to the agent's 120-second limit. To check slow local inference, build skink-agent at the `agent.txt` commit with its `cpu` preset (`cmake --preset cpu`, then `cmake --build --preset cpu --target skink-agent`), and put it in place of `Contents/Resources/bin/skink-agent` in a temporary copy of the app. The test's log gives the prompt speed in tokens per second.
 - The renderer's compiled i18n catalogs (`goose/ui/desktop/src/i18n/compiled/*.json`) are never loaded for English: goose's own `src/i18n/index.ts` has `loadMessages("en")` return `{}`, since "English strings live in source code as defaultMessage — no catalog needed." A catalog-only fix (`scripts/renderer/deviceWording.mjs`'s key-scoped `replace()` on the compiled JSON) is correct for every other locale but a complete no-op for English, which always renders each component's own `defaultMessage` literal. A rendered check caught this where a catalog unit test couldn't: the test asserted the compiled catalog's content, not what English actually renders. An English-only wording fix needs its own source-level swap of the `defaultMessage` string (see `onThisComputerSource`/`localModelsDescriptionSource` there, extending SKK-405's `neutralFallbacks`).
 - `scripts/test_update.py` borrows `run_app` and other helpers from `UINext` in `scripts/test_ui_next.py`, one by one. When a borrowed helper starts using another attribute or method of `UINext`, add that to `Update` too: twice, a change like that stopped every update check from starting, and nobody noticed until a release needed them.
-- A menu command run from a check (`Services.appShell.hiddenDOMWindow`) works even when nobody can see that menu. While Skink’s window is open, macOS shows only the Skink Gecko menu; File and the rest appear once it’s closed, or while the Library, About or Page Info window is in front: each has its own copy of the menu bar. Say which of the two a check covers.
+- A menu command run from a check (`Services.appShell.hiddenDOMWindow`) works even when nobody can see that menu. While Skink’s window is open, macOS shows only the Skink menu; File and the rest appear once it’s closed, or while the Library, About or Page Info window is in front: each has its own copy of the menu bar. Say which of the two a check covers.
 - A menu item with a `command=` attribute never reaches the menu bar’s own `command` listener (`browser-menubar.js`): Firefox sends the event to the `<command>` element instead. Catch it with a capturing listener on the window, as `SkinkMenus.sys.mjs` does. Mac menus show only the commands listed there as working without a tabbed window, so a new one has to be added to that list. Submenus such as New Container Tab are filled in only as they open: send them `popupshowing` before checking what they offer.
 - goose’s screens in the old UI can offer things skink-agent doesn’t implement. The host’s allow-list (`METHODS` in `SkinkUIParent.sys.mjs`) says only what may be asked, not what the agent answers. One screen signed in to Otari and then couldn’t save the key. Before deciding a screen is harmless or can’t be reached, open it in the app and use it, against a stand-in server.
 - `otari.chatServers` gives the new window’s shell only origins. `otari.disconnect` needs the full saved address (`https://otari.ai/api/v1`): with the old origin alone it finds no server, answers `none`, and the key goes on working.

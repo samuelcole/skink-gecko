@@ -177,6 +177,28 @@ Skink's site has [its own design](https://github.com/samuelcole/skink-web/blob/m
 
 The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're pictures of the design, not code to copy. Open `index.html#start`, or any name listed in `screens.js`, and `choice.html#choice`, `#otari`, `#signin`, `#waiting`, `#failed` or `#otarifailed`. Add `-dark` for dark. The people, shops and sites in them are made up, and the sign-in page is a stand-in, not Otari's own. The *Walden* text is in the public domain.
 
+## Design principles
+
+1. **Skink is not human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
+2. **The value is in what humans have made.** The humanity is in the source material. Keep the original work and the people who made it visible.
+3. **Skink’s job is to show you what humans have made.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
+
+The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
+
+A website’s interface is itself human-made source material. Whenever possible, bring people to the original experience and help them use it. A library’s hold form, a restaurant’s menu and a bookstore’s checkout are things people made, too.
+
+**What this looks like.** In *Walden*, a reader can select a passage and press the spiral without typing a question. Skink can bring the relevant passage into view and highlight it. The highlight is Skink’s contribution. The words are Thoreau’s.
+
+Use selection, layout, motion and visible changes on the page to show what changed and whose turn it is. Keep clear labels, explicit consent, warnings, errors and uncertainty. For a purchase, show the actual order and say plainly what the person is agreeing to. Provide equivalent cues for screen readers and reduced motion.
+
+**When you review** a design, or an answer Skink gives, ask:
+
+- Can the person get straight to the original work and tell who made it?
+- If we took away the explanatory copy, could someone still tell what just happened and what they can do next?
+- If Skink could accomplish the entire task without generating a single sentence, would we consider that a successful interaction?
+
+[What Skink is, and how to decide](docs/product.md) builds on these. The wording here and there is the same: change both together.
+
 ## Colors
 
 - **Mat:** the whole window. There is only one surface.
@@ -267,13 +289,15 @@ The list goes between the middle and the left column when a task opens or closes
 
 The x is always in sight, as strong as the words, so it's plain that you can send one away. It has its own target, at least 32px wide and 44px on a phone, and its own name: "Dismiss:" and the suggestion. A dismissed one fades and the rows below ease up. A new one fades in, never while the pointer is over the list. A screen reader hears "Suggestion:" first, because the look can't tell it. With Increase Contrast they're in ink too.
 
-**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed.
+**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed. A task that comes or goes moves the ones around it with the same easing.
+
+The open task's status is also over its reply, and takes the lines it needs: it's never cut. A task left with no AI says "Not started. Skink's AI isn't set up." Once one is being set up it says that instead, "Not started. Downloading 37%.", and still waits for you to press Start.
 
 **Complete, reopen, delete.** The words for a task are Complete and Completed everywhere, never Finish, Finished or Done. Completing one goes back to the list at once. Its circle is filled in and its name struck through, and it says "Completed" with Undo beside it, on show without pointing at it. After five seconds it leaves the list, but not while you're pointing at it or it has the keyboard. Remove asks first, on every task that has it and in the same line: Delete, or Keep. Keep is exactly where Remove was, so a second press changes nothing, and Skink goes on working until you say Delete. A row is as tall when it asks as before.
 
 **Finding a completed task.** The box finds them too. When you pause, the ones with those words in their name or in what was said come up under your tasks, below a quiet "Completed". Each has the day, and the words that matched if its name doesn't have them: Completed 2 Dec · Skink said "…marrow of life…". The row has no fill and its name no line through it: they're here to be read. Pointing at one offers Reopen and Remove. Clicking it opens the conversation, and Close leaves it completed. Return still starts a new task. The drawing is `mockups/window/find-completed.html`.
 
-**The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. No bubbles, names or avatars.
+**The conversation** is written like notes: your words, then the answer, then a short quote from the page and the site it came from. When showing the passage was the whole answer, there's only the quote and the site. No bubbles, names or avatars.
 
 Under the answer is what Skink did, in small quiet type. Steps that worked fold into one line, "Searched the web and opened 3 pages", which opens to show each one. A failed try folds with them once a later one did the same thing. What stays on its own line is a failure nothing made up for, or that isn't clearly made up for, a step you said no to, one that got no answer, one left to you, and the one under way. When Skink does several things on a page in one go, each is a step of its own.
 
@@ -286,7 +310,7 @@ Under the answer is what Skink did, in small quiet type. Steps that worked fold 
 - **Skink has the page, and an empty box:** "Stop" and a square on a quiet ground. The line is around the page.
 - **Skink waiting for your answer, and an empty box:** nothing to press, because nothing is under way: the question has its own buttons. The spiral rests, or, if the line is around the page, that rests and there's no button at all. Stop is back as soon as Skink goes on.
 - **An empty box, after you took the page from Skink:** the spiral alone on a quiet ground. A press hands the page back.
-- **An empty box, with any other page open:** the same. A press has Skink look at the page and say the one thing on it that matters most to you. It only reads: it clicks nothing and opens nothing. On a phone the conversation opens for the answer.
+- **An empty box, with any other page open:** the same. A press has Skink look at the page, or at the part you've selected, and show you what matters most to you there. When a highlight answers it, the highlight is the whole response, and Skink writes nothing. It writes only what the page can't show, and says so plainly if it found nothing or isn't sure. It only reads: it clicks nothing and opens nothing. On a phone you stay on the passage when the highlight is the response. The conversation opens only when there's something to read, and an explanation you asked for keeps the passage alongside it. Screen readers hear that a passage is highlighted, and its words.
 - **Otherwise,** with no page: the spiral alone with no ground, and nothing to press.
 
 **The line never closes.** It goes round after its own tail with 9% of the way open, slowly around the page (20 seconds) and in 5.2 seconds round the button, which feels the same at that size. The tail thins out, and round the button it fades too. It rests while Skink waits for you. It's one line: as it leaves one place it comes at the other, in half a second, by the side nearest it, and nothing crosses the reply box. With Reduce Motion it stands still with its gap at the top. The ring for the keyboard is inside the button, closed and still, so the two can't be taken for each other.
@@ -321,7 +345,7 @@ With a page open, a quiet line sits right above the reply: "On fellside.example 
 
 **Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say. What the AI says a step is for, or would do, is never shown: nothing checks it, and it can be wrong. (Asking to go further on a site does have Skink's own reason, labeled as its own.)
 
-Anything big gets a question of its own, with Allow once and Deny, and one line in bold:
+Anything big gets a question of its own, with Allow once and Deny, and one line in bold. It comes first, above what Skink wants to do, and is whole even in a small window with large text:
 
 - "This pays for something."
 - "This posts something."
@@ -359,7 +383,7 @@ Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and 
 ## Do's and Don'ts
 
 - Do leave room empty.
-- Do write like a person: short, plain, about what you wanted.
+- Do write short and plain, about what you wanted.
 - Don't add a panel, card, divider, badge or second accent color.
 - Don't use sparkles, robots or glowing effects to mean AI.
 - Don't make it look like a website. It's an app, and the website is inside it.

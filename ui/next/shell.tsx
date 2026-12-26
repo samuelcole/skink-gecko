@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { itemOf, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
+import { itemOf, NO_MODEL, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { putBack, together, useUnsent } from "./unsent.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
@@ -50,6 +50,7 @@ const STILL_CANT = "Skink’s AI still can’t start. Download Skink again from 
 const CLOSED = "Skink’s connection closed. Quit Skink and open it again.";
 /** Either of those in the one short line a bar has. Opened, it says it in full. */
 const STOPPED = "Skink stopped. Reopen it.";
+const STILL_OPENING = "Still opening…";
 
 function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries: number): string {
   switch (phase) {
@@ -90,7 +91,7 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
     async choose(place, onProgress, address, number) {
       const stop = wire.providers.onModelProgress(onProgress);
@@ -98,13 +99,14 @@ function modelChoice(wire: SkinkWireClient, ready: (number: number) => void): Mo
         const result = await wire.providers.chooseProvider(place, address, number);
         const error = (result as { error?: unknown } | null)?.error;
         if (typeof error === "string") throw new Error(error);
-        return result === true;
+        return result === "cancelled" ? result : result === true;
       } finally {
         stop();
       }
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
     ready,
+    stayed,
   });
 }
 
@@ -120,6 +122,19 @@ function waitingNote({ asking, working, progress }: ChoiceState): string {
   return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
 }
 const WaitingNote = createContext("");
+/** What a task says that was sent before there was an AI, and then left: an AI
+ * can be on its way since, or here. It still has to be started. */
+function notStartedNote({ working, progress }: ChoiceState, model: string): string {
+  if (working) return `Not started. ${progress ?? STARTING[working]}.`;
+  return model ? "Not started." : NO_MODEL;
+}
+const NotStartedNote = createContext(NO_MODEL);
+
+/** Whether a task's status can count up a download. Every percent would be
+ * read aloud. */
+function countsUp(id: string, state: ListState, notStarted: string): boolean {
+  return state.modelWaiting.includes(id) || (state.runErrors[id] === NO_MODEL && notStarted !== NO_MODEL);
+}
 /** Asks which AI to use, or for the sign-in to one again. */
 const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
@@ -131,7 +146,6 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   const heldRef = useRef<ReturnType<TaskList["release"]>>([]);
   // The task that was open when an agent closed. The next one opens it again.
   const openRef = useRef<Item | null>(null);
-  const typedRef = useRef(new Map<string, string>());
   const [replacing, setReplacing] = useState(false);
   // Goes up when a model is chosen with no agent to use it, to start one.
   const [boots, setBoots] = useState(0);
@@ -149,9 +163,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const list = listRef.current;
     if (!list) return;
     const busy = () => {
-      const { running, queued, next, modelWaiting } = list.getSnapshot();
+      const { running, queued, next, modelWaiting } = list.getSnapshot(), { asking, working } = choice.getSnapshot();
       // A reply to a task that waits for the model goes to the new one with it.
-      return running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
+      // Nor does it go in the middle of a change of AI, which what waits belongs to.
+      return asking || working !== null || running !== null || queued.length > 0 || Object.keys(next).some(id => !modelWaiting.includes(id));
     };
     do {
       if (busy()) {
@@ -185,7 +200,11 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setTries(0);
       setBoots(count => count + 1);
     }
-  }));
+  }, () => (listRef.current ?? closedRef.current)?.stayed()));
+  useEffect(() => choice.subscribe(() => {
+    const { working } = choice.getSnapshot();
+    if (working) listRef.current?.settingUp(working);
+  }), [choice]);
   const [settings] = useState(() => new Settings({
     accounts: () => wire.page.accounts(),
     signOut: ({ provider, id }) => wire.page.signOut(provider, id),
@@ -219,12 +238,12 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     const reopen = openRef.current;
     let shown = false;
     // A question waits only so long, so show it unless the person is
-    // in the middle of something else.
+    // in the middle of something else, a sign-in included.
     const showQuestion = () => {
       const state = list?.getSnapshot();
       const field = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
       const typing = !!field?.matches("textarea, input:not([type=checkbox])") && field.value !== "";
-      if (state?.running && state.open === null && !typing) void list!.show(state.running);
+      if (state?.running && state.open === null && !typing && !paneHost()?.signingIn?.()) void list!.show(state.running);
     };
     const stopAsked = wire.providers.onShareQuestion(asked => {
       setShareAsked(asked);
@@ -250,11 +269,13 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       },
       onReady(client, model, channel) {
         list = new TaskList(client, cwd, model.state,
-          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), typedRef.current, -channel);
+          async () => (await choice.ask()) || (choice.getSnapshot().error ?? false), -channel);
         listRef.current = list;
         chosenRef.current = false;
         list.setModelState(model.state, model.reason);
         setMissing(model.reason === "model_missing");
+        const { working } = choice.getSnapshot();
+        if (working) list.settingUp(working);
         nameModel();
         // A download or sign-in that tasks asked for shows on them, so it
         // stops with the last of them.
@@ -518,10 +539,15 @@ interface PageAddress {
 interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
+  signingIn?(): boolean;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
+
+/** Whether the keyboard is in a sign-in page. Nothing takes it from there by
+ * itself: the rest of a password would go to Skink. */
+const signInHasKeys = () => !!paneHost()?.signingIn?.() && document.activeElement === paneHost()?.selected?.();
 
 /** Where words typed over a page's address go. Its own site needs no
  * http:// and can have any name: localhost, or a number. */
@@ -696,6 +722,7 @@ function Composer({
   const [changing, setChanging] = useState(false);
   const fromAddressRef = useRef(false);
   const keptRef = useRef(false); // some of the page's address is still in the draft
+  const pressedRef = useRef(false); // clicked since it got the keyboard
   // New Task's own focus, consumed by the very onFocus it causes, below.
   const freshRef = useRef(false);
   // A new task over a page: the box at its full size, on top of the page.
@@ -723,9 +750,11 @@ function Composer({
   }, [over]);
   // The page can change while its address is waiting to be typed over. The new
   // one is selected too, or the words would be added to its end.
+  // So is one drawn only after the box got the keyboard: when that happens in an
+  // effect, as when a dialog closes, onFocus selects before the address is there.
   useLayoutEffect(() => {
     if (showsAddress && document.activeElement === inputRef.current) inputRef.current?.select();
-  }, [whole]);
+  }, [whole, showsAddress]);
 
   // Words kept from before go on where they stopped.
   useLayoutEffect(() => cursorAtEnd(inputRef.current), []);
@@ -740,7 +769,7 @@ function Composer({
     const other = document.activeElement;
     const typing = mountedRef.current && other instanceof HTMLTextAreaElement && other !== inputRef.current && other.value !== "";
     mountedRef.current = true;
-    if (!disabled && !away && !typing) inputRef.current?.focus();
+    if (!disabled && !away && !typing && !signInHasKeys()) inputRef.current?.focus();
   }, [disabled, away]);
 
   const freshSeenRef = useRef(fresh);
@@ -892,10 +921,16 @@ function Composer({
               setDraft(value);
             }}
             onMouseDown={event => {
-              // The click would put the cursor somewhere in the address instead.
-              if (whole === "" || draft !== "" || event.button !== 0 || document.activeElement === event.currentTarget) return;
+              // The first click would put the cursor somewhere in the address
+              // instead. The box can have the keyboard without a click, as
+              // when a dialog closes. The next click does place the cursor.
+              const here = document.activeElement === event.currentTarget;
+              if (whole === "" || draft !== "" || event.button !== 0) return;
+              if (here && (pressedRef.current || !showsAddress)) return;
+              pressedRef.current = true;
               event.preventDefault();
-              event.currentTarget.focus();
+              if (here) event.currentTarget.select();
+              else event.currentTarget.focus();
             }}
             onFocus={event => {
               // New Task: fresh, not the page's address selected for editing.
@@ -906,6 +941,7 @@ function Composer({
               input.select();
             }}
             onBlur={() => {
+              pressedRef.current = false;
               setChanging(false);
               // An address isn't where the page is, whole or half changed. Words stay.
               if (fromAddressRef.current && !/\s/.test(draft) && (keptRef.current || addressOver(address, draft))) setDraft("");
@@ -1018,7 +1054,7 @@ function completedNote({ finished_at, match }: Item): string {
 }
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView): string {
+function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
@@ -1027,7 +1063,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, view: TaskView
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
-  if (state.runErrors[id]) return state.runErrors[id];
+  if (state.runErrors[id]) return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
   if (item.state === "done") return "Completed";
   if (item.state === "archived") return completedNote(item);
   if (item.status === "failed") return "This didn't work.";
@@ -1067,6 +1103,8 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   }
   // A page to look at: there's nothing to start.
   if (!item.sessionId && typedAddress(name) !== null) return null;
+  // Try again resends the last message. Let the person see it first.
+  if (item.sessionId && list.opening(item.sessionId)) return null;
   const label = item.sessionId ? "Try again" : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
@@ -1198,7 +1236,8 @@ function Row({
   // It can't leave the list until its work has stopped.
   const busy = state.running === id || state.queued.includes(id) || state.modelWaiting.includes(id) || !!state.next[id];
   const view = useTaskView(state.running === id ? list.conversation(id) : null);
-  const status = rowStatus(item, state, useContext(WaitingNote), view);
+  const notStarted = useContext(NotStartedNote);
+  const status = rowStatus(item, state, useContext(WaitingNote), notStarted, view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id];
@@ -1370,8 +1409,7 @@ function Row({
             </div>
           )}
           <div className="skink-item-second">
-            {/* A download's every percent would be read aloud. */}
-            <div aria-live={found || state.modelWaiting.includes(id) ? "off" : "polite"}>
+            <div aria-live={found || countsUp(id, state, notStarted) ? "off" : "polite"}>
               {status && (
                 <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
                   {status}
@@ -1502,11 +1540,13 @@ function Conversation({
   const id = item.identifier;
   const view = useTaskView(list.conversation(id));
   const waiting = useContext(WaitingNote);
+  const notStarted = useContext(NotStartedNote);
   const queued = state.queued.includes(id);
   const waitsForModel = state.modelWaiting.includes(id);
   const trouble = useContext(Trouble);
   const next = state.next[id];
   const busy = !trouble && (state.running === id || queued || waitsForModel || next !== undefined);
+  const opening = item.sessionId && list.opening(item.sessionId) && !view.turns.length;
   /** Writing back closes the question, whatever it's about: nothing it asked
    * for is done, and Skink answers the message next. Called once the message
    * is in line, so the turn can't end with nothing after it. */
@@ -1515,7 +1555,7 @@ function Conversation({
   };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : rowStatus({ ...item, match: undefined }, state, waiting, view) || taskStatusMessage(view.status);
+  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1625,7 +1665,7 @@ function Conversation({
   useEffect(() => {
     // The reply box had the keyboard and can't keep it.
     const focused = document.activeElement;
-    if (!disabled && unstarted && (!focused?.closest("#root, #conversation-root") || focused.matches(":disabled"))) {
+    if (!disabled && unstarted && !signInHasKeys() && (!focused?.closest("#root, #conversation-root") || focused.matches(":disabled"))) {
       // In a narrow window the list's box is out of sight; the way to it isn't.
       document.querySelector<HTMLElement>(narrow ? "[data-testid=to-list]" : "[data-testid=add-input]")?.focus();
     }
@@ -1692,7 +1732,7 @@ function Conversation({
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
           }} onLink={openLink} />
           <div className="skink-item-head">
-            <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={state.modelWaiting.includes(id) ? "off" : "polite"}>
+            <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={countsUp(id, state, notStarted) ? "off" : "polite"}>
               {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
             </p>
@@ -1899,12 +1939,16 @@ function ListScreen({
   const place = `${conversationShown} ${nothingOpen}`;
   const [offered, setOverList] = useOffered(state.suggestions);
   const offers = offered.map(({ identifier }) => identifier).join();
-  const offersRef = useRef<Map<string, RowSnap> | null>(null);
+  // Null until the list has been read: what it starts with doesn't move.
+  const tasks = state.items?.map(({ identifier }) => identifier).join() ?? null;
+  const hadTasksRef = useRef(false);
+  const rowsRef = useRef<Map<string, RowSnap> | null>(null);
   useLayoutEffect(() => {
     const rows = document.querySelector<HTMLElement>(".skink-rows");
-    if (rows && offersRef.current) rowsTravel(rows, offersRef.current);
-    offersRef.current = null;
-  }, [offers]);
+    if (rows && rowsRef.current) rowsTravel(rows, rowsRef.current);
+    rowsRef.current = null;
+    hadTasksRef.current = tasks !== null;
+  }, [offers, tasks]);
   useEffect(() => setOverList(false), [place]); // it has moved from under the pointer
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute("open", conversationShown);
@@ -2093,9 +2137,9 @@ function ListScreen({
           // own: the list is the narrow column it always was.
         }
         <div className="skink-rows" onPointerEnter={() => setOverList(true)} onPointerLeave={() => setOverList(false)}>
-          <BeforeChange when={offers} before={() => {
+          <BeforeChange when={`${offers} ${tasks}`} before={() => {
             const rows = document.querySelector<HTMLElement>(".skink-rows");
-            offersRef.current = rows && snapshotRows(rows);
+            rowsRef.current = rows && hadTasksRef.current ? snapshotRows(rows) : null;
           }} />
           <ul data-testid="list">
             {state.items?.map(row)}
@@ -2361,6 +2405,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
+      <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
             agent={agent}
@@ -2382,6 +2427,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             model={model}
           />
         </Trouble>
+      </NotStartedNote>
       </WaitingNote>
       </ChooseAI>
       <SettingsScreen
