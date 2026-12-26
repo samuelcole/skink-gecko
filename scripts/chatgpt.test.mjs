@@ -106,6 +106,15 @@ async function idToken(claims) {
 const config = { issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token", jwks_uri: issuer + "/keys", revocation_endpoint: issuer + "/revoke" };
 const response = (value, status = 200) => new Response(status === 200 ? JSON.stringify(value) : null, { status });
 
+test('the return page permits exactly its own inline style', async () => {
+  const { pagePolicy, signInPage } = await import('../ui/src/skink/signInPage.mjs');
+  for (const nonce of [undefined, 'fixture']) {
+    const [, css] = signInPage(nonce).match(/<style>(.*?)<\/style>/s);
+    const hash = createHash('sha256').update(css).digest('base64');
+    assert.equal(pagePolicy, `default-src 'none'; style-src 'sha256-${hash}'`);
+  }
+});
+
 // --- A sign-in from a clean slate, so each test starts fresh. ---
 async function freshAccount({ scope = "chatgpt.tokens.use.direct resource.invoke" } = {}) {
   files = new Map();

@@ -14028,6 +14028,125 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: status() == "Ready", "the task to run")
         self.assertEqual((asking(), self.panes(m)), (False, []))
 
+    def check_return_page(self, m):
+        # Hold the exchange, not the page: normally Skink closes it as soon
+        # as it has the key. Don't put callback query strings in diagnostics.
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Skink'"), "the return page")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        page = self.ui_in_pane(m, tab, """
+            const heading = document.querySelector('h1');
+            return [document.body.textContent.trim(), heading?.textContent,
+                    heading && getComputedStyle(heading).fontSize, location.search === ''];
+        """)
+        self.screenshot(m, self._testMethodName + '-return')
+        sentence = 'Return to Skink to finish signing in.'
+        self.assertEqual(page[:3], [sentence, sentence, '36px'])
+        # The narrow sign-in pane gets only part of the window's height.
+        self.look(m, 390, 820)
+        self.assertTrue(self.ui_in_pane(m, tab, """
+            document.documentElement.style.fontSize = '32px';
+            const h = document.querySelector('h1'), r = h.getBoundingClientRect();
+            return getComputedStyle(h).fontSize === '72px' && r.top >= 0 && r.bottom <= innerHeight &&
+                   document.documentElement.scrollWidth <= innerWidth;
+        """), 'the whole sentence fits at twice the text size')
+        return page[3]
+
+    def test_chatgpt_return_page(self):
+        m = self.signs_in_here()
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule('resource:///actors/SkinkServices.sys.mjs');
+            const request = ChatGPT.fetch;
+            ChatGPT.fetch = async (url, options) => {
+              if (url.endsWith('/token')) {
+                ChatGPT.fetch = request; // Let the fixture's immediate refresh through.
+                await new Promise(resolve => window.releaseExchange = resolve);
+              }
+              return request(url, options);
+            };
+        """)
+        self.add_item(m, 'Name a flower')
+        self.choose(m, 'chatgpt')
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == '/yes', 'the sign-in page')
+        self.press_page(m)
+        self.assertTrue(self.check_return_page(m), 'the callback query was removed')
+        m.execute_script('window.releaseExchange()')
+        self.wait(lambda: not self.panes(m), 'the return page to close')
+        self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+
+    def test_otari_return_page(self):
+        server = self.stand_in()
+        server.issues = 'first-key'
+        server.hold_key = threading.Event()
+        self.addCleanup(server.hold_key.set)
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.add_item(m, 'Name a flower')
+        self.pick_otari(m, server)
+        self.check_return_page(m)
+        server.hold_key.set()
+        self.wait(lambda: not self.panes(m), 'the return page to close')
+        self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+
+    def check_callback_response(self, *, chatgpt, denied):
+        # Read the actual headers, including when a provider redirects without
+        # a code and Skink can close the pane before the page even paints.
+        if chatgpt:
+            m = self.signs_in_here()
+            self.add_item(m, 'Name a flower')
+            self.choose(m, 'chatgpt')
+        else:
+            server = self.stand_in()
+            server.issues, server.sign_in = 'first-key', 'wait'
+            m = self.run_app(ui_next=True)
+            self.wait_agent_ready(m)
+            self.add_item(m, 'Name a flower')
+            self.pick_otari(m, server)
+        self.wait(lambda: any('redirect_uri' in url for url in self.panes(m)), 'the sign-in request')
+        url = next(url for url in self.panes(m) if 'redirect_uri' in url)
+        fields = parse_qs(urlsplit(url).query)
+        back = fields['redirect_uri'][0]
+        self.assertIn(urlsplit(back).hostname, ('localhost', '127.0.0.1'))
+        result = {'error': 'access_denied'} if denied else {'code': 'fixture'}
+        if chatgpt:
+            result['client_id'] = 'oaiapp_fixture'
+        query = urlencode({'state': fields['state'][0], **result})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(back + '?' + query, timeout=5) as response:
+            html = response.read().decode()
+            policy = response.headers['Content-Security-Policy']
+            if chatgpt:
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
+        css = re.search(r'<style>(.*?)</style>', html, re.S).group(1)
+        digest = base64.b64encode(hashlib.sha256(css.encode()).digest()).decode()
+        expected = f"default-src 'none'; style-src 'sha256-{digest}'"
+        if chatgpt:
+            nonce = re.search(r'<script nonce="([\w-]+)">', html).group(1)
+            expected += f"; script-src 'nonce-{nonce}'"
+        self.assertEqual(policy, expected + "; frame-ancestors 'none'")
+        self.assertIn('Return to Skink to finish signing in.', re.sub('<[^>]+>', '', html))
+        self.wait(lambda: not self.panes(m), 'the sign-in to close')
+        if not denied:
+            self.wait(lambda: self.rows(m)[0]['status'] == 'Ready', 'the task to run')
+        elif not chatgpt:
+            self.wait(lambda: m.execute_script("""
+                const address = document.querySelector('[data-testid=choice-server]');
+                return address?.checkVisibility() && address.value === arguments[0];
+            """, script_args=[server.api]), 'the Otari address step to return')
+            self.assertFalse(m.execute_script("return document.querySelector('[data-testid=choice-error]')?.innerText"))
+            self.assertFalse(any(r['path'] == '/v1/oauth/apps/token' for r in server.requests))
+
+    def test_chatgpt_callback_headers(self):
+        self.check_callback_response(chatgpt=True, denied=False)
+
+    def test_denied_chatgpt_return(self):
+        self.check_callback_response(chatgpt=True, denied=True)
+
+    def test_otari_callback_headers(self):
+        self.check_callback_response(chatgpt=False, denied=False)
+
+    def test_denied_otari_return(self):
+        self.check_callback_response(chatgpt=False, denied=True)
+
     def test_closing_the_last_chatgpt_page_cancels_sign_in(self):
         m = self.signs_in_here()
         m.execute_script("window.signIn.page = '/window'")

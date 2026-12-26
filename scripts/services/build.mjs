@@ -137,12 +137,9 @@ await build({
         const source = readFileSync(path, "utf8");
         // Gecko hides the status of a manual redirect behind an opaque response.
         const contents = source.replace("return response.status >= 300", 'return response.type === "opaqueredirect" || response.status >= 300')
-          // The key is still on its way. Closing the page in Skink would cancel.
-          .replace("You can close this tab and go back to Skink.", "Return to Skink to finish signing in.")
           // Keep the API that issued the key even if discovery later fails.
           .replace("      return result;", "      return result.ok ? {...result, api:endpoints.api} : result;")
           .replaceAll("fetch(", "anonymousFetch(");
-        if (!contents.includes("Return to Skink to finish signing in.")) throw new Error("Otari callback changed");
         if (!contents.includes("api:endpoints.api")) throw new Error("Otari connect changed");
         if (contents === source) throw new Error("Otari fetch changed");
         return {loader: "ts", contents: contents + '\nfunction anonymousFetch(url, init) { return fetch(url, {...init, credentials:"omit"}); }'};

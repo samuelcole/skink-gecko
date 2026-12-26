@@ -366,6 +366,8 @@ Not now and Escape both leave, and everything comes back as it was, the page inc
 
 Otari's sign-in is a web page, so it's framed like one, still with nothing else around it. Its real address is above it the whole time, with Back on one side and Not now on the other. ChatGPT's sign-in happens in the person's own browser, so the question stays up and says it's waiting. The other choices go quiet and can't be pressed; Not now stops it.
 
+Both sign-ins send you back to the same page on the mat: “Return to Skink” in the middle in Georgia, with “to finish signing in.” below in quiet system type. It says where to go, not whether the sign-in worked.
+
 If a sign-in fails, the question stays, or comes back, at the step where it can be tried again, with the address as it was typed. Both messages take the place of a line that was already there, so nothing moves. They're in ink, not orange: orange means a task needs you.
 
 Once a choice is made the list is back, with any download in it.
