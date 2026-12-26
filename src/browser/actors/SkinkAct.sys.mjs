@@ -243,15 +243,18 @@ export function beside(el, hidden) {
 
 // An entry's name in a list, as people read it. Never cut: a name too long to
 // show in full is left to the person, by the caller.
-const entry = label => clean(label);
+// Keep double marks distinct from apostrophes through the agent's and
+// question's quote escaping (for example, inches versus feet).
+const entry = label => clean(label).replace(/["\u201c-\u201f\uff02]/gu, "″");
 // The same without the marks that skink-agent takes out of a page's words, so
 // that a name the AI was given still finds its entry. ' and \u2019 are one name.
 const MARKS = /["'[\]\u2018-\u201f\uff02\uff3b\uff3d]/gu;
-const key = label => clean(clean(label).replace(MARKS, ""));
+const key = label => clean(entry(label).replace(MARKS, ""));
 // What the page draws with no box at all is never offered or chosen, whether
 // that's the hidden attribute or its own display: none.
 const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden ||
-  option.ownerDocument?.defaultView?.getComputedStyle(option).display === "none");
+  option.ownerDocument?.defaultView?.getComputedStyle(option).display === "none" ||
+  (option.parentNode?.localName === "optgroup" && option.ownerDocument?.defaultView?.getComputedStyle(option.parentNode).display === "none"));
 // The entry's own optgroup, by its label, or "" with none.
 const groupOf = option => option.parentNode?.localName === "optgroup" ? option.parentNode.label : "";
 
@@ -264,7 +267,10 @@ export function entryNamed(list, name) {
   const index = options.findIndex(option => key(labelOf(option)) === wanted);
   if (index < 0) return { reason: "no_entry" };
   const option = entry(labelOf(options[index]));
-  if (options.some((other, i) => i !== index && (key(labelOf(other)) === wanted || entry(labelOf(other)) === option))) return { reason: "same_name" };
+  // Still refuse twins that differ only by punctuation.
+  const bare = text => clean(text.replaceAll("″", ""));
+  const nameOnly = bare(wanted);
+  if (options.some((other, i) => i !== index && bare(key(labelOf(other))) === nameOnly)) return { reason: "same_name" };
   return barred(options[index]) ? { reason: "no_entry" } : { index, option };
 }
 
@@ -281,7 +287,8 @@ export function listPrint(list) {
   }
   a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  // An unnamed list is identified in the question by the entry it holds.
+  return list.selectedIndex + ":" + (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
 
 /** The entry a step wants and the list it's in, or why it can't be chosen. If
@@ -301,8 +308,10 @@ export function choice(el, name, hidden) {
     return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
   }
   if (reason) return { reason };
+  const group = groupOf(list.options[index]);
+  if (cardNumber(option) || cardNumber(group)) return { reason: "private" };
   if (index === list.selectedIndex) return { reason: "already" };
-  return { option: entry(shown(option)), group: entry(shown(groupOf(list.options[index]))), list: listPrint(list) };
+  return { option: entry(shown(option)), group: entry(shown(group)), list: listPrint(list) };
 }
 
 /** What each of these is now. null for any that can't be used. Changes nothing.
@@ -362,12 +371,14 @@ export function choose(list, name) {
   const { index, option } = entryNamed(list, name);
   if (index === undefined) return "changed";
   const win = list.ownerDocument.defaultView;
+  const original = list.options[index], value = original.value, group = groupOf(original);
   select(list, index);
   // The page may have taken the list away, or drawn it again, while handling
   // the choice: it may or may not have done something, never a plain yes.
   if (!list.isConnected || list.ownerDocument.defaultView !== win) return "unconfirmed";
   const chosen = list.options[list.selectedIndex];
-  return chosen && entry(labelOf(chosen)) === option ? "" : "unconfirmed";
+  return chosen === original && chosen.value === value && groupOf(chosen) === group &&
+    entry(labelOf(chosen)) === option ? "" : "unconfirmed";
 }
 
 /** Moves a list to its next or previous choice that can be chosen. A real arrow key

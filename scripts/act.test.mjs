@@ -328,6 +328,32 @@ const live = (list, more = {}) => Object.assign(list, { closest: () => list, mul
   ownerDocument: { defaultView: { Event: class { constructor(type) { this.type = type; } } } }, ...more });
 const nothingPrivate = { around: new Set(), all: [] };
 
+test("a group that is hidden by its style hides its entries too", () => {
+  const parentNode = group("Europe");
+  const ownerDocument = { defaultView: { getComputedStyle: el => ({ display: el === parentNode ? "none" : "block" }) } };
+  const list = live(listOf(["Peru"], ["Portugal", { parentNode, ownerDocument }]));
+  assert.deepEqual(choice(list, "Portugal", nothingPrivate).names, ["Peru"]);
+});
+
+test("a card number in a group stays private", () => {
+  const list = live(listOf(["None"], ["Business", { parentNode: group("4111 1111 1111 1111") }]));
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("a menu identified by its current selection must still have that selection", () => {
+  const list = live(listOf(["Peru"], ["Spain"], ["Portugal"]));
+  const before = choice(list, "Portugal", nothingPrivate);
+  list.selectedIndex = 1;
+  assert.notEqual(choice(list, "Portugal", nothingPrivate).list, before.list);
+});
+
+test("a replacement with the same label doesn't confirm the choice", () => {
+  const list = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent() {
+    list.options[1] = { ...list.options[1], value: "other" };
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+});
+
 test("the names the AI is given can be sent back as they are", () => {
   const long = "x".repeat(119);
   const odd = live(listOf(["None"], ["C\u00f4te d\u2019Ivoire"], ["6\" pipe [steel]"], ["A\u200bB"], [long + " one, " + "y".repeat(20)]));
@@ -345,6 +371,18 @@ test("a yes to an arrow or a choice ends when the list becomes a card's", () => 
     assert.equal(refusal(step, month, true), "");
     assert.ok(!same({ ...month, option: "05", list: "1", secret: true }, { ...month, option: "05", list: "1" }, step), "it isn't what was agreed to");
     assert.equal(refusal(step, { ...month, secret: true }, true), "private");
+  }
+});
+
+test("a double quote in a measurement never turns into a single quote", () => {
+  const list = live(listOf(["None"], ['6" pipe', { parentNode: group('8" stock') }]));
+  const missing = choice(list, "6' pipe", nothingPrivate);
+  assert.equal(missing.reason, "no_entry");
+  assert.ok(missing.names.includes("6″ pipe"));
+  for (const name of ['6" pipe', '6″ pipe']) {
+    const found = choice(list, name, nothingPrivate);
+    assert.equal(found.option, "6″ pipe");
+    assert.equal(found.group, "8″ stock");
   }
 });
 
