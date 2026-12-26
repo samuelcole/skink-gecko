@@ -17,7 +17,9 @@ name=trial  # replace with the selected fleet; the original OpenCode fleet is de
 python3 "$fleet" --fleet "$name" fleets
 ```
 
-Check `--help` for the commands below. `fleets` lists all local registries. For an existing name run `python3 "$fleet" --fleet "$name" status`. If the manager already exists, use [manager handover](#manager-handover). Always pass `--fleet "$name"` before the command, including in worker shells. A shared service may not inherit the tab's environment.
+Check `--help` for the commands below. `fleets` lists all local registries. Always pass `--fleet "$name"` before the command, including in worker shells. A shared service may not inherit the tab's environment.
+
+For an existing fleet, run `python3 "$fleet" --fleet "$name" status`. Compare the `coordinator` ID with your session ID from the harness section below. If it matches, continue to [Launching tickets](#launching-tickets). If it belongs to another session, follow [Manager handover](#manager-handover). Pi and native Claude Code register the manager before its tab opens.
 
 ### Pi
 
@@ -27,7 +29,7 @@ From a Rex shell, choose an available `provider/model` from `pi --list-models`. 
 python3 "$fleet" --fleet "$name" pi-start "$model" "$root"
 ```
 
-This opens `NAME:coordinator` with Fleet's Pi extension. Continue in that tab. Match `REX_FLEET_PI_SESSION` to the coordinator ID in `status`. Have the maintainer request the ticket there: `latest` needs interactive input in the running Pi session. A custom message, RPC call or earlier session's transcript cannot supply it.
+This opens `NAME:coordinator` with Fleet's Pi extension. Continue in that tab. Match `REX_FLEET_PI_SESSION` to the coordinator ID in `status`. Have the maintainer request the ticket there in plain text, for example “Start SKK-625”. Pi expands `/skill:…` and prompt templates before saving, so the saved message can differ from the input Fleet checks. `latest` needs matching interactive input in the running Pi session. A custom message, RPC call or earlier session's transcript cannot supply it.
 
 ### Native Claude Code
 
@@ -58,7 +60,9 @@ From a top-level OpenCode session in Rex, run `python3 "$fleet" --fleet "$name" 
    python3 "$fleet" --fleet "$name" assign "$ticket" "$request" "Read .agents/skills/start-session/fleet.md (Ticket session). Run start for $ticket. Report your claim, blockers and PR."
    ```
 
-   Use `latest` and `assign` for all three harnesses, including OpenCode. Include applicable limits in the brief. If anything fails, check `status` and the recorded pane first. Retry a stored notification with `python3 "$fleet" --fleet "$name" notify MAIL_NUMBER`. Never launch a duplicate or substitute ordinary mail for a failed assignment.
+   Use `latest` and `assign` for all three harnesses, including OpenCode. Include applicable limits in the brief. Ask the maintainer to wait for the worker to read the assignment before sending another message in the manager tab. Fleet checks the request again at `read`.
+
+   If delivery fails, check `status` and the recorded pane first. Retry a missed notification with `python3 "$fleet" --fleet "$name" notify MAIL_NUMBER`. If a newer user turn invalidated the request, `notify` cannot restore it. Review the new instructions first. If the work is still wanted, get a fresh request naming the ticket and rerun `latest` and `assign` for the existing worker. Skip `spawn`. Never substitute ordinary mail for a failed assignment.
 4. Inspect the new pane once using `rex capture -b "$block" --trim` with the block ID from `spawn`. Relay trust prompts, errors and questions to the maintainer. Never type into Rex or answer for them. Confirm the worker's reply and Linear claim before reporting a successful start.
 
 ## Ticket session
