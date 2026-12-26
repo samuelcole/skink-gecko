@@ -98,7 +98,7 @@ Each Linear **project** is one stream of work: a goal, the issues that reach it,
 
 Two standing projects never complete: **Upkeep** (flakes, small bugs, docs pitfalls, workflow fixes), which stays In Progress, and **Offer upstream** (Upstream issues), which stays Planned until the maintainer starts offering them. Neither counts as stalled.
 
-**Filing an issue.** Any session may file known work; starting it is what needs authorization. Before filing, search for an existing issue. Then:
+**Filing an issue.** Any session may file known work. Starting it takes the maintainer's request, or the [manager's choice](managing.md#following-a-workstream). Before filing, search for an existing issue. Then:
 
 - **Put it in a project.** Pick the stream it moves forward. If none fits, create a project in **Planned** with a one-line goal and a "done when", and name it in your report so the maintainer can rename, merge or cancel it. A one-off goes in Upkeep.
 - **Set its state.** Backlog, unless it's the obvious next step of its project and ready to start (nothing blocking, no question for the maintainer): then Todo.
