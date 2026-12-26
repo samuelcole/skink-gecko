@@ -1653,7 +1653,9 @@ export function connect(window) {
     // tools/list describes only the selected page. A retry from the list
     // must also leave a background task's page alone, without describing it.
     if (params._meta.skinkRetry) {
-      params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true;
+      // After a restart, an unselected task's page is still waiting to load.
+      params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true ||
+        !!pageToBringBack(params.sessionId);
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
