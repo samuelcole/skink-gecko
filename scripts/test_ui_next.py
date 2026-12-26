@@ -16619,6 +16619,42 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("What do I sit on?", json.dumps(sent()[-1][-1]))
         self.assertNotIn("private-billing-detail", (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
 
+    def test_credit_refusal_names_the_service_that_took_the_turn(self):
+        server = self.stand_in(Scripted)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def refuse(messages):
+            release.wait(60)
+            return {"billing": "insufficient_funds"}
+
+        server.script = [refuse]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.run_item(m, "Name a fern")
+        self.wait(lambda: len(self.chats(server)) == 1, "Otari to receive the request")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "the default to change")
+        release.set()
+        self.wait(lambda: "Otari says there isn't enough credit for this request." in m.execute_script(self.CONVERSATION),
+                  "the refusal to name the original service")
+        self.assertEqual(m.execute_script("""
+            const {chatRoute} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [name] = Services.prefs.getBranch("skink.chatRoute.").getChildList("");
+            const record = chatRoute(name);
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            return [record.route.provider, record.byDefault, fixture.requests.length];
+        """), ["Otari", True, 0])
+
     def test_credit_retry_keeps_the_open_page(self):
         self.retry_after_open("credit")
 
