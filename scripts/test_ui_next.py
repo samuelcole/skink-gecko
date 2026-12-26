@@ -16594,15 +16594,23 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_retry_can_open_a_different_query(self):
         self.retry_after_open("query")
 
+    def test_retry_can_change_query_after_the_browser_spelling(self):
+        self.retry_after_open("query-closed")
+
+    def test_retry_can_change_query_with_the_page_open(self):
+        self.retry_after_open("query-open")
+
     def retry_after_open(self, action):
         switch = action == "close"
-        reopen = action in ("reopen", "reverse", "query")
+        change_query = action.startswith("query")
+        root = action in ("reopen", "reverse") or change_query
+        reopen = root and action != "query-open"
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        page = "index.html" if reopen else "fern.html"
+        page = "index.html" if root else "fern.html"
         (folder / page).write_text("<!doctype html><title>Ferns</title><p>Keep the soil damp.</p>")
         base = self.pages_server(folder)
-        url = base + ("?view=fern" if reopen else "/fern.html")
-        opens = lambda: self.requests.count("/?view=fern" if reopen else "/fern.html")
+        url = base + ("?view=fern" if root else "/fern.html")
+        opens = lambda: self.requests.count("/?view=fern" if root else "/fern.html")
         server = self.stand_in(Scripted)
         server.issues = "chat-key"
         server.script = [403]
@@ -16612,17 +16620,18 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             other.script = [403]
         before_model_open = []
         moved = action in ("move", "background", "restart")
-        if moved or reopen:
+        if moved or root:
             browser_url = base + "/?view=fern"
 
             def ask_to_open(messages):
                 before_model_open.append(opens())
-                return browser_url if action == "reverse" else url
+                return browser_url if action in ("reverse", "query-open", "query-closed") else url
 
             other.script.append(ask_to_open)
-            if reopen:
-                other.script.append({"reopen": browser_url, "reverse": url,
-                                     "query": base + "/?view=rose"}[action])
+            if change_query:
+                other.script.append(base + "/?view=rose")
+            elif reopen:
+                other.script.append(url if action == "reverse" else browser_url)
         other.script.extend(["Summary complete.", "Another summary."])
         m = self.run_app(ui_next=True)
         self.sign_in(m, server, server.issues)
@@ -16678,9 +16687,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
-        if moved or reopen:
+        self.assertEqual(self.requests.count("/?view=rose"), int(change_query), "different query")
+        if moved or root:
             self.assertEqual(before_model_open, [1], "no automatic open before the AI was asked")
-            self.assertEqual(counts[-1], 1 if moved else 2, "repeated the model's open")
+            self.assertEqual(counts[-1], 2 if reopen else 1, "repeated the model's open")
         if moved:
             self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Roses'"), "Roses still in place")
         self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
@@ -16688,8 +16698,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(opens(), counts[-1] + 1, "a new request should open it again")
         expected = 2 if reopen else 1
         self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
-        self.assertEqual(self.requests.count("/?view=rose"), int(action == "query"))
-        self.assertEqual(calls, expected + int(action == "query"), "open calls in the same task")
+        self.assertEqual(calls, expected + int(change_query), "open calls in the same task")
         self.screenshot(m, self._testMethodName)
 
     def test_trying_again_sends_the_last_message(self):
