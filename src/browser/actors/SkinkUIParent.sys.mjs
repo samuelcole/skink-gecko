@@ -2032,7 +2032,6 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (msg.method === "session/cancel") {
             if (this.prompt?.session === params.sessionId) {
               this.prompt.cancelled = true;
-              this.chatGPT?.cancel();
               this.prompt.speech?.cancel();
             }
             pages?.cancelActions();
