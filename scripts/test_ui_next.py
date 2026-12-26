@@ -6910,7 +6910,7 @@ class UINext(unittest.TestCase):
 
         with self.subTest("the page refuses by itself, whatever the agent sends"):
             mine = ref("Expiry month")
-            expect = page("Skink:ActTargets", [mine])["targets"][0]
+            expect = page("Skink:ActTargets", dict(refs=[mine]))["targets"][0]
             done = page("Skink:ActStep", dict(step=dict(ref=mine, do="press", key="ArrowDown"), expect=expect, approved=True))
             self.assertEqual((done, month("card")), (dict(ok=False, reason="private"), "January"))
 
@@ -6929,6 +6929,173 @@ class UINext(unittest.TestCase):
             down("Delivery month")
             self.assertFalse(asks(), "it asked to change a card field")
             self.assertEqual(month("plain"), "February")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_chooses_an_entry_by_its_name(self):
+        """In one step, after a yes that names the entry. A list that changed, or
+        two entries of one name, never lead to a different one, and a card's list
+        is the person's, drawn closed or open."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        options = lambda *names: "".join(f"<option value='{i}'>{name}" for i, name in enumerate(names))
+        lists = {
+            "Country": ("country", "", options("Norway", "Peru", "Portugal", "Spain")),
+            "City": ("city", "", options("Pick one", "Springfield", "Springfield", "Shelbyville")),
+            "Expiry month": ("month", "autocomplete=cc-exp-month", options("January", "February", "March")),
+            "Expiry year": ("year", "autocomplete=cc-exp-year size=4", options("2027", "2028", "2029", "2030")),
+            "Size": ("size", "size=4", options("Small", "Medium", "Large", "Huge")),
+            "Card type": ("type", "autocomplete=cc-type size=4 role=menu", options("Red", "Green", "Blue", "Gold")),
+        }
+        (folder / "form.html").write_text("<!doctype html><meta charset=utf-8><title>Form</title><h1>Form</h1>"
+            + "".join(f"<p><label for={i}>{name}</label> <select id={i} {more}>{inside}</select>" for name, (i, more, inside) in lists.items())
+            + "<p id=host></p><iframe title=Frame srcdoc='<label>Town <select id=town><option>Oslo<option>Lima</select></label>'></iframe>"
+            + "<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label>Colour <select id=colour><option>Red<option>Blue</select></label>';"
+            + "var told = []; for (const s of document.querySelectorAll('select')) for (const t of ['input', 'change']) s.addEventListener(t, e => told.push(s.id + ' ' + t + ' ' + s.selectedIndex));</script>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+
+        def page(message, data):
+            return m.execute_async_script("""
+                const [message, data, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data).then(done, e => done(String(e)));
+            """, [message, data])
+
+        def in_page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        chosen = lambda name: in_page(f"const s = document.getElementById('{lists[name][0]}'); return s.selectedOptions[0]?.label ?? 'nothing'")
+
+        def ref(name):
+            outline = page("Skink:Outline", {})["outline"]
+            found = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+            self.assertTrue(found, outline)
+            return found[1]
+
+        def ask_to(name, **step):
+            before = turns()
+            call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(step, ref=ref(name), why="To fill in the form", happens="The entry changes", effect="none")]))
+            self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([call]) + Keys.ENTER)
+            self.wait(lambda: asks() or (turns() > before and idle()), "the turn to end or ask", timeout=30)
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=turn]:last-child').innerText")
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=base + "/form.html"))]))
+        self.wait(lambda: turns() == 1 and idle(), "the page", timeout=30)
+
+        with self.subTest("the one that was named"):
+            ask_to("Country", do="choose", option="Portugal")
+            self.assertTrue(asks(), said())
+            self.assertIn("Portugal", prompt())
+            self.assertIn("Country", prompt())
+            self.assertEqual(chosen("Country"), "Norway", "it chose before the yes")
+            self.screenshot(m, self._testMethodName + "-asks")
+            allow()
+            self.assertEqual(chosen("Country"), "Portugal")
+            self.assertEqual(in_page("return document.defaultView.wrappedJSObject.told.join()"), "country input 2,country change 2", "the page hears of it once")
+            # The AI on this Mac looks at the page again after it, so the two steps are one line that opens.
+            self.assertIn("Read the page and 1 more step", said())
+            self.assertNotIn("Chose “", said())
+            self.real_click(m, "[data-testid=turn]:last-child [data-testid=steps-toggle]")
+            self.wait(lambda: "Chose “Portugal” in “Country”" in said(), "the step to be named")
+            self.screenshot(m, self._testMethodName + "-chose")
+
+        with self.subTest("the list changes while the question is up"):
+            ask_to("Country", do="choose", option="Spain")
+            self.assertTrue(asks(), said())
+            in_page("const s = document.getElementById('country'); s.insertBefore(s.lastElementChild, s.firstElementChild)")
+            allow()
+            self.assertEqual(chosen("Country"), "Portugal")
+            self.assertIn("The page changed", said())
+
+        with self.subTest("two of one name, or none"):
+            for name, option in (("City", "Springfield"), ("Country", "Atlantis")):
+                before = chosen(name)
+                ask_to(name, do="choose", option=option)
+                self.assertFalse(asks(), option)
+                self.assertEqual(chosen(name), before)
+
+        with self.subTest("a card's list is the person's"):
+            for name, step in (("Expiry month", dict(do="choose", option="March")), ("Expiry year", dict(do="choose", option="2029")),
+                               ("Expiry year", dict(do="click")), ("Card type", dict(do="click"))):
+                before = chosen(name)
+                ask_to(name, **step)
+                self.assertFalse(asks(), (name, step))
+                self.assertEqual(chosen(name), before, (name, step))
+
+        with self.subTest("the page refuses by itself, whatever the agent sends"):
+            for name, step in (("Expiry year", dict(do="click")), ("Card type", dict(do="click")), ("Expiry month", dict(do="choose", option="March"))):
+                before, mine = chosen(name), ref(name)
+                expect = page("Skink:ActTargets", dict(refs=[mine], options=[step.get("option")]))["targets"][0]
+                done = page("Skink:ActStep", dict(step=dict(step, ref=mine), expect=expect, approved=True))
+                self.assertEqual((done.get("ok"), chosen(name)), (False, before), (name, step, done))
+
+        with self.subTest("a list inside a component"):
+            colour = lambda: in_page("return document.getElementById('host').shadowRoot.getElementById('colour').value")
+            ask_to("Colour", do="choose", option="Blue")
+            self.assertTrue(asks(), said())
+            allow()
+            self.assertEqual(colour(), "Blue", said())
+
+        with self.subTest("a list inside a frame has nothing to choose it by"):
+            town = lambda: in_page("return document.querySelector('iframe').contentDocument.getElementById('town').value")
+            line = next(line for line in page("Skink:Outline", {})["outline"].splitlines() if '"Town"' in line)
+            self.assertNotIn("[ref=", line)
+            self.assertEqual(town(), "Oslo")
+
+        with self.subTest("a click on the list names no entry; choosing by name works"):
+            before = chosen("Size")
+            in_page("const s = document.getElementById('size'); s.labels[0].appendChild(s)")
+            ask_to("Size", do="click")
+            self.assertFalse(asks(), said())
+            self.assertEqual(chosen("Size"), before)
+            ask_to("Size", do="choose", option="Large")
+            self.assertTrue(asks(), said())
+            self.assertIn("Large", prompt())
+            self.assertIn("Size", prompt())
+            self.assertNotIn("Small", prompt(), "the wrapping label must not include the entries")
+            self.assertEqual(chosen("Size"), before)
+            allow()
+            self.assertEqual(chosen("Size"), "Large")
+
+        with self.subTest("a wrapping label cannot hide behind an aria-label"):
+            in_page("document.getElementById('size').setAttribute('aria-label', 'Dimensions')")
+            self.wait(lambda: 'listbox "Dimensions"' in page("Skink:Outline", {})["outline"], "the new accessible name")
+            target = page("Skink:ActTargets", dict(refs=[ref("Dimensions")], options=["Small"]))["targets"][0]
+            self.assertNotIn("option", target, "a conflicting label isn't a clear list name")
+
+        with self.subTest("a button in a label cannot disguise a closed list from an arrow"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<label for=country><span role=button tabindex=0 aria-label=Region>Region</span></label>')")
+            self.wait(lambda: 'button "Region"' in page("Skink:Outline", {})["outline"], "the accessible button in the label", timeout=3)
+            mine = ref("Region")
+            self.assertEqual(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0]["role"], "combobox")
+            target = page("Skink:ActTargets", dict(refs=[mine], options=["Spain"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("two lists with the same name cannot be chosen from"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<select aria-label=Place><option>Lima<option>Oslo</select><select aria-label=Place><option>Porto</select>')")
+            self.wait(lambda: page("Skink:Outline", {})["outline"].count('combobox "Place"') == 2, "both lists in the outline")
+            target = page("Skink:ActTargets", dict(refs=[ref("Place")], options=["Oslo"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("moving a referenced list into a frame invalidates the reference"):
+            mine = ref("Place")
+            self.assertIsNotNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
+            in_page("document.querySelector('iframe').contentDocument.body.appendChild(document.querySelector('select[aria-label=Place]'))")
+            self.assertIsNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_on_pages_as_they_really_are(self):
@@ -7529,7 +7696,7 @@ class UINext(unittest.TestCase):
             (async () => {
                 const {outline} = await actor.sendQuery("Skink:Outline", {});
                 const ref = outline.match(/button "Show details".*\\[ref=(e\\d+)\\]/)?.[1];
-                done([(await actor.sendQuery("Skink:ActTargets", [ref])).targets[0]?.name, outline]);
+                done([(await actor.sendQuery("Skink:ActTargets", { refs: [ref] })).targets[0]?.name, outline]);
             })().catch(e => done([String(e)]));
         """)
         self.assertEqual(name[0], "Buy for $40 (Show details)", name)

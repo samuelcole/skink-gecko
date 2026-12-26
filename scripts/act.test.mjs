@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -44,6 +44,43 @@ test("an arrow moves a list only until it's a card's", () => {
   // It became one while the question was up: that isn't what they said yes to, and a yes wouldn't do.
   assert.ok(!same({ ...month, secret: true }, month));
   assert.equal(refusal(down, { ...month, secret: true }, true), "private");
+});
+
+test("a click doesn't choose in a card's list that's drawn open", () => {
+  // The middle of one is an entry. A closed list only opens.
+  const open = { ...plain, role: "listbox", name: "Expiry month" };
+  for (const yes of [true, false]) {
+    assert.equal(refusal({ do: "click" }, { ...open, secret: true }, yes), "private");
+    assert.equal(refusal({ do: "click" }, { ...open, role: "option", secret: true }, yes), "private", "one of its entries");
+    assert.equal(refusal({ do: "click" }, open, yes), "", "any other list");
+    assert.equal(refusal({ do: "click" }, { ...open, role: "combobox", secret: true }, yes), "", "a closed one");
+  }
+});
+
+test("an open list is known by what it is, not by what the page calls it", () => {
+  const select = more => ({ localName: "select", multiple: false, size: 0, ...more });
+  const inside = list => ({ localName: "option", closest: () => list });
+  for (const list of [select({ size: 4 }), select({ multiple: true })]) {
+    assert.equal(openList(list), list);
+    assert.equal(openList(inside(list)), list);
+  }
+  for (const el of [select(), select({ size: 1 }), inside(select()), inside(null), { localName: "div", size: 4 }]) assert.equal(openList(el), null);
+});
+
+test("a real <select> says it's a list from the element, not a page's own role on something else", () => {
+  globalThis.Ci = { nsIAccessibleRole: {}, nsIAccessibleStates: {} };
+  const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 }, querySelectorAll: () => [] };
+  const node = (localName, more = {}) => ({ nodeType: 1, localName, isConnected: true, ownerDocument: page, getRootNode: () => page,
+    getAttribute: () => null, closest: sel => sel.split(",").includes(localName) ? node(localName, more) : null, form: null, multiple: false, size: 0, ...more });
+  const described = (el, ariaRole) => describe(el, { getAccessibleFor: () => ({ role: 1, computedARIARole: ariaRole, name: "Country", DOMNode: el, getState() {} }) });
+  // A closed <select>, whatever a page's own role attribute claims.
+  const closed = node("select");
+  assert.deepEqual([described(closed, "combobox").role, described(closed, "combobox").select], ["combobox", true]);
+  assert.deepEqual([described(closed, "menu").role, described(closed, "menu").select], ["combobox", true], "a page's role doesn't hide a real select");
+  // A page's own role="listbox" on something that isn't a <select>: choose()
+  // can't act on it, so the agent has to be told apart from a real one.
+  const custom = node("div");
+  assert.deepEqual([described(custom, "listbox").role, described(custom, "listbox").select], ["listbox", false]);
 });
 
 test("a malformed step does nothing", () => {
@@ -240,4 +277,252 @@ test("what a field without a name holds, unless it's private", () => {
   assert.ok(!holds(field("code 4821"), "", hidden).includes("4821"));
   assert.equal(holds({ localName: "select", selectedOptions: [{ label: "Leave now" }], getAttribute: () => null }, "", hidden), "Leave now");
   assert.equal(holds(button("Next"), "", hidden), "");
+});
+
+// A list as a page has it. An entry is [label, more].
+const listOf = (...entries) => {
+  const list = { localName: "select", type: "select-one", selectedIndex: 0, getAttribute: () => null };
+  list.options = entries.map(([label, more = {}]) => ({ label, value: label, disabled: false, hidden: false, parentNode: list, ...more }));
+  return list;
+};
+const group = (label, disabled = false) => ({ localName: "optgroup", label, disabled });
+
+test("an entry in a list is found by its whole name, and only if there's one", () => {
+  const list = listOf(["Peru"], ["  Portugal\n"], ["Portugal (Azores)"], ["Georgia", { parentNode: group("Countries") }], ["Georgia", { parentNode: group("States") }]);
+  assert.deepEqual(entryNamed(list, "Portugal"), { index: 1, option: "Portugal" });
+  for (const name of ["Port", "portugal", "Spain", "", " ", null, undefined, 1]) assert.equal(entryNamed(list, name).index, undefined, String(name));
+  assert.equal(entryNamed(list, "Spain").reason, "no_entry");
+  assert.equal(entryNamed(list, "Georgia").reason, "same_name");
+});
+
+test("an entry that can't be chosen isn't, and one that shares its name still counts", () => {
+  for (const more of [{ disabled: true }, { hidden: true }, { parentNode: group("Europe", true) }]) {
+    assert.equal(entryNamed(listOf(["Peru"], ["Portugal", more]), "Portugal").reason, "no_entry", JSON.stringify(more));
+    assert.equal(entryNamed(listOf(["Portugal"], ["Portugal", more]), "Portugal").reason, "same_name", JSON.stringify(more));
+  }
+});
+
+test("a list that differs in any way isn't the same list", () => {
+  const before = listPrint(listOf(["Peru"], ["Portugal"]));
+  assert.equal(listPrint(listOf(["Peru"], ["Portugal"])), before);
+  for (const [what, list] of Object.entries({
+    order: listOf(["Portugal"], ["Peru"]), more: listOf(["Peru"], ["Portugal"], ["Spain"]), fewer: listOf(["Portugal"]),
+    value: listOf(["Peru"], ["Portugal", { value: "ES" }]), disabled: listOf(["Peru"], ["Portugal", { disabled: true }]),
+    hidden: listOf(["Peru", { hidden: true }], ["Portugal"]), group: listOf(["Peru"], ["Portugal", { parentNode: group("Europe") }]),
+    // Joined without care, these read the same as the first.
+    joined: listOf(["Peru\nPortugal"]), split: listOf(["Peru", { value: "Peru,Portugal" }]),
+  })) assert.notEqual(listPrint(list), before, what);
+});
+
+test("choosing needs a name, and a card's or a code's list is the person's", () => {
+  assert.ok(validStep({ do: "choose", option: "Portugal" }));
+  for (const option of [undefined, null, "", " ", 1]) assert.ok(!validStep({ do: "choose", option }), String(option));
+  for (const yes of [true, false]) {
+    assert.equal(refusal({ do: "choose", option: "2031" }, { ...plain, role: "combobox", secret: true }, yes), "private");
+    assert.equal(refusal({ do: "choose", option: "Portugal" }, { ...plain, role: "combobox" }, yes), "");
+  }
+});
+
+// What choosing looks at besides the entries themselves.
+const live = (list, more = {}) => Object.assign(list, { closest: () => list, multiple: false, isConnected: true, dispatchEvent() {},
+  ownerDocument: { defaultView: { Event: class { constructor(type) { this.type = type; } } } }, ...more });
+const nothingPrivate = { around: new Set(), all: [] };
+
+test("approval binds the original list and entry even if replacements look identical", () => {
+  const make = () => live(listOf(["Peru"], ["Portugal"]));
+  const list = make();
+  const mark = one => choice(one, "Portugal", nothingPrivate).list;
+  const before = mark(list);
+  assert.equal(mark(list), before);
+  assert.notEqual(mark(make()), before);
+  list.options[1] = { ...list.options[1] };
+  assert.notEqual(mark(list), before);
+});
+
+test("an indirect reference can't choose whatever list a label points at", () => {
+  const control = live(listOf(["Peru"], ["Portugal"]));
+  const span = { localName: "span", closest: () => ({ localName: "label", control }) };
+  assert.equal(choice(span, "Portugal", nothingPrivate).reason, "not_list");
+});
+
+test("input changing the selection stops change before it can save another entry", () => {
+  const sent = [];
+  const list = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent(event) {
+    sent.push(event.type);
+    list.selectedIndex = event.type === "input" ? 0 : 1;
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+  assert.deepEqual(sent, ["input"]);
+});
+
+test("a single choice can't become a multiple choice during input", () => {
+  const list = live(listOf(["Peru"], ["Portugal"], ["Spain"]), { dispatchEvent() {
+    list.multiple = true;
+    list.options[2].selected = true;
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+});
+
+test("a card number inside a longer name is private too", () => {
+  const number = "Visa 4111 1111 1111 1111 ending today";
+  const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));
+  assert.deepEqual(choice(list, "Missing", nothingPrivate).names, ["None", "Business"]);
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("an entry that can't be named without a private value isn't offered for approval", () => {
+  const list = live(listOf(["None"], ["Seat 1"], ["Seat 2"]));
+  const hidden = { around: new Set(), all: new Set(["1", "2"]) };
+  assert.equal(choice(list, "Seat 1", hidden).reason, "private");
+});
+
+test("a cleaned card number is neither suggested nor shown as a group", () => {
+  const number = "4111\u200b1111 1111 1111";
+  const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));
+  assert.deepEqual(choice(list, "Missing", nothingPrivate).names, ["None", "Business"]);
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("the list's name preserves double marks too", () => {
+  const list = live(listOf(["Peru"], ["Portugal"]), { closest: () => null });
+  assert.equal(shown(list, { accName: '6" pipe' }).name, "6″ pipe");
+});
+
+test("a group that is hidden by its style hides its entries too", () => {
+  const parentNode = group("Europe");
+  const ownerDocument = { defaultView: { getComputedStyle: el => ({ display: el === parentNode ? "none" : "block" }) } };
+  const list = live(listOf(["Peru"], ["Portugal", { parentNode, ownerDocument }]));
+  assert.deepEqual(choice(list, "Portugal", nothingPrivate).names, ["Peru"]);
+});
+
+test("a card number in a group stays private", () => {
+  const list = live(listOf(["None"], ["Business", { parentNode: group("4111 1111 1111 1111") }]));
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("a menu identified by its current selection must still have that selection", () => {
+  const list = live(listOf(["Peru"], ["Spain"], ["Portugal"]));
+  const before = choice(list, "Portugal", nothingPrivate);
+  list.selectedIndex = 1;
+  assert.notEqual(choice(list, "Portugal", nothingPrivate).list, before.list);
+});
+
+test("a replacement with the same label doesn't confirm the choice", () => {
+  const list = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent() {
+    list.options[1] = { ...list.options[1], value: "other" };
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+});
+
+test("the names the AI is given can be sent back as they are", () => {
+  const long = "x".repeat(119);
+  const odd = live(listOf(["None"], ["C\u00f4te d\u2019Ivoire"], ["6\" pipe [steel]"], ["A\u200bB"], [long + " one, " + "y".repeat(20)]));
+  const { reason, names, count } = choice(odd, "Nowhere", nothingPrivate);
+  assert.deepEqual([reason, names.length, count], ["no_entry", 5, 5]);
+  for (const name of names.slice(1)) assert.ok(choice(odd, name, nothingPrivate).list, name);
+  // The agent drops these marks from a page's words.
+  assert.ok(names.every(name => !/[[\]"\u2018\u2019\u201c\u201d\u200b]/u.test(name)), names.join("|"));
+  assert.ok(choice(odd, "C\u00f4te d'Ivoire", nothingPrivate).list, "a plain apostrophe is the same name");
+});
+
+test("a yes to an arrow or a choice ends when the list becomes a card's", () => {
+  const month = { ...plain, role: "combobox", name: "Expiry month" };
+  for (const step of [{ do: "press", key: "ArrowDown" }, { do: "choose", option: "05" }]) {
+    assert.equal(refusal(step, month, true), "");
+    assert.ok(!same({ ...month, option: "05", list: "1", secret: true }, { ...month, option: "05", list: "1" }, step), "it isn't what was agreed to");
+    assert.equal(refusal(step, { ...month, secret: true }, true), "private");
+  }
+});
+
+test("a double quote in a measurement never turns into a single quote", () => {
+  const list = live(listOf(["None"], ['6" pipe', { parentNode: group('8" stock') }]));
+  const missing = choice(list, "6' pipe", nothingPrivate);
+  assert.equal(missing.reason, "no_entry");
+  assert.ok(missing.names.includes("6″ pipe"));
+  for (const name of ['6" pipe', '6″ pipe']) {
+    const found = choice(list, name, nothingPrivate);
+    assert.equal(found.option, "6″ pipe");
+    assert.equal(found.group, "8″ stock");
+  }
+});
+
+test("two entries that would look the same in the question are the same name", () => {
+  assert.equal(choice(live(listOf(["None"], ["6 pipe"], ["6\" pipe"])), "6 pipe", nothingPrivate).reason, "same_name");
+  // A long name is never cut here, so two long names that differ only at the
+  // end are still told apart, not merged into one.
+  const start = "x".repeat(130);
+  assert.ok(choice(live(listOf(["None"], [start + " a"], [start + " b"])), start + " a", nothingPrivate).list, "told apart in full");
+});
+
+test("the same name however it's stored, and marks nobody sees don't count", () => {
+  const nfc = "Caf\u00e9", nfd = "Cafe\u0301"; // one precomposed letter, the other a letter plus a combining accent
+  assert.notEqual(nfc, nfd, "stored differently");
+  for (const [stored, typed] of [[nfc, nfd], [nfd, nfc]])
+    assert.deepEqual(entryNamed(listOf(["Peru"], [stored]), typed), { index: 1, option: nfc }, JSON.stringify([stored, typed]));
+  // Marks with nothing to see (a filler, a blank braille cell, a joiner, a
+  // selector) don't make two names different, or keep a name from matching.
+  const marked = "Ivory\u3164\u2800\u034f\ufe0f Coast";
+  assert.deepEqual(entryNamed(listOf(["Peru"], [marked]), "Ivory Coast"), { index: 1, option: "Ivory Coast" });
+  // A name with nothing visible at all can't be chosen, and isn't offered.
+  const blank = listOf(["Peru"], ["\u3164\u2800\u034f\ufe0f"]);
+  assert.equal(entryNamed(blank, "\u3164\u2800\u034f\ufe0f").reason, "no_entry");
+  assert.equal(choice(live(blank), "Nowhere", nothingPrivate).names.length, 1, "the blank entry isn't offered");
+});
+
+test("what's drawn with no box at all, display: none included, can't be offered or chosen", () => {
+  const styled = display => ({ defaultView: { getComputedStyle: () => ({ display }) } });
+  const shown = listOf(["Peru"], ["Portugal", { ownerDocument: styled("block") }]);
+  assert.deepEqual(entryNamed(shown, "Portugal"), { index: 1, option: "Portugal" });
+  const none = listOf(["Peru"], ["Portugal", { ownerDocument: styled("none") }]);
+  assert.equal(entryNamed(none, "Portugal").reason, "no_entry");
+  assert.equal(choice(live(none), "Nowhere", nothingPrivate).names.length, 1, "not offered either");
+});
+
+test("what Firefox shows wins over an empty label attribute", () => {
+  // renderedLabel is chrome-only; a plain option in a test has none, so the
+  // ordinary label is used, as it is everywhere else in these tests.
+  const list = listOf(["Peru"], ["", { renderedLabel: "Portugal", label: "" }]);
+  assert.deepEqual(entryNamed(list, "Portugal"), { index: 1, option: "Portugal" });
+});
+
+test("the names nearest to what was asked for come first, and only what can be chosen", () => {
+  const list = live(listOf(["Peru"], ["Spain"], ["Gone", { disabled: true }], [""], ["Portugal"]));
+  assert.deepEqual(choice(list, "Portugal (mainland)", nothingPrivate).names, ["Portugal", "Peru", "Spain"]);
+  const many = live(listOf(...Array.from({ length: 5000 }, (_, i) => ["Entry " + i])));
+  const found = choice(many, "Nowhere", nothingPrivate);
+  assert.ok(found.names.length <= 300 && found.count === 5000);
+});
+
+test("what isn't one plain list of choices is refused, and a private one names nothing", () => {
+  const list = more => live(listOf(["Peru"], ["Portugal"]), more);
+  assert.equal(choice(list({ localName: "div" }), "Portugal", nothingPrivate).reason, "not_list");
+  assert.equal(choice(list({ multiple: true }), "Portugal", nothingPrivate).reason, "takes_several");
+  assert.equal(choice(list(), "Peru", nothingPrivate).reason, "already");
+  assert.deepEqual(choice(list({ getAttribute: name => name === "autocomplete" ? "cc-exp" : null }), "Spain", nothingPrivate), { reason: "private" });
+});
+
+test("a choice needs the same entry in the same list, and nothing missing", () => {
+  const step = { do: "choose", option: "Portugal" }, asked = { ...plain, option: "Portugal", list: "1" };
+  assert.ok(same({ ...asked }, asked, step));
+  assert.ok(!same({ ...asked, list: "2" }, asked, step) && !same({ ...asked, option: "Peru" }, asked, step));
+  for (const lacks of ["option", "list"]) {
+    const { [lacks]: _, ...rest } = asked;
+    assert.ok(!same(rest, rest, step), "neither side says " + lacks);
+  }
+});
+
+test("choosing sends what a person's choice does, and says when it didn't last", () => {
+  const sent = [];
+  const list = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent: event => sent.push(event.type) });
+  assert.equal(choose(list, "Portugal"), "");
+  assert.deepEqual([list.selectedIndex, sent], [1, ["input", "change"]]);
+  const back = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent() { back.selectedIndex = 0; } });
+  assert.equal(choose(back, "Portugal"), "unconfirmed");
+  // The page took the list away while handling the choice: that may or may
+  // not have done something, never a plain yes.
+  const gone = live(listOf(["Peru"], ["Portugal"]), { dispatchEvent() { gone.isConnected = false; gone.selectedIndex = -1; } });
+  assert.equal(choose(gone, "Portugal"), "unconfirmed");
+  const lacks = live(listOf(["Peru"], ["Spain"]), { dispatchEvent: () => assert.fail("nothing was chosen") });
+  assert.equal(choose(lacks, "Portugal"), "changed");
+  assert.equal(lacks.selectedIndex, 0);
 });

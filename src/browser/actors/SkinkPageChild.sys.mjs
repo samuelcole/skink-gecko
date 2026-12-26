@@ -307,13 +307,13 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:ActTargets": {
         const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
-        return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
+        return this.#withAccessibility(() => targets(doc, data.refs.map(ref => this.#outlined.get(ref)), data.options));
       }
       case "Skink:ActStep": {
         if (doc.hidden) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
-        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { document: doc, expect: data.expect, approved: data.approved,
           taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
       case "Skink:ActShow": {
