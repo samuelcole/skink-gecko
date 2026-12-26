@@ -368,8 +368,11 @@ function landed(b, uri) {
 }
 
 // Brings a page to the front of its own task's pages. Another task's page
-// waits there until that task is viewed.
+// waits there until that task is viewed. So does one behind a sign-in, until
+// that's closed: the person may be typing a password, and the keyboard would go
+// to the new page. Beside the list, only the person opens pages.
 function show(browser) {
+  if (browser.skinkTask !== null && !signInOf(browser) && signInOf(front.get(browser.skinkTask))) return render();
   front.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
   const typing = typingIn(shown);
@@ -393,8 +396,10 @@ function typingIn(page) {
   return !!page && (page === document.activeElement || find.typing());
 }
 
+// The page to show once the one in front has closed: a sign-in goes first.
 function lastOf(task) {
-  return [...panes.children].findLast(b => b.skinkTask === task) ?? null;
+  const its = [...panes.children].filter(b => b.skinkTask === task);
+  return its.findLast(signInOf) ?? its.at(-1) ?? null;
 }
 
 const host = {
@@ -435,6 +440,7 @@ const host = {
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   selected: () => shown,
+  signingIn: () => !!signInOf(shown),
   address,
   holder,
   tellHolder,
@@ -585,10 +591,7 @@ const host = {
     }
   },
   // The agent's page comes to the front of the panes, without raising the window.
-  // Not over a sign-in: the person may be typing a password, and the keyboard
-  // would go with it. It shows once that's closed.
   reveal(b) {
-    if (b && b.skinkTask !== null && signInOf(front.get(b.skinkTask))) return;
     if (b?.isConnected && shown !== b) {
       show(b);
     }
