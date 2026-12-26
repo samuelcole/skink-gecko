@@ -12243,14 +12243,40 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
-        self.run_item(m, "Name a flower")  # Enter, not Shift-Enter: opens the task
-        self.pick_otari(m, server)
-        self.wait(lambda: "Could not connect to Otari" in (m.execute_script(
-            "return document.querySelector('[data-testid=choice-error]')?.innerText") or ""), "the failed sign-in")
-        self.real_click(m, "[data-testid=choice-cancel]")
-        self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting")
+
+        def decline(text):
+            self.run_item(m, text)  # Enter, not Shift-Enter: opens the task
+            self.pick_otari(m, server)
+            self.wait(lambda: "Could not connect to Otari" in (m.execute_script(
+                "return document.querySelector('[data-testid=choice-error]')?.innerText") or ""), "the failed sign-in")
+            self.real_click(m, "[data-testid=choice-cancel]")
+            self.wait(lambda: "isn't set up" in self.rows(m)[0]["status"], "the task to stop waiting")
+            self.assertEqual(self.chats(server), [])
+
+        decline("Name a flower")
         self.wait(lambda: not self.rows(m)[0]["open"], "back to the list", timeout=3)
-        self.assertEqual(self.chats(server), [])
+        time.sleep(0.6)  # let the list finish moving
+        self.screenshot(m, f"{self._testMethodName}-list")
+
+        # A completed task you were reading isn't in the list or the search
+        # results once you clear the box. Not now should bring it back too.
+        self.real_click(m, "[data-testid=item-open]")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "the task to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "flower")
+        self.wait(lambda: m.execute_script(self.FOUND), "the completed task")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        reading = lambda: "Name a flower" in (m.execute_script(
+            "return document.querySelector('[data-testid=conversation]')?.innerText") or "")
+        self.wait(reading, "the completed task to open")
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+        self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=add-input]').value"),
+                  "the search box to clear")
+        decline("Name a tree")
+        self.wait(reading, "back to the completed task")
+        time.sleep(0.6)  # screenshot after the conversation fades in
 
     def test_a_first_task_runs_on_otari(self):
         """From nothing set up: a sign-in that fails and one that's stopped

@@ -1816,25 +1816,28 @@ function useListState(list: TaskList | null): ListState {
 function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice): ListState {
   const { asking, working } = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const before = useRef({ list, state: now });
-  const held = useRef<string | null>(null);
-  const signingIn = useRef(false);
+  const held = useRef<{ id: string; step: "question" | "signing" | "retry" } | null>(null);
   const id = now.open;
   if (before.current.list !== list || id === null || id === before.current.state.open) held.current = null;
-  else if (asking && now.modelWaiting.includes(id)) held.current = id;
-  // Show the task during Otari sign-in, but keep the previous screen for
-  // Not now if the question returns. Closing the page skips that question.
-  else if (held.current !== id) held.current = null;
-  else if (working !== "otari") {
-    if (signingIn.current || working || !(now.modelWaiting.includes(id) || now.runErrors[id])) held.current = null;
-  }
-  signingIn.current = held.current !== null && working === "otari";
-  const refused = held.current !== null && !asking && !working && !!now.runErrors[held.current];
+  else if (asking && now.modelWaiting.includes(id)) {
+    if (held.current?.id !== id) held.current = { id, step: "question" };
+    else if (held.current.step === "signing") held.current.step = "retry";
+  } else if (held.current?.id !== id) held.current = null;
+  else if (working === "otari") held.current.step = "signing";
+  // Closing the page ends sign-in without asking again. Only Not now on
+  // the original question or a retry takes us back.
+  else if (held.current.step === "signing" || working || !(now.modelWaiting.includes(id) || now.runErrors[id])) held.current = null;
+  const refused = held.current !== null && !asking && !working && !!now.runErrors[held.current.id];
   if (held.current === null) before.current = { list, state: now };
   const was = before.current.state;
   useLayoutEffect(() => {
-    if (refused) void list?.show(was.open);
+    if (!refused || !list) return;
+    const previous = itemOf(list.getSnapshot(), was.open) ?? was.visiting;
+    void list.show(previous?.identifier ?? null, previous ?? undefined);
   }, [refused, list, was]);
-  return held.current === null || signingIn.current ? now : was;
+  // Once the task has opened, keep its live list (and pages) even if
+  // sign-in fails. The earlier screen only tells us where to go back to.
+  return held.current?.step === "question" ? was : now;
 }
 
 /** On screen from the first frame, before `agent` exists: guarded inside,
