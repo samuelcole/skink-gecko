@@ -6386,26 +6386,26 @@ class UINext(unittest.TestCase):
             return f"http://{name}"
         return f"http://127.0.0.1:{server.server_port}"
 
-    def pointed(self, m: Marionette) -> dict:
+    def pointed(self, m: Marionette, target="tuesday") -> dict:
         """The highlight on the page on show, against the passage it's for
         and the part of the page that can be seen. Only the browser can see
         the highlight, so this asks as the browser."""
         result = m.execute_async_script("""
-            const done = arguments[0];
+            const [target, done] = arguments;
             const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
             global.getActor("MarionetteCommands").executeScript(`
                 const docShell = window.docShell;
                 const marks = docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
                   .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
-                const row = document.getElementById("tuesday"), line = row.getBoundingClientRect();
+                const row = document.getElementById(arguments[0]), line = row.getBoundingClientRect();
                 const plain = text => String(text).replace(/\\s+/g, "");
                 return {
                   marked: marks.rangeCount === 1 && plain(marks.getRangeAt(0)) === plain(row.textContent),
                   inView: line.top >= 0 && line.bottom <= innerHeight && line.width > 0,
                 };
-            `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
+            `, [target], {sandboxName: "system", newSandbox: true, timeout: 5000})
               .then(value => done({value}), e => done({error: String(e)}));
-        """)
+        """, [target])
         if "error" in result:
             self.fail(f"reading the highlight failed: {result['error']}")
         return result["value"]
@@ -15231,6 +15231,84 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.slow.set()
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
+
+    def test_skink_wont_press_a_page_hidden_behind_another(self):
+        """A popup and its opener share a site and button name. The task's
+        references still belong to the opener, even with the popup in front."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        button = "<button onclick='n.value++'>Press</button><output id=n>0</output>"
+        (folder / "a.html").write_text("<!doctype html><title>A</title><h1 id=heading>First page</h1>" + button +
+                                       "<a href='/b.html' target=_blank>Open another</a>")
+        (folder / "b.html").write_text("<!doctype html><title>B</title><h1>Second page</h1>" + button)
+        base = self.pages_server(folder, "buttons.example.com")
+        first, second = base + "/a.html", base + "/b.html"
+        server = self.stand_in(Scripted)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+
+        targets = []
+
+        def press(name):
+            def call(messages):
+                outline = next(t["content"] for t in reversed(messages) if t["role"] == "tool")
+                ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+                if ref:
+                    targets.append(name)
+                return ("webpane_act", {"actions": [dict(ref=ref[1] if ref else "", do="click",
+                    why="You asked", happens="It goes on", effect="none")]})
+            return call
+
+        def count(url):
+            return m.execute_async_script("""
+                const [url, done] = arguments, host = window.skinkPaneHost;
+                const tab = host.list().find(p => p.url === url).tab;
+                host.find(tab).browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript("return document.querySelector('#n')?.value", [],
+                    {sandboxName: "system", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """, [url])
+
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        finished = lambda text: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == text
+        snapshot = ("webpane_snapshot", {})
+        server.script = [first, snapshot, press("Open another"), "Opened."]
+        self.run_item(m, "Open another page.")
+        self.wait(lambda: asking() or finished("Opened."), "the link")
+        if asking():
+            self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: finished("Opened.") and showing() == second and count(second) == "0", "the popup in front")
+        self.assertEqual(count(first), "0")
+
+        point = ("webpane_point", {"text": "First page"})
+        server.script = [point, snapshot, press("Press"), "Checked."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it." + Keys.ENTER)
+        self.wait(lambda: asking() or finished("Checked."), "the hidden action")
+        asked = asking()
+        self.screenshot(m, f"{self._testMethodName}-popup")
+        if asked:
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: finished("Checked."), "the result")
+        hidden = showing(), count(first), count(second), asked
+
+        # Bring the task's own page back before trying the same button again.
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            host.focus(host.list().find(p => p.url === arguments[0]).tab);
+        """, [first])
+        self.assertEqual(showing(), first)
+        server.script = [snapshot, press("Press"), "Pressed."]
+        self.real_type(m, "[data-testid=composer-input]", "Press it now." + Keys.ENTER)
+        self.wait(asking, "the question for the visible button")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: finished("Pressed."), "the visible action")
+        self.assertEqual(targets, ["Open another", "Press", "Press"])
+        self.assertEqual((count(first), count(second)), (str(int(hidden[1]) + 1), "0"))
+        self.assertEqual(hidden, (second, "0", "0", False))
+        self.assertFalse(self.pointed(m, "heading")["marked"], "the hidden page was marked")
 
     def test_an_online_model_sees_a_long_page_in_one_look(self):
         """It gets the whole outline at once, so it can press the last button on
