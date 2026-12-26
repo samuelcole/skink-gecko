@@ -11,10 +11,9 @@
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 
 const SECONDS = 8;
-// Lines at once. A task keeps no more than this about failures, the last of
-// them counting any that follow, and a newer line about anything else pushes an
-// old one out: a page that downloads without end can't fill the window or a queue.
+// Keep room for a timed line even when nobody dismisses a failure.
 const MOST = 3;
+const MAX_FAILURES = MOST - 1;
 
 function html(name, text = "") {
   const element = document.createElementNS("http://www.w3.org/1999/xhtml", name);
@@ -73,7 +72,9 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   }
 
   function update(inFront = Services.focus.activeWindow === window) {
-    const showing = notices.filter(here).slice(0, MOST);
+    // Closed tasks can bring their own failures alongside this task's.
+    let failures = 0;
+    const showing = notices.filter(n => here(n) && (!n.failed || ++failures <= MAX_FAILURES)).slice(0, MOST);
     for (const n of notices) {
       // Out of sight, its time stops, and starts again in full.
       if (!inFront || !showing.includes(n)) {
@@ -101,7 +102,7 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   function add({ task, name, text, failed = false }) {
     const own = notices.filter(n => n.task === task);
     const failures = own.filter(n => n.failed);
-    if (failed && failures.length >= MOST) {
+    if (failed && failures.length >= MAX_FAILURES) {
       const last = failures.at(-1);
       last.more = (last.more ?? 0) + 1;
       last.line?.querySelector("span").replaceChildren(...wordsFor(last));
