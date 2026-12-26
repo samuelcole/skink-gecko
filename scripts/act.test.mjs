@@ -355,6 +355,27 @@ test("input changing the selection stops change before it can save another entry
   assert.deepEqual(sent, ["input"]);
 });
 
+test("a single choice can't become a multiple choice during input", () => {
+  const list = live(listOf(["Peru"], ["Portugal"], ["Spain"]), { dispatchEvent() {
+    list.multiple = true;
+    list.options[2].selected = true;
+  } });
+  assert.equal(choose(list, "Portugal"), "unconfirmed");
+});
+
+test("a card number inside a longer name is private too", () => {
+  const number = "Visa 4111 1111 1111 1111 ending today";
+  const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));
+  assert.deepEqual(choice(list, "Missing", nothingPrivate).names, ["None", "Business"]);
+  assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" });
+});
+
+test("an entry that can't be named without a private value isn't offered for approval", () => {
+  const list = live(listOf(["None"], ["Seat 1"], ["Seat 2"]));
+  const hidden = { around: new Set(), all: new Set(["1", "2"]) };
+  assert.equal(choice(list, "Seat 1", hidden).reason, "private");
+});
+
 test("a cleaned card number is neither suggested nor shown as a group", () => {
   const number = "4111\u200b1111 1111 1111";
   const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));

@@ -182,15 +182,16 @@ export function describe(el, service, hidden) {
     const other = clean(read(target)?.name);
     if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   }
-  const open = openList(el);
-  const list = open ?? (el.localName === "select" ? el : null);
-  if (list) name = cardNumber(key(name)) ? "" : entry(name);
+  // For clicks and arrows, classify the control the step actually touches.
+  const open = openList(el) ?? openList(target);
+  const list = open ?? (target.localName === "select" ? target : null);
+  if (list) name = containsCard(name) ? "" : entry(name);
   // Whether this is a list is said from the element itself: a page's own role
   // never hides it, which matters for a closed one, whose AX role it could set.
   // `select` says the role came from a real <select>, never from a page's own
   // role on something else: a div with role="listbox" still reads "listbox",
   // but choose() can't act on it, so the agent must tell the two apart.
-  return { role: open ? (open === el ? "listbox" : "option") : list ? "combobox" : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
+  return { role: open ? (el.localName === "option" ? "option" : "listbox") : list ? "combobox" : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
     secret: !!secretField(list ?? target), select: !!list,
     ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
@@ -233,7 +234,7 @@ export function holds(el, name, hidden) {
   if (el.localName === "input" && !TEXT_TYPES.has(el.type) && !TIME_TYPES.has(el.type)) return "";
   const value = (el.localName === "select" ? (el.selectedOptions[0] ? labelOf(el.selectedOptions[0]) : undefined) : el.value) ?? "";
   const shown = conceal(value, hidden, hidden.all);
-  if (el.localName === "select") return cardNumber(key(shown)) ? "" : cut(entry(shown), 40);
+  if (el.localName === "select") return containsCard(shown) ? "" : cut(entry(shown), 40);
   return cardNumber(value) ? "" : cut(clean(shown), 40);
 }
 
@@ -257,6 +258,8 @@ const entry = label => clean(label).replace(/["\u201c-\u201f\uff02]/gu, "″");
 // that a name the AI was given still finds its entry. ' and \u2019 are one name.
 const MARKS = /["'[\]\u2018-\u201f\uff02\uff3b\uff3d]/gu;
 const key = label => clean(entry(label).replace(MARKS, ""));
+// Check numbers inside a label too, not just labels made entirely of digits.
+const containsCard = text => [...key(text).matchAll(/\d(?:[\s./\p{Pd}\u2212]*\d){11,18}/gu)].some(([digits]) => cardNumber(digits));
 // What the page draws with no box at all is never offered or chosen, whether
 // that's the hidden attribute or its own display: none.
 const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden ||
@@ -322,26 +325,47 @@ export function choice(list, name, hidden) {
   if (reason === "no_entry") {
     const wanted = typeof name === "string" ? key(name).toLowerCase() : "";
     const near = one => !!wanted && (one.toLowerCase().includes(wanted) || wanted.includes(one.toLowerCase()));
-    const names = [...list.options].filter(one => !barred(one)).map(one => key(shown(labelOf(one))))
-      .filter(one => one && !cardNumber(one));
+    const names = [...list.options].filter(one => !barred(one)).map(one => key(labelOf(one)))
+      .filter(one => one && !containsCard(one) && shown(one) === one);
     return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
   }
   if (reason) return { reason };
   const group = entry(groupOf(list.options[index]));
-  if (cardNumber(key(option)) || cardNumber(key(group))) return { reason: "private" };
+  if ([option, group].some(text => containsCard(text) || shown(text) !== text)) return { reason: "private" };
   if (index === list.selectedIndex) return { reason: "already" };
   const mark = `${identity(list)}:${identity(list.options[index])}:${listPrint(list)}`;
-  return { option: entry(shown(option)), group: entry(shown(group)), list: mark };
+  return { option, group, list: mark };
+}
+
+/** A direct list ref needs one unambiguous, complete name. Never guess
+ * between two lists or let an ARIA override hide a conflicting label. */
+function namedChoice(el, option, hidden, service, name) {
+  if (el.localName !== "select") return { reason: "not_list" };
+  if (secretField(el)) return { reason: "private" };
+  const called = list => entry(service.getAccessibleFor(list)?.name ?? "");
+  if (!name || name !== called(el) || conceal(name, hidden, hidden.all) !== name ||
+      [...el.labels].some(label => inView(label) && (label.contains(el) ?
+        el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : entry(label.innerText) !== name))) {
+    return { reason: "private" };
+  }
+  const doc = el.ownerDocument;
+  for (const root of [doc, ...doc.getConnectedShadowRoots()]) {
+    for (const other of root.querySelectorAll("select")) {
+      if (other !== el && key(called(other)) === key(name)) return { reason: "same_name" };
+    }
+  }
+  return choice(el, option, hidden);
 }
 
 /** What each of these is now. null for any that can't be used. Changes nothing.
  * `options` has the entry each step wants to choose, or null. */
 export async function targets(document, els, options = []) {
-  els = els.map((el, i) => el && typeof options[i] === "string" ? used(el) : el);
   const service = await tree(els);
   const hidden = privateFields(document);
+  els = els.map(el => el?.ownerDocument === document ? el : null);
   const now = els.map(el => describe(el, service, hidden));
-  const choices = els.map((el, i) => now[i] && typeof options[i] === "string" ? choice(el, options[i], hidden) : null);
+  const choices = els.map((el, i) => now[i] && typeof options[i] === "string" ?
+    namedChoice(el, options[i], hidden, service, now[i].name) : null);
   choices.forEach((found, i) => { if (found?.list) Object.assign(now[i], found); });
   return { targets: now, choices, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
 }
@@ -397,7 +421,7 @@ export function choose(list, name) {
   if (index === undefined) return "changed";
   const win = list.ownerDocument.defaultView;
   const original = list.options[index], value = original.value, group = groupOf(original);
-  const stillChosen = () => list.isConnected && list.ownerDocument.defaultView === win &&
+  const stillChosen = () => !list.multiple && list.isConnected && list.ownerDocument.defaultView === win &&
     list.options[list.selectedIndex] === original && original.value === value &&
     groupOf(original) === group && entry(labelOf(original)) === option;
   return select(list, index, stillChosen) && stillChosen() ? "" : "unconfirmed";
@@ -494,12 +518,10 @@ async function write(target, text, acting) {
  * began, and `stopped()` whether nobody waits for it any more. Between the last look at the target and the action nothing is awaited,
  * so the page's own scripts can't run in between.
  */
-export async function act(el, step, { expect, approved, taken, acting, stopped = () => false }) {
+export async function act(el, step, { document, expect, approved, taken, acting, stopped = () => false }) {
   const no = reason => ({ ok: false, reason });
   if (!validStep(step)) return no("failed");
-  const ref = el;
-  if (el && step.do === "choose") el = used(el);
-  if (!el?.isConnected) return no("stale");
+  if (!el?.isConnected || el.ownerDocument !== document) return no("stale");
   const doc = el.ownerDocument, win = doc.defaultView;
   el.scrollIntoView({ block: "center", behavior: "instant" });
   el.animate([{ outline: "3px solid #f5a623" }, { outline: "3px solid #f5a623" }], SHOW_MS);
@@ -513,8 +535,8 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
     const hidden = privateFields(doc);
     const now = describe(el, service, hidden);
     if (now && step.do === "choose") {
-      if (!ref.isConnected || used(ref) !== el) return "changed";
-      Object.assign(now, choice(el, step.option, hidden));
+      if (el.ownerDocument !== document || used(el) !== el) return "changed";
+      Object.assign(now, namedChoice(el, step.option, hidden, service, now.name));
     }
     return same(now, expect, step) ? refusal(step, now, approved) : "changed";
   };

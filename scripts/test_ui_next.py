@@ -7071,6 +7071,32 @@ class UINext(unittest.TestCase):
             allow()
             self.assertEqual(chosen("Size"), "Large")
 
+        with self.subTest("a wrapping label cannot hide behind an aria-label"):
+            in_page("document.getElementById('size').setAttribute('aria-label', 'Dimensions')")
+            self.wait(lambda: 'listbox "Dimensions"' in page("Skink:Outline", {})["outline"], "the new accessible name")
+            target = page("Skink:ActTargets", dict(refs=[ref("Dimensions")], options=["Small"]))["targets"][0]
+            self.assertNotIn("option", target, "a conflicting label isn't a clear list name")
+
+        with self.subTest("a button in a label cannot disguise a closed list from an arrow"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<label for=country><span role=button tabindex=0 aria-label=Region>Region</span></label>')")
+            self.wait(lambda: 'button "Region"' in page("Skink:Outline", {})["outline"], "the accessible button in the label", timeout=3)
+            mine = ref("Region")
+            self.assertEqual(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0]["role"], "combobox")
+            target = page("Skink:ActTargets", dict(refs=[mine], options=["Spain"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("two lists with the same name cannot be chosen from"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<select aria-label=Place><option>Lima<option>Oslo</select><select aria-label=Place><option>Porto</select>')")
+            self.wait(lambda: page("Skink:Outline", {})["outline"].count('combobox "Place"') == 2, "both lists in the outline")
+            target = page("Skink:ActTargets", dict(refs=[ref("Place")], options=["Oslo"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("moving a referenced list into a frame invalidates the reference"):
+            mine = ref("Place")
+            self.assertIsNotNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
+            in_page("document.querySelector('iframe').contentDocument.body.appendChild(document.querySelector('select[aria-label=Place]'))")
+            self.assertIsNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_on_pages_as_they_really_are(self):
         """At the usual limit: everything it would type is shown first, a
