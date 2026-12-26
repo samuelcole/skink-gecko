@@ -1817,18 +1817,24 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice):
   const { asking, working } = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const before = useRef({ list, state: now });
   const held = useRef<string | null>(null);
+  const signingIn = useRef(false);
   const id = now.open;
   if (before.current.list !== list || id === null || id === before.current.state.open) held.current = null;
   else if (asking && now.modelWaiting.includes(id)) held.current = id;
-  // Neither waiting nor refused: there's an AI now, and it's on its way.
-  else if (held.current !== id || (!asking && (working || !(now.modelWaiting.includes(id) || now.runErrors[id])))) held.current = null;
-  const refused = held.current !== null && !asking && !!now.runErrors[held.current];
+  // Show the task during Otari sign-in, but keep the previous screen for
+  // Not now if the question returns. Closing the page skips that question.
+  else if (held.current !== id) held.current = null;
+  else if (working !== "otari") {
+    if (signingIn.current || working || !(now.modelWaiting.includes(id) || now.runErrors[id])) held.current = null;
+  }
+  signingIn.current = held.current !== null && working === "otari";
+  const refused = held.current !== null && !asking && !working && !!now.runErrors[held.current];
   if (held.current === null) before.current = { list, state: now };
   const was = before.current.state;
   useLayoutEffect(() => {
     if (refused) void list?.show(was.open);
   }, [refused, list, was]);
-  return held.current === null ? now : was;
+  return held.current === null || signingIn.current ? now : was;
 }
 
 /** On screen from the first frame, before `agent` exists: guarded inside,
