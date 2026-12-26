@@ -211,7 +211,7 @@ It then builds in a build slot, runs `scripts/check.sh`, builds and notarizes th
 
 ### Updates
 
-A signed Mac app asks GitHub once a day for this repository's releases and follows the newest `build-<N>`, pre-releases included. GitHub sees your IP address and the browser's user agent; Skink adds nothing else. The app downloads a newer build in the background and installs it after you quit. The new UI also offers **Restart to update**. Chats, models, memory and the browser profile live outside the app, so an update doesn't touch them.
+A signed Mac app asks GitHub once a day for this repository's releases and follows the newest `build-<N>`, pre-releases included. If it can’t get the release list, it tries again every hour while the app stays open, then goes back to daily checks when one succeeds. GitHub sees your IP address and the browser's user agent; Skink adds nothing else. The app downloads a newer build in the background and installs it after you quit. The new UI also offers **Restart to update**. Chats, models, memory and the browser profile live outside the app, so an update doesn't touch them.
 
 The app installs a download only if its signature is intact and from the same Developer ID team as the running app, macOS accepts it as notarized, and the build number inside it is the one offered and higher than the running one. The new app replaces the old one in a single step, so a failed or interrupted install leaves the old app in place. (A power cut wasn't tested.) That step needs an APFS disk, the default on a Mac. An app that can't write to its own folder, such as one opened straight from Downloads, can't update; move it to Applications. Development builds aren't signed, so they never update.
 
