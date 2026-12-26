@@ -121,6 +121,9 @@ AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
 the key it doesn't take, or `"limit_reached"` when the plan itself won't take
 more requests right now). On those refusals the host adds the turn's
 `error.data.provider`, since the default can change before the reply.
+Only on an Otari turn, the host translates `"model_refused"` with
+`error.data.refusal` `"otari_credit"` to reason `"otari_credit"`. Older hosts
+ignore the extra field and still offer another AI.
 The host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
