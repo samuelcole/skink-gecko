@@ -166,6 +166,75 @@ if [ "$(uname)" = Darwin ]; then
   wait "$hold_pid" 2>/dev/null || true
 fi
 
+# With stand-in tools, count configures, not files left in the local cache.
+# Keep the real-tool tests above for flags and the macOS deployment target.
+if [ "$(uname)" = Darwin ]; then
+  export PROBE="$tmp/toolchain"
+  mkdir -p "$PROBE"/{tools,other-cmake,unrelated,sdk}
+  export PROBE_XCRUN=$(command -v xcrun)
+  cat > "$PROBE/tools/cmake" <<'SH'
+#!/bin/bash
+case $1 in
+  --version) echo 'cmake version 4.0.0' ;;
+  -S) echo configure >> "$PROBE/configures" ;;
+  --build) ;;
+  --install)
+    mkdir -p "$6/bin"
+    printf '#!/bin/sh\necho skink-agent 0.2.0\n' > "$6/bin/skink-agent"
+    chmod +x "$6/bin/skink-agent" ;;
+  *) exit 1 ;;
+esac
+SH
+  cp "$PROBE/tools/cmake" "$PROBE/other-cmake/cmake"
+  cat > "$PROBE/tools/cc" <<'SH'
+#!/bin/bash
+cat "$PROBE/compiler.version"
+SH
+  cp "$PROBE/tools/cc" "$PROBE/tools/c++"
+  cat > "$PROBE/tools/xcrun" <<'SH'
+#!/bin/bash
+if [[ $1 == --show-sdk-path ]]; then echo "$PROBE/sdk"; else exec "$PROBE_XCRUN" "$@"; fi
+SH
+  chmod +x "$PROBE"/{tools/*,other-cmake/cmake}
+  echo 'compiler version 1' > "$PROBE/compiler.version"
+  echo 'SDK version 1' > "$PROBE/sdk/SDKSettings.plist"
+  probe_path="$PROBE/tools:$PATH"
+  probe_build() {
+    PATH="$1" SKINK_SHARED_AGENT="$2" ../gecko/scripts/build-agent.sh "$PROBE/out" > "$PROBE/build.log"
+    test "$("$PROBE/out/skink-agent" --version)" = 'skink-agent 0.2.0'
+  }
+  failures=0
+  expect_configures() {
+    local seen
+    seen=$(wc -l < "$PROBE/configures")
+    if [ "$seen" -eq "$1" ]; then
+      echo "ok    $2"
+    else
+      echo "FAIL  $2: expected $1 configures, got $seen" >&2
+      failures=$((failures + 1))
+    fi
+  }
+  probe_build "$probe_path" 1
+  expect_configures 1 'cold build configures'
+  probe_build "$PROBE/unrelated:$probe_path" 1
+  expect_configures 1 'unrelated PATH change reuses the finished agent'
+  before=$(wc -l < "$PROBE/configures")
+  echo 'compiler version 2' > "$PROBE/compiler.version"
+  probe_build "$probe_path" 1
+  expect_configures "$((before + 1))" 'compiler version change configures'
+  before=$(wc -l < "$PROBE/configures")
+  echo 'SDK version 2' > "$PROBE/sdk/SDKSettings.plist"
+  probe_build "$probe_path" 1
+  expect_configures "$((before + 1))" 'SDK update at the same path configures'
+  before=$(wc -l < "$PROBE/configures")
+  probe_build "$PROBE/other-cmake:$probe_path" 1
+  expect_configures "$((before + 1))" 'different cmake at the same version configures'
+  before=$(wc -l < "$PROBE/configures")
+  probe_build "$probe_path" ''
+  expect_configures "$((before + 1))" 'non-shared build configures with a finished agent available'
+  test "$failures" -eq 0
+fi
+
 # A failed readiness check must leave the previous executable intact.
 echo 'int main() { std::cout << "skink-agent 0.2.0"; return 1; }' > bad.cpp
 echo '#include <iostream>' > main.cpp

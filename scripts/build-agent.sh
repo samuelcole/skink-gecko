@@ -46,22 +46,60 @@ if [[ $(uname) == Darwin ]]; then
   done
 fi
 
+tool_identity() {
+  local tool path version
+  for tool in "$@"; do
+    path=$(type -P "$tool") || return 1
+    [[ $path == /* ]] || path="$PWD/$path"
+    version=$("$path" --version) || return 1
+    printf '%s\0' "$path" "$version"
+  done
+}
+
 # CMake caches compiler and environment flags on first configure.
 options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DBUILD_TESTING=OFF)
 key=$({
-  printf '%s\0' "${options[@]}" "$PATH" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
+  printf '%s\0' "${options[@]}" "${CC-}" "${CXX-}" "${CFLAGS-}" "${CXXFLAGS-}" "${OBJCFLAGS-}" "${OBJCXXFLAGS-}" \
     "${LDFLAGS-}" "${SDKROOT-}" "${MACOSX_DEPLOYMENT_TARGET-}" "${DEVELOPER_DIR-}" \
     "${CPATH-}" "${CPLUS_INCLUDE_PATH-}" "${C_INCLUDE_PATH-}" "${LIBRARY_PATH-}" \
     "${OBJC_INCLUDE_PATH-}" "${CMAKE_PREFIX_PATH-}" "${CMAKE_TOOLCHAIN_FILE-}" "${CMAKE_OSX_ARCHITECTURES-}" \
     "${VCToolsVersion-}" "${WindowsSDKVersion-}"
   if [[ -n ${CMAKE_TOOLCHAIN_FILE-} ]]; then
-    shasum -a 256 "$CMAKE_TOOLCHAIN_FILE"
+    shasum -a 256 "$CMAKE_TOOLCHAIN_FILE" || exit 1
   fi
-  cmake --version
-  uname -m
+  uname -m || exit 1
   if [[ $(uname) == Darwin ]]; then
-    xcrun --show-sdk-path
-    xcrun clang --version
+    # The usual macOS Ninja build finds cc, c++ and ninja in PATH. Record
+    # those tools instead of unrelated PATH entries. Leave CMake's search
+    # alone when a compiler, toolchain or alternate search is configured.
+    if [[ -z ${CC-}${CXX-}${CMAKE_TOOLCHAIN_FILE-}${CMAKE_PREFIX_PATH-}${CMAKE_PROGRAM_PATH-} ]] &&
+       ! type -P ninja-build >/dev/null && ! type -P samu >/dev/null &&
+       tool_identity cmake ninja cc c++; then
+      for tool in xcrun ar ld ranlib nm strip install_name_tool otool objdump pkg-config; do
+        printf '%s\0' "$(type -P "$tool" || true)"
+      done
+    else
+      printf '%s\0' "$PATH" "${CMAKE_PROGRAM_PATH-}"
+      tool_identity cmake || exit 1
+    fi
+    xcrun --find clang || exit 1
+    xcrun clang --version || exit 1
+    # With no explicit sysroot, Apple clang uses the bare xcrun SDK. Its
+    # path can be an unversioned symlink; include settings behind that link.
+    if [[ -d ${SDKROOT-} ]]; then
+      sdk=$SDKROOT
+    elif [[ -n ${SDKROOT-} && $SDKROOT != */* ]]; then
+      sdk=$(xcrun --sdk "$SDKROOT" --show-sdk-path) || exit 1
+    else
+      sdk=$(xcrun --show-sdk-path) || exit 1
+    fi
+    printf '%s\0' "$sdk"
+    for settings in "$sdk/SDKSettings.plist" "$sdk/SDKSettings.json"; do
+      if [[ -f $settings ]]; then shasum -a 256 "$settings" || exit 1; fi
+    done
+  else
+    printf '%s\0' "$PATH"
+    cmake --version || exit 1
   fi
 } | shasum -a 256 | cut -d' ' -f1)
 
