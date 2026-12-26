@@ -243,13 +243,13 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. A third is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. Closing the last sign-in page in the new UI returns `"cancelled"`, so the shell stops waiting without asking again. A third argument is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
-| `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
+| `cancelModel` | — | provider-defined | Cancels a running Nemotron download or, in the new UI, a sign-in. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to the open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
