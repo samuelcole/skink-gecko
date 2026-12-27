@@ -410,7 +410,7 @@ async function unsure() {
 test("words typed after an answer was lost outlive the list, and are saved over the right memory", async () => {
   const { memories, state, row, current, back } = await unsure();
   assert.deepEqual([state().rows[1]!.editing, state().rows[1]!.stale], [true, false]);
-  assert.match(state().rows[1]!.note, /Try again\.$/);
+  assert.equal(state().rows[1]!.note, "Skink couldn’t check whether this was saved. Try again.");
   memories.type(row, "Other words, and more");
   memories.close();
   memories.open(); // still away

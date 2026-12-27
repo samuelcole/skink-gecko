@@ -295,6 +295,7 @@ export class Memories {
       : from.memory.content === words ? from.memory
       : await this.#host.edit(from.memory.id, words).catch(() => undefined));
     const memory = answer === "unsure" ? undefined : answer;
+    if (answer === "unsure") failed.note = "Skink couldn’t check whether this was saved. Try again.";
     if (from) Object.assign(saving, { memory: from.memory, tried: answer === "unsure" ? from.tried ?? words : answer === undefined ? from.tried : undefined });
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
