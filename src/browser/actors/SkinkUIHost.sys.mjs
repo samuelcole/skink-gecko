@@ -1716,11 +1716,12 @@ export function connect(window) {
   // turn that uses its account is running, for that turn's route.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    // `asked` is the turn whose key it came with: none for the agent's own.
+    // `asked` has the key it came with and its turn's route: none for the
+    // agent's own.
     // One that's running allows only what is asked for it.
     return ChatGPT.start((account, asked) => {
       const usable = route => route?.provider === "ChatGPT" && route.account === account;
-      const running = turns.values().find(turn => turn.sent && usable(turn.route) && turn === asked);
+      const running = turns.values().find(turn => turn.sent && usable(turn.route) && asked && turn.key === asked.key);
       if (running) return running.route;
       // Between messages, the agent may still ask what to remember of the
       // last, as long as ChatGPT is what's chosen and the yes is for this
@@ -1988,6 +1989,7 @@ export function connect(window) {
           current();
           // Its key says which model, and which turn.
           params.route = service.forTurn(mine);
+          mine.key = params.route.key;
         }
       }
       current();

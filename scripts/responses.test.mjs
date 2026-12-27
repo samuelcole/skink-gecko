@@ -91,6 +91,16 @@ test("each turn has a key of its own, with its model, which outlives it", async 
   assert.equal(ask(undefined, small.key).status, 403, "the agent it was for has ended");
 });
 
+test("a turn's key keeps its route, and nothing else of the turn", async () => {
+  const { made, sent, ask } = service();
+  const turn = { route: { model: "small" }, request: "a long page" };
+  const { key } = made.forTurn(turn);
+  const pending = ask(undefined, key);
+  assert.deepEqual(sent[0].turn, { key, route: { model: "small" } });
+  done(sent[0]);
+  await pending.finished;
+});
+
 test("signing out ends every request and each route's key, for good", async () => {
   const { made, sent, ask } = service();
   const old = made.forTurn({ route: { model: "small" } });

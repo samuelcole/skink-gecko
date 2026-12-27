@@ -16057,6 +16057,68 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
         self.assertEqual(m.execute_script("return window.answering"), "open")
 
+    def check_chatgpt_is_not_asked_through_another(self, prefs) -> None:
+        """ChatGPT gave no answer about one message. Another has just been
+        answered, but the window doesn't know yet, and this computer's AI is
+        chosen meanwhile. The second one's sign-in isn't used for the first."""
+        scripted = os.environ["SKINK_SCRIPTED_AGENT"]
+        # Holds back each reply that ends a message, while the file is there.
+        agent = f"""#!PYTHON -u
+import os, subprocess, sys, time
+proc = subprocess.Popen([{scripted!r}, *sys.argv[1:]], stdout=subprocess.PIPE)
+for line in proc.stdout:
+    while b'"stopReason"' in line and os.path.exists("DATA/hold"):
+        open("DATA/held", "w").close()
+        time.sleep(0.05)
+    sys.stdout.buffer.write(line)
+    sys.stdout.buffer.flush()
+sys.exit(proc.wait())
+"""
+        m = self.run_app(ui_next=True, agent=agent, memory="stand-in", extra_prefs=prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", 30)
+        self.judging_chatgpt(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+        self.say_and_wait(m, "I like birch spoons.")
+        self.wait(lambda: self.judged(m), "ChatGPT to be asked about it", timeout=30)
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            const go = Promise.withResolvers();
+            window.answering = false;
+            window.letAnswer = go.resolve;
+            window.judged.length = 0;
+            window.judgeFails = false;
+            ChatGPT.fetch = async (url, options) => {
+                if (String(url).endsWith("/responses") && !options.body.includes("Worth keeping?")) { window.answering = true; await go.promise; }
+                return real(url, options);
+            };
+        """)
+        # It's asked before the first message's own end, which mustn't be held back.
+        self.wait(lambda: "Answering" not in (self.rows(m)[0]["status"] or ""), "the first message to end", timeout=30)
+        (self.data_root / "hold").touch()
+        self.addCleanup(lambda: (self.data_root / "hold").unlink(missing_ok=True))
+        self.add_item(m, "I like oak tables.")
+        self.wait(lambda: m.execute_script("return window.answering"), "the second message to be at ChatGPT", timeout=30)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "ChatGPT" not in self.model_line(m), "this computer's AI to be chosen", timeout=30)
+        m.execute_script("letAnswer()")
+        self.wait(lambda: (self.data_root / "held").exists(), "the second message's end to be held back", timeout=30)
+        self.wait(lambda: self.judged(m), "ChatGPT to be asked about the second message", timeout=30)
+        time.sleep(3)
+        self.assertEqual((self.judged(m), self.facts()), ([["I like oak tables.", "first"]], ["I like oak tables."]))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_later_message_does_not_ask_chatgpt_about_the_one_before(self):
+        self.check_chatgpt_is_not_asked_through_another({})
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_later_task_does_not_ask_chatgpt_about_the_one_before(self):
+        self.check_chatgpt_is_not_asked_through_another({"skink.tasks.several": True})
+
     def test_an_account_seen_too_late_ends_nothing(self):
         """A conversation of one ChatGPT account looks it up, and learns only
         after another account has taken its place and is answering."""

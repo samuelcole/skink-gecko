@@ -106,7 +106,8 @@ export function serveResponses(account, send) {
   const uses = new Map();
   const newKey = turn => {
     const key = randomBytes(32).toString("base64url");
-    uses.set("Bearer " + key, {turn, active:new Set()});
+    // Only the route: the turn itself can hold a whole page.
+    uses.set("Bearer " + key, {turn:turn && {key, route:turn.route}, active:new Set()});
     return key;
   };
   const key = newKey(null);
