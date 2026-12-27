@@ -42,6 +42,11 @@ The to-do list, with a scripted agent, needs no model either:
   a page that didn't open doesn't stay on show; steps are in the agent's words.
 - test_the_highlight_is_on_the_right_words: words that are on a page more than
   once are marked only when it's clear which are meant.
+- test_a_passage_goes_back_to_its_place, test_a_passage_that_cant_be_shown_says_so,
+  test_only_the_latest_click_on_a_passage_counts: the page's own words under an
+  answer, and what a click on them does. With SKINK_SCRIPTED_AGENT,
+  test_a_passage_stays_with_its_answer: the same with the real agent's code,
+  after a restart.
 - test_the_highlight_stays_on_its_words: only the quoted words are marked, and
   the mark follows them as the page changes, under the page's own pop-ups.
   They're brought back into view until the person scrolls.
@@ -402,7 +407,16 @@ def use(name, args, typed=None):
                 return {"failed": True, "text": "stopped"}
         reply = got[0]
     result = json.loads(reply).get("result") or {"isError": True, "content": [{"text": "no such tool"}]}
-    return {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
+    got = {"failed": result.get("isError", False), "text": result["content"][0]["text"]}
+    passage = (result.get("structuredContent") or {}).get("passage")
+    if passage: got["passage"] = passage
+    return got
+def kept(passage):
+    # A query rules out the entire address; a fragment is simply dropped.
+    parts = urllib.parse.urlsplit(passage["url"])
+    kept = {"text": passage["text"], "site": parts.hostname}
+    if "?" not in passage["url"].split("#")[0]: kept["url"] = parts._replace(fragment="").geturl()
+    return kept
 def open_page(url): use("webpane_open", {"url": url})
 def use_tools(calls):
     # Each call is announced as the real agent does, with its own words for it.
@@ -417,10 +431,15 @@ def use_tools(calls):
         call = f"tool-{n}-{i}"
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": "pages__" + name,
                 "toolCallId": call, "rawInput": args, "_meta": {"skink": {"step": f"Doing step {i}"}}})
+        # "kept": for an address the agent doesn't keep, what it has instead.
+        instead = args.pop("kept", None)
         got = use(name, args, *typed)
+        passage = got.get("passage")
+        if passage and passage["text"] != args.get("text"): passage = None
+        if passage: passage = kept(passage) if instead is None else {"text": passage["text"], **instead}
         with open(data + "/used", "a") as f: f.write(json.dumps(got) + "\\n")
         update({"sessionUpdate": "tool_call_update", "status": "failed" if got["failed"] else "completed", "toolCallId": call,
-                "_meta": {"skink": {"step": f"Did step {i}"}}})
+                "_meta": {"skink": {"step": f"Did step {i}", **({"passage": passage} if passage else {})}}})
 def act():
     # One call that does several things: each update has the whole list so far.
     call = f"tool-{n}"
@@ -6836,6 +6855,11 @@ class UINext(unittest.TestCase):
                 if self.path.startswith("http://"):  # asked for through the proxy
                     self.path = urlsplit(self.path)._replace(scheme="", netloc="").geturl()
                 requests.append(self.path)
+                if self.path in moved:
+                    self.send_response(302)
+                    self.send_header("Location", moved[self.path])
+                    self.end_headers()
+                    return
                 if self.path == "/slow.html":
                     # Set before the wait, not after: a browser's own
                     # currentURI can lag behind the request actually
@@ -6843,6 +6867,17 @@ class UINext(unittest.TestCase):
                     # gone back yet for it to go on.
                     slow_requests.append(time.monotonic())
                     slow.wait(60)
+                if self.path == "/partial.html":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b'<!doctype html><title>Started</title><p id="first">First</p>'
+                                     b'<a style="position:fixed;inset:40%" href="#first">First</a>' + b' ' * 9000)
+                    self.wfile.flush()
+                    slow_requests.append(time.monotonic())
+                    slow.wait(60)
+                    self.wfile.write(b"<p>Second paragraph</p>")
+                    return
                 if self.path == "/gone-slow":  # A 404 that's still arriving.
                     self.send_response(404)
                     self.send_header("Content-Type", "text/html")
@@ -6866,13 +6901,14 @@ class UINext(unittest.TestCase):
             def end_headers(self):
                 # Or a second visit can come from the browser's own copy, and
                 # a test that waits for the request waits for nothing.
-                if self.path == "/slow.html":
+                if self.path in ("/slow.html", "/woods.html", "/partial.html") or self.path in moved:
                     self.send_header("Cache-Control", "no-cache")
                 super().end_headers()
 
         slow = self.slow = threading.Event()
         slow_requests = self.slow_requests = []
         requests = self.requests = []
+        moved = self.moved = {}  # path -> where it sends the browser instead
         self.addCleanup(slow.set)
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -6906,6 +6942,531 @@ class UINext(unittest.TestCase):
         if "error" in result:
             self.fail(f"reading the highlight failed: {result['error']}")
         return result["value"]
+
+    def marked(self, m: Marionette) -> "str | None":
+        """The words marked on the page on show, if they're in view."""
+        result = m.execute_async_script("""
+            const done = arguments[0];
+            const global = window.skinkPaneHost.selected()?.browsingContext.currentWindowGlobal;
+            if (!global) { done({value: null}); return; }
+            global.getActor("MarionetteCommands").executeScript(`
+                const marks = window.docShell.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsISelectionDisplay)
+                  .QueryInterface(Ci.nsISelectionController).getSelection(Ci.nsISelectionController.SELECTION_FIND);
+                if (marks.rangeCount !== 1) return null;
+                const range = marks.getRangeAt(0), box = range.getBoundingClientRect();
+                return box.top >= 0 && box.bottom <= innerHeight && box.height ? String(range).replace(/\\\\s+/g, " ").trim() : null;
+            `, [], {sandboxName: "system", newSandbox: true, timeout: 5000})
+              .then(value => done({value}), () => done({value: null}));  // the page is changing
+        """)
+        return result["value"]
+
+    def passages(self, m: Marionette) -> list:
+        """The words and the line under them, for each passage in the open conversation."""
+        return m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=quote]")].map(b =>
+              [b.querySelector("[data-testid=quote-words]").textContent, b.querySelector("[data-testid=quote-site]").textContent]);
+        """)
+
+    def click_passage(self, m: Marionette, index: int = -1) -> None:
+        m.execute_script("""
+            const all = [...document.querySelectorAll("[data-testid=quote]")];
+            for (const b of all) b.removeAttribute("data-clicked");
+            all.at(arguments[0]).setAttribute("data-clicked", "");
+            all.at(arguments[0]).scrollIntoView({block: "nearest"});
+        """, script_args=[index])
+        self.real_click(m, "[data-clicked]")
+
+    def ask_scripted_calls(self, m: Marionette, calls: list, same_task: bool = True) -> list:
+        """SCRIPTED_AGENT makes these calls. A new task has no page until it opens one."""
+        used = self.data_root / "used"
+        used.unlink(missing_ok=True)
+        words = "use " + json.dumps(calls)
+        if same_task:
+            self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+        else:
+            self.run_item(m, words)
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == len(calls), "the calls", timeout=60)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the answer to end")
+        got = [json.loads(line) for line in used.read_text().splitlines()]
+        self.assertFalse([one for one in got if one["failed"]], got)
+        return got
+
+    def showing(self, m: Marionette) -> "str | None":
+        return m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+
+    WOODS = "I went to the woods because I wished to live deliberately"
+
+    def woods(self) -> Path:
+        """A folder with a long page that has WOODS far down, and another page."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("woods", "slow"):
+            (folder / f"{name}.html").write_text(
+                f"<!doctype html><meta charset=utf-8><title>{name}</title><style>div{{height:3000px}}</style>"
+                f"<h1>Walden</h1><div>Far above.</div><p id=words>{self.WOODS}, to front only the essential facts of life.</p><div>Far below.</div>")
+        (folder / "other.html").write_text("<!doctype html><title>Other</title><h1>Nothing like the first one</h1><p>Twice. Twice.</p>")
+        return folder
+
+    def test_a_passage_goes_back_to_its_place(self):
+        """By a click and by the keyboard, on the page that's open, from
+        another page, and after the task was completed and its page closed."""
+        folder = self.woods()
+        base = self.pages_server(folder)
+        page, other = base + "/woods.html", base + "/other.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=1280, height=800)
+        point = ["webpane_point", {"text": self.WOODS}]
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page + "#top"}], point, point], same_task=False)
+        # Marked twice, shown once.
+        self.assertEqual(self.passages(m), [[f"\u201c{self.WOODS}\u201d", "127.0.0.1"]], "as the page writes it")
+        self.assertTrue(m.execute_script("""
+            const [answer, quote, steps] = ["turn-text", "quote", "steps-toggle"].map(id => document.querySelector(`[data-testid=${id}]`));
+            const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+            return after(answer, quote) && after(quote, steps);
+        """), "under the answer, above what it did")
+
+        tab = lambda: m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        away = lambda: (self.ui_in_pane(m, tab(), "scrollTo(0, 0)"), self.wait(lambda: self.marked(m) is None, "the words out of view"))
+        back = lambda label: self.wait(lambda: self.marked(m) == self.WOODS, label)
+        place = lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().top")
+        time.sleep(0.6)  # or the scroll away is taken for the page moving by itself, and undone
+        away()
+        before = place()
+        self.click_passage(m)
+        back("the words, by a click")
+        self.assertEqual(place(), before, "the conversation moved")
+        self.assertEqual(self.requests.count("/woods.html"), 1, "the page that's open was loaded again")
+
+        time.sleep(0.6)
+        away()
+        m.find_element("css selector", "[data-testid=quote]").send_keys(Keys.ENTER)
+        back("the words, by the keyboard")
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "quote", "the keyboard left the passage")
+
+        # Under the pointer, at a phone's width, in the dark and at double size.
+        def look(name):
+            seen = m.execute_script("""
+                const b = document.querySelector("[data-testid=quote]"), r = b.getBoundingClientRect();
+                const log = b.closest("[data-testid=transcript]"), box = log.getBoundingClientRect(), gutter = log.offsetWidth - log.clientWidth;
+                const text = document.createRange(); text.selectNodeContents(b);
+                const t = text.getBoundingClientRect();
+                const decoration = selector => getComputedStyle(document.querySelector(selector)).textDecorationLine;
+                const lines = ["[data-testid=quote-words]", "[data-testid=quote-site]", "[data-testid=steps-toggle] span"].map(decoration);
+                return {lines, height: r.height, inside: t.left >= r.left - 1 && t.right <= r.right + 1 && t.bottom <= r.bottom + 1,
+                        onScreen: r.left >= 0 && r.right <= innerWidth,
+                        // The keyboard's ring goes 4px outside the button, and the conversation cuts off what's outside it.
+                        ring: r.left - 4 >= box.left && r.right + 4 <= box.left + box.width - gutter, sideways: document.scrollingElement?.scrollWidth > innerWidth + 1};
+            """)
+            self.screenshot(m, f"{self._testMethodName}-{name}")
+            self.assertGreaterEqual(seen["height"], 44, name)
+            self.assertEqual(seen["lines"], ["underline", "none", "underline"], name)
+            self.assertEqual((seen["inside"], seen["onScreen"], seen["ring"], seen["sideways"]), (True, True, True, False), name)
+
+        for dark in (False, True):
+            self.look(m, 1280, 800, dark)
+            look(f"1280-{'dark' if dark else 'light'}")
+        m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
+        m.execute_script("window.browsingContext.textZoom = 2")
+        look("1280-double")
+        m.execute_script("window.browsingContext.textZoom = 1")
+
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}]])
+        self.assertEqual(self.showing(m), other)
+        self.click_passage(m)
+        back("the words, from another page")
+        self.assertEqual(self.showing(m), page, "the fragment isn't kept")
+
+        # Completed, its page is closed. Opened again, the passage opens it.
+        self.real_click(m, "[data-testid=item-check]")
+        # The page closes once the task has left the list. The pointer, or the keyboard, would keep it there.
+        self.point_away(m)
+        self.wait(lambda: self.rows(m) == [], "the task to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "deliberately")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "the completed task to be found")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: self.passages(m), "the conversation again")
+        self.assertIn(self.showing(m), (None, "about:blank"), "a completed task keeps no page")
+        self.click_passage(m)
+        back("the words, with the page closed")
+
+        # In a narrow window the conversation fills it, and the page comes up over it.
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "a phone's width")
+        def conversation():
+            self.real_click(m, "[data-testid=bar]")
+            time.sleep(0.6)
+            # Only the latest answer is up at first, and the passage is in the one before.
+            if m.execute_script("return document.querySelector('[data-testid=earlier]').textContent") == "Show earlier":
+                self.real_click(m, "[data-testid=earlier]")
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().height") >= 44, "the passage")
+            time.sleep(0.6)
+        conversation()
+        for dark in (False, True):
+            self.look(m, 390, 800, dark)
+            look(f"390-{'dark' if dark else 'light'}")
+        self.click_passage(m)
+        time.sleep(0.6)
+        self.screenshot(m, f"{self._testMethodName}-390-page")
+        back("the words, in a narrow window")
+        # With nothing to see on the page, the conversation stays up.
+        self.ui_in_pane(m, tab(), "document.getElementById('words').textContent = 'removed'")
+        conversation()
+        self.click_passage(m)
+        self.wait(lambda: self.passages(m)[0][1] == "No longer on the page", "that they're gone")
+        time.sleep(0.6)
+        self.assertTrue(m.execute_script("""
+            const {left, top, width} = document.querySelector("[data-testid=quote]").getBoundingClientRect();
+            return !!document.elementFromPoint(left + width / 2, top + 4)?.closest("[data-testid=quote]");
+        """), "the page came up with nothing to see on it")
+
+    def test_a_passage_is_the_pages_plain_text(self):
+        folder = self.woods()
+        page = self.pages_server(folder) + "/woods.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page}]], same_task=False)
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        # The dotted I folds to two code points. It must not change which
+        # letters are read from the original, or give the model the last word.
+        text = '<a href="https://example.invalid/">Open</a> [Go](https://example.invalid/)'
+        self.ui_in_pane(m, tab, "document.getElementById('words').textContent = 'İ ' + arguments[0]", text)
+        self.ask_scripted_calls(m, [["webpane_point", {"text": text}]])
+        self.assertEqual(self.passages(m), [[f'“{text}”', '127.0.0.1']])
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=quote-words] *')"))
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == text, "the literal words highlighted")
+        self.assertEqual(self.showing(m), page)
+
+    @unittest.skipUnless(os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_only_an_exact_point_keeps_the_page_words(self):
+        folder = self.woods()
+        page = self.pages_server(folder) + '/woods.html?private'
+        (folder / 'woods.html').write_text('<!doctype html><p>Open<br>daily</p><p>Tickets are $8.</p>')
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        call = lambda name, **args: dict(name='pages__' + name, arguments=args)
+        calls = [call('webpane_open', url=page), call('webpane_point', text='tickets are $8')]
+        self.run_item(m, f'Quote {page} CALL ' + json.dumps(calls))
+        self.wait(lambda: self.marked(m) == 'Tickets are $8', 'the folded match')
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == 'idle'
+        self.wait(idle, 'the first answer')
+        self.assertEqual(self.passages(m), [], 'the agent rejects a difference in capitalization')
+        self.real_type(m, '[data-testid=composer-input]', 'Quote CALL ' + json.dumps([call('webpane_point', text='Open daily')]) + Keys.ENTER)
+        self.wait(lambda: self.marked(m) == 'Opendaily' and idle(), 'the match across a line break')
+        self.assertEqual(self.passages(m), [['“Open daily”', '127.0.0.1']])
+        self.open_as_person(m, page.replace('127.0.0.1', 'localhost').split('?')[0])
+        self.wait(lambda: 'localhost' in (self.showing(m) or ''), 'another site')
+        before = list(self.requests)
+        self.click_passage(m)
+        self.wait(lambda: self.passages(m)[0][1] == 'Couldn’t open the page', 'no address was kept')
+        self.assertEqual(self.requests.count('/woods.html'), before.count('/woods.html'))
+
+    def test_a_passage_does_not_mark_a_changed_value(self):
+        page = self.pages_server(self.woods()) + '/woods.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [['webpane_open', {'url': page}]], same_task=False)
+        tab = m.execute_script('return String(window.skinkPaneHost.selected().browserId)')
+        change = lambda text: self.ui_in_pane(m, tab, "document.getElementById('words').textContent = arguments[0]", text)
+        for original, changed in [('$8', ['$85', '$8.50', '$8,000']), ('8', ['8:30', '-8', '1/8']),
+                                  ('Tickets are $8.', ['Tickets are $8.50']), ('cat', ['cats']), ('日本', [])]:
+            change(original)
+            self.ask_scripted_calls(m, [['webpane_point', {'text': original}]])
+            for new in changed:
+                with self.subTest(new=new):
+                    change(original)
+                    self.click_passage(m)
+                    self.wait(lambda: self.passages(m)[-1][1] == '127.0.0.1' and self.marked(m) == original, 'a fresh match')
+                    change(new)
+                    self.click_passage(m)
+                    self.wait(lambda: self.passages(m)[-1][1] == 'No longer on the page', 'the changed passage', timeout=2)
+                    self.assertIsNone(self.marked(m))
+            change('日本語' if original == '日本' else 'It costs ' + original + '.')
+            self.click_passage(m)
+            self.wait(lambda: self.marked(m) == original, 'the same passage in a sentence')
+
+        change('Tickets are $85')
+        before = self.passages(m)
+        self.ask_scripted_calls(m, [['webpane_point', {'text': '$8'}]])
+        self.assertEqual(self.passages(m), before, 'a partial price is not a quotation')
+
+    def test_a_passage_does_not_override_a_later_click_in_the_destination(self):
+        base = self.pages_server(self.woods())
+        page = base + '/partial.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.slow.set()
+        self.ask_scripted_calls(m, [['webpane_open', {'url': page}], ['webpane_point', {'text': 'Second paragraph'}],
+                                    ['webpane_open', {'url': base + '/other.html'}]], same_task=False)
+        self.slow.clear()
+        self.click_passage(m)
+        self.wait(lambda: self.showing(m) == page and m.execute_script('return !window.skinkPaneHost.selected().skinkCovered'), 'destination visible')
+        self.press_page(m)
+        self.wait(lambda: self.showing(m) == page + '#first', 'the in-page link')
+        self.slow.set()
+        self.wait(lambda: m.execute_script('return !window.skinkPaneHost.selected().skinkHeld'), 'the click finished')
+        time.sleep(0.5)
+        self.assertIsNone(self.marked(m), 'the person chose another section')
+
+    def test_a_failed_passage_reopen_leaves_no_empty_pane(self):
+        folder = self.woods()
+        page = self.pages_server(folder) + '/woods.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [['webpane_open', {'url': page}], ['webpane_point', {'text': self.WOODS}]], same_task=False)
+        m.execute_script('window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))')
+        alone = lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')")
+        self.wait(alone, 'the task without its page')
+        time.sleep(0.6)
+        (folder / 'woods.html').unlink()
+        before = self.requests.count('/woods.html')
+        self.click_passage(m)
+        self.wait(lambda: self.requests.count('/woods.html') > before, 'the request')
+        self.wait(lambda: self.passages(m)[0][1] == 'Couldn’t open the page', 'the failed reopen')
+        self.assertIsNone(self.showing(m))
+        self.wait(alone, 'conversation alone', timeout=3)
+
+    def test_a_passage_leaves_a_covered_page_alone(self):
+        base = self.pages_server(self.woods())
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={'dom.disable_open_during_load': False})
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [['webpane_open', {'url': base + '/woods.html'}], ['webpane_point', {'text': self.WOODS}],
+                                    ['webpane_open', {'url': base + '/other.html'}]], same_task=False)
+        tab = m.execute_script('return String(window.skinkPaneHost.selected().browserId)')
+        self.ui_in_pane(m, tab, "window.open('/other.html?popup')")
+        self.wait(lambda: self.showing(m) == base + '/other.html?popup', 'popup on top')
+        pages = lambda: m.execute_script('return window.skinkPaneHost.list().map(p => p.url)')
+        before = pages(), self.requests.count('/woods.html')
+        self.click_passage(m)
+        self.wait(lambda: self.passages(m)[0][1] != '127.0.0.1' or self.requests.count('/woods.html') > before[1], 'click handled')
+        self.assertEqual((pages(), self.requests.count('/woods.html')), before)
+        self.assertIsNone(self.marked(m))
+
+    def test_a_passage_that_cant_be_shown_says_so(self):
+        """Gone, there twice, on a page that doesn't open or leads elsewhere, or
+        with no address kept. What was marked before stays marked."""
+        folder = self.woods()
+        base = self.pages_server(folder, "reading.example.com")
+        page, other = base + "/woods.html", base + "/other.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.public_prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page}], ["webpane_point", {"text": self.WOODS}]], same_task=False)
+        line = lambda index=-1: self.passages(m)[index][1]
+        spoken = lambda: m.execute_script("return document.querySelector('[data-testid=quote] + [aria-live=polite]').textContent")
+        self.assertEqual((line(), spoken()), ("reading.example.com", ""))
+        tab = lambda: m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        words = lambda text: self.ui_in_pane(m, tab(), "document.getElementById('words').textContent = arguments[0]", text)
+
+        below = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]').getBoundingClientRect().top")
+        before = below()
+        words("Something else entirely.")
+        self.click_passage(m)
+        self.wait(lambda: line() == "No longer on the page", "that they're gone")
+        self.assertEqual(spoken(), "No longer on the page", "said aloud too")
+        self.assertEqual(below(), before, "what's under it moved")
+        self.screenshot(m, f"{self._testMethodName}-gone")
+        words(f"{self.WOODS}. {self.WOODS}.")
+        self.click_passage(m)
+        self.wait(lambda: line() == "On the page more than once", "that it's there twice")
+        self.assertIsNone(self.marked(m), "nothing says which is meant")
+        words(self.WOODS)
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == self.WOODS and line() == "reading.example.com", "a later click to work")
+
+        # The words go, the ones marked before don't.
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}], ["webpane_point", {"text": "Nothing like the first one"}]])
+        self.wait(lambda: self.marked(m) == "Nothing like the first one", "the other page's words")
+        self.moved["/woods.html"] = base.replace("reading", "elsewhere").replace("example.com", "example.org") + "/slow.html"
+        self.slow.set()
+        self.click_passage(m, 0)
+        self.wait(lambda: line(0) == "Couldn\u2019t open the page", "that it led to another site")
+        self.assertIsNone(self.marked(m), "words marked on a site the passage doesn't name")
+        self.moved["/woods.html"] = base + "/slow.html"
+        self.click_passage(m, 0)
+        self.wait(lambda: self.marked(m) == self.WOODS and line(0) == "reading.example.com", "the same site's new address")
+
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}]])
+        self.moved.clear()
+        (folder / "woods.html").unlink()
+        self.click_passage(m, 0)
+        self.wait(lambda: line(0) == "Couldn\u2019t open the page", "that it doesn't open")
+        self.assertEqual(self.showing(m), other, "the page from before stays")
+
+        # No address was kept: only the site's own page on show will do.
+        for site, works in (("reading.example.com", True), ("elsewhere.example.org", False), (None, False)):
+            with self.subTest(site=site):
+                before = len(self.passages(m))
+                self.ask_scripted_calls(m, [["webpane_point", {"text": "Nothing like the first one", "kept": {"site": site} if site else {}}]])
+                self.assertEqual([len(self.passages(m)), line()], [before + 1, site or ""])
+                self.ui_in_pane(m, tab(), "document.querySelector('h1').textContent = 'Nothing like the first one'")
+                self.assertIsNone(self.marked(m))
+                self.click_passage(m)
+                self.wait(lambda: self.marked(m) == "Nothing like the first one" if works else line() == "Couldn\u2019t open the page", "what came of it")
+                self.assertEqual(self.showing(m), other)
+
+    def test_only_the_latest_click_on_a_passage_counts(self):
+        """Scrolling the page from before doesn't undo a click. Leaving the task
+        does, and it says nothing about it."""
+        base = self.pages_server(self.woods())
+        slow, other = base + "/slow.html", base + "/other.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.slow.set()
+        self.ask_scripted_calls(m, [["webpane_open", {"url": slow}], ["webpane_point", {"text": self.WOODS}],
+                                    ["webpane_open", {"url": other}], ["webpane_point", {"text": "Nothing like the first one"}]], same_task=False)
+
+        def start():
+            self.slow.clear()
+            asked = len(self.slow_requests)
+            self.click_passage(m, 0)
+            self.wait(lambda: len(self.slow_requests) > asked, "the slow page to be asked for")
+
+        start()
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);
+        """)
+        time.sleep(0.5)
+        self.slow.set()
+        self.wait(lambda: self.marked(m) == self.WOODS, "the words, though the person scrolled meanwhile")
+
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}]])
+        start()
+        self.click_passage(m, 1)
+        self.wait(lambda: self.marked(m) == "Nothing like the first one", "the later click's words")
+        self.slow.set()
+        time.sleep(1)  # nothing should happen
+        self.assertEqual([self.showing(m), self.marked(m)], [other, "Nothing like the first one"], "the earlier click went on")
+        self.assertEqual([site for _, site in self.passages(m)], ["127.0.0.1"] * 2, "a click that was replaced isn't a problem")
+
+        # Instead of the page Skink is opening, and Skink is told so.
+        used = self.data_root / "used"
+        used.unlink()
+        self.slow.clear()
+        asked = len(self.slow_requests)
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_open", {"url": slow}]]) + Keys.ENTER)
+        self.wait(lambda: len(self.slow_requests) > asked, "Skink to be opening the slow page")
+        self.click_passage(m, 1)
+        self.wait(lambda: self.marked(m) == "Nothing like the first one", "the words, instead of the page Skink was opening")
+        self.wait(used.exists, "Skink's own try to end")
+        self.slow.set()
+        self.assertIn("using the page themselves", json.loads(used.read_text())["text"])
+        time.sleep(1)
+        self.assertEqual([self.showing(m), self.marked(m)], [other, "Nothing like the first one"], "Skink's page came after all")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the answer to end")
+
+        # While Skink is still answering, the page becomes the person's, and it can't take it back.
+        used.unlink()
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps(
+            [["webpane_open", {"url": other}], ["turn", ""], ["webpane_open", {"url": base + "/woods.html"}]]) + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "turn").exists(), "Skink to be in the middle of an answer")
+        self.click_passage(m, 0)
+        self.wait(lambda: self.marked(m) == self.WOODS, "the words, while Skink answers")
+        (self.data_root / "turn").unlink()
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == 3, "the rest of the answer")
+        self.assertTrue(json.loads(used.read_text().splitlines()[-1])["failed"], "Skink opened a page over the person's")
+        self.assertEqual(self.showing(m), slow)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the answer to end")
+
+        self.ask_scripted_calls(m, [["webpane_open", {"url": other}]])
+        start()
+        self.run_item(m, "say something else")
+        self.slow.set()
+        time.sleep(1)
+        self.open_row(m, next(row["name"] for row in self.rows(m) if row["name"].startswith("use ")))
+        self.wait(lambda: self.passages(m), "the first task again")
+        self.wait(lambda: self.showing(m) is not None, "its page")
+        self.assertEqual(self.showing(m), other, "a task that was left went on to its passage")
+        self.assertEqual([site for _, site in self.passages(m)], ["127.0.0.1"] * 2)
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_passage_waits_for_the_restored_page(self):
+        base = self.pages_server(self.woods())
+        page = base + '/partial.html'
+        self.slow.set()
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        text = f'Quote {page} CALL ' + json.dumps([
+            dict(name='pages__webpane_open', arguments=dict(url=page)),
+            dict(name='pages__webpane_point', arguments=dict(text='Second paragraph'))])
+        self.run_item(m, text)
+        self.wait(lambda: self.passages(m) and self.marked(m) == 'Second paragraph', 'the passage')
+        self.quit_app(m)
+        self.slow.clear()
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.real_click(m, '[data-testid=item-open]')
+        self.wait(lambda: self.passages(m) and self.showing(m) == page, 'the first part')
+        self.click_passage(m)
+        time.sleep(0.5)
+        self.slow.set()
+        self.assertEqual(self.passages(m)[0][1], '127.0.0.1', 'the page is still arriving')
+        self.wait(lambda: self.marked(m) == 'Second paragraph', 'the rest of the page')
+
+    @unittest.skipUnless(os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_a_passage_stays_with_its_answer(self):
+        """The real agent's code keeps it, and gives it back after a restart. The
+        click comes while the task's last page, another one, is on its way."""
+        base = self.pages_server(self.woods())
+        page, other = base + "/woods.html", base + "/other.html"
+        self.slow.set()
+        call = lambda name, **arguments: dict(name="pages__" + name, arguments=arguments)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        said = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        for turn, (url, words) in enumerate(((page, self.WOODS), (other, "Nothing like the first one"))):
+            text = f"Quote {url} CALL " + json.dumps([call("webpane_open", url=url), call("webpane_point", text=words)])
+            if turn:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: said() > turn and idle(), "the answer", timeout=60)
+        expected = [[f"\u201c{words}\u201d", "127.0.0.1"] for words in (self.WOODS, "Nothing like the first one")]
+        each = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn]')].map(t => t.querySelectorAll('[data-testid=quote]').length)")
+        self.assertEqual([self.passages(m), each()], [expected, [1, 1]])
+
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.passages(m) == expected, "both passages after a restart")
+        self.assertEqual(each(), [1, 1], "each under its own answer")
+        self.click_passage(m, 0)
+        self.wait(lambda: self.marked(m) == self.WOODS, "the words, after a restart")
+        self.assertEqual(self.showing(m), page)
+
+        self.screenshot(m, self._testMethodName)
+        # While this page is coming back, a later address wins over the quotation.
+        self.quit_app(m)
+        self.moved['/woods.html'] = base + '/slow.html'
+        self.slow.clear()
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.real_click(m, '[data-testid=item-open]')
+        self.wait(lambda: self.passages(m) and self.slow_requests, 'restoring the page')
+        self.click_passage(m, 1)
+        chosen = base + '/woods.html?chosen'
+        self.open_as_person(m, chosen)
+        self.slow.set()
+        self.wait(lambda: self.showing(m) == chosen, 'the chosen page')
+        time.sleep(2.5)  # Past the restore wait, not just the first paint.
+        self.assertEqual(self.showing(m), chosen)
 
     def test_the_agent_reads_a_pages_structure(self):
         """webpane_snapshot, in the real page process: what it says, what it

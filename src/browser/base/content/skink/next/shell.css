@@ -172,10 +172,15 @@
   overflow-wrap: anywhere;
 }
 
-.skink-link {
-  display: inline;
+.skink-link,
+.skink-quote > span:first-child,
+.skink-steps button span {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.skink-link {
+  display: inline;
   overflow-wrap: anywhere;
 }
 
@@ -1462,6 +1467,10 @@
 .skink-transcript {
   flex: 1;
   min-height: 0;
+  /* Room for the keyboard's ring round a button in it, which would be cut off
+     at the sides. The words stay in line with everything else. */
+  margin-inline: -4px;
+  padding-inline: 4px;
   overflow-y: auto;
   scrollbar-width: thin;
   /* The scrollbar's room is always held. Otherwise it appears when the words
@@ -1571,54 +1580,42 @@
   border-inline-start: 1px solid var(--field-line);
 }
 
-/* The page's own words, and the site they came from: a button that goes back
-   to them. With data-gone, they aren't on the page any more. It keeps its
-   size, so nothing moves when that turns out. */
+/* The page's own words, and the site they came from: a button that goes back to
+   them. The second line says so if they can't be shown. Two lines and the room
+   around them are 44px, enough for a finger. */
 .skink-pane-root .skink-quote {
   display: block;
   width: 100%;
-  margin: 10px 0 0;
-  padding: 2px 0 2px 12px;
+  height: auto;
+  margin: 3px 0 -4px;
+  padding: 4px 0;
   border: 0;
-  border-inline-start: 1px solid var(--field-line);
-  border-radius: 0;
+  border-radius: 4px;
   background: none;
   font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
   text-align: start;
-  color: var(--ink);
+  white-space: normal;
+  color: var(--quiet);
   overflow-wrap: anywhere;
 }
 
-.skink-pane-root .skink-quote:hover:not(:disabled, [data-gone]) {
-  border-inline-start-color: var(--ink);
-  background: var(--press);
+.skink-pane-root .skink-quote + .skink-visually-hidden + .skink-quote {
+  margin-top: 7px;
 }
 
-.skink-pane-root .skink-quote:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.skink-pane-root .skink-quote:hover {
+  color: var(--ink);
 }
 
-.skink-quote-words {
+.skink-quote span {
   display: block;
-  font-family: var(--serif);
 }
 
-/* The site, or that the words are gone. One line, held even when
-   it's empty, so nothing below moves if the words turn out to be gone. */
+/* Held when it's empty, so nothing below moves once it says something. */
 .skink-quote-site {
-  display: block;
-  min-height: 18px;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--quiet);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.skink-quote[data-gone] .skink-quote-words {
-  color: var(--quiet);
+  min-height: 1.5em;
 }
 
 /* What it did, in small print under the answer. */
@@ -1960,6 +1957,10 @@
 
 :root[open]:not([beside]) :is(.skink-transcript, .skink-permission, .skink-item-head) {
   padding-inline: 24px;
+}
+
+:root[open]:not([beside]) .skink-transcript {
+  margin-inline: 0;
 }
 
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {
@@ -2580,8 +2581,16 @@
       padding: 0 var(--side) 16px;
     }
 
-    & :is(.skink-transcript, .skink-permission, .skink-item-head) {
+    & :is(.skink-permission, .skink-item-head) {
       padding-inline: 0;
+    }
+
+    /* Keep the keyboard's ring room (above) in a narrow window too: the
+       conversation's own side padding doesn't give the transcript's own
+       clipping box any slack of its own. */
+    & .skink-transcript {
+      margin-inline: -4px;
+      padding-inline: 4px;
     }
 
     /* Try again is as easy to press as the rest, and its words stay on the
