@@ -1789,6 +1789,26 @@
   font: 13px / 18px var(--sans);
 }
 
+/* A site's own labels sit apart from Skink's question and the values. */
+.skink-site-values {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 3px 14px;
+  margin: 10px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-site-values dt {
+  color: var(--quiet);
+}
+
+.skink-site-values dd {
+  margin: 0;
+}
+
 /* What Skink wants to do on a page. */
 .skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
   font-weight: 600;

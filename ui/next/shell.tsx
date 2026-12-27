@@ -13,7 +13,7 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Component, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
+import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -523,6 +523,37 @@ function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string;
   );
 }
 
+/** Only the destination and arguments are known. Even the name of the
+ * tool is the site's claim about what will happen. */
+function SiteQuestion({ site, input }: { site: string; input: unknown }) {
+  const fields = input && typeof input === "object" && !Array.isArray(input) ? Object.entries(input) : null;
+  let question = "Let Skink send this to";
+  if (input === undefined || fields?.length === 0) {
+    question = "Let Skink use a tool on";
+  } else if (fields && fields.length > 5) {
+    question = `Let Skink send all ${fields.length} of these values to`;
+  }
+  return (
+    <div className="skink-ask">
+      <div role="alert">
+        <p>{question} <strong>{site}</strong>?</p>
+        <p className="skink-share-what">The site decides what happens next. It could book something or place an order.</p>
+      </div>
+      {fields && fields.length > 0 && (
+        <dl className="skink-site-values" data-scrolls="" tabIndex={0}>
+          {fields.map(([key, value]) => (
+            <Fragment key={key}>
+              <dt><bdi>{key.trim() ? key : JSON.stringify(key)}</bdi></dt>
+              <dd><bdi>{typeof value === "string" && value.trim() ? value : JSON.stringify(value)}</bdi></dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      {!fields && input !== undefined && <pre className="skink-permission-input">{JSON.stringify(input, null, 2)}</pre>}
+    </div>
+  );
+}
+
 function PermissionPrompt({
   view,
   request,
@@ -571,19 +602,11 @@ function PermissionPrompt({
                 : "This search may include something Skink remembers, so it's asking first."}
             </p>
           </div>
+        ) : page ? (
+          <SiteQuestion site={page.site} input={rawInput} />
         ) : (
           <>
-            <p role="alert">
-              {page ? (
-                <>
-                  Skink wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
-                </>
-              ) : (
-                <>
-                  Skink wants to run <strong>{waiting.title}</strong>.
-                </>
-              )}
-            </p>
+            <p role="alert">Skink wants to run <strong>{waiting.title}</strong>.</p>
             {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
           </>
         )}

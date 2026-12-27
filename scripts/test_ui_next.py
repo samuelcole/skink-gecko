@@ -11839,6 +11839,13 @@ class UINext(unittest.TestCase):
         self.wait(lambda: more() == "More below", "notice above the buttons")
         self.wait(lambda: js("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow before scrolling")
         self.screenshot(m, self._testMethodName + "-top")
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: js("return innerWidth") == 390, "phone width")
+        if js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
+            self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: more() == "More below" and js("return !document.querySelector('[data-testid=permission-allow]').disabled"),
+                  "Allow with more below at phone width")
+        self.screenshot(m, self._testMethodName + "-phone")
         self.assertEqual(js("""
             const list = document.querySelector('.skink-permission dl');
             const top = list.scrollTop;
@@ -11847,7 +11854,7 @@ class UINext(unittest.TestCase):
         """), [0, True, *values.values()])
         self.wait(lambda: not more(), "end of the list")
         self.assertTrue(js("""
-            const last = document.querySelector('.skink-permission dd:last-child').firstChild;
+            const last = document.querySelector('.skink-permission dd:last-child bdi').firstChild;
             const r = document.createRange(); r.setStart(last, last.length - 3); r.setEnd(last, last.length);
             const b = r.getBoundingClientRect();
             return last.parentElement.contains(document.elementFromPoint(b.x + 2, b.y + b.height / 2));
