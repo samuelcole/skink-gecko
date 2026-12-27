@@ -3761,6 +3761,9 @@ class UINext(unittest.TestCase):
         problems = []
         for width in (1280, 800, 390):
             for zoom in (1, 2):
+                # Narrowing with the new-task box focused deliberately opens
+                # the list. Keep measuring the conversation, not the list.
+                m.execute_script("document.querySelector('[data-testid=add-input]').blur()")
                 self.look(m, width, 800)
                 if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
                     self.real_click(m, "[data-testid=bar]")
@@ -12893,6 +12896,11 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: saved().get("unmarked"), "it to be known")
+        warning = lambda: js("return document.querySelector('[data-testid=storage-warning]')?.innerText")
+        self.wait(lambda: warning(), "the storage warning before a message is typed")
+        self.assertEqual(warning(), "This AI may store your questions, the pages it reads and what Skink remembers about you.")
+        self.assert_orange(m, "[data-testid=storage-warning]")
+        self.pictures(m, "before-send")
         before = len(self.chats(server))
         self.run_item(m, "I like cedar.")
         self.wait(lambda: self.question(m), "the question")
@@ -12920,6 +12928,7 @@ class UINext(unittest.TestCase):
         self.accept_storage_warning(m)
         self.wait(lambda: len(self.chats(server)) > before, "the message to go")
         self.assertIn("walnut", self.chats(server)[before]["body"])
+        self.wait(lambda: not warning(), "the notice to clear after consent")
         self.ask_online(m, server, "I like oak.")
         self.assertIsNone(self.question(m), "one answer is enough")
 
@@ -14507,7 +14516,8 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         for wood in ("birch", "maple", "oak"):
             self.add_item(m, f"say {wood}")
-        self.wait(lambda: all("model" in (row["status"] or "") for row in self.rows(m)), "all three to wait for the model")
+        self.wait(lambda: [row["status"] for row in self.rows(m)] == ["Starts when Skink’s AI is ready."] * 3,
+                  "all three to wait for the model")
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.kill_agent()
