@@ -503,6 +503,16 @@ function sayClosed() {
 let closing = false;
 async function closePage(request) {
   const browser = shown;
+  if (!browser && !request && coming.has(viewing) && !document.querySelector("dialog:modal")) {
+    // Only its place is left: nothing was there, and Skink may try another.
+    const task = viewing;
+    host.onPageClose?.(task, null, false);
+    coming.delete(task);
+    render();
+    window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: true } }));
+    sayClosed();
+    return "closed";
+  }
   const version = pageVersion;
   const global = browser?.browsingContext?.currentWindowGlobal;
   if (closing || !global || signInOf(browser) || document.querySelector("dialog:modal")) return false;

@@ -7318,6 +7318,23 @@ class UINext(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 0, "it came after all")
 
+    def test_close_page_when_nothing_was_there(self):
+        """The first page failed, and its place waits for the next one."""
+        closed = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        bad = f"http://127.0.0.1:{closed.server_port}/"
+        closed.server_close()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "use " + json.dumps([["webpane_open", {"url": bad}], ["turn", "held"]]))
+        held = self.data_root / "turn"
+        self.wait(held.exists, "the page to fail")
+        place = lambda: m.execute_script("return document.documentElement.hasAttribute('pages')")
+        self.assertEqual((m.execute_script("return window.skinkPaneHost.list().length"), place()), (0, True))
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not place(), "its place to close", 5)
+        held.unlink()
+        self.wait(lambda: (self.data_root / "cancels").exists(), "the work on it to be called off", 5)
+
     def test_close_page_when_the_person_stays(self):
         """Firefox's own question about leaving counts as keeping it open."""
         m = self.start_close_page()

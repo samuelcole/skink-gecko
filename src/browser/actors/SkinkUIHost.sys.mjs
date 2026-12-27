@@ -813,12 +813,12 @@ export function connect(window) {
     host.onFront = onFront;
     host.onPageClose = (session, browser, byTool) => {
       // Behind a pop-up, the task's own page is still there to work on.
-      if (panes.get(session)?.browser !== browser) return;
+      if ((panes.get(session)?.browser ?? null) !== browser) return;
       passageClicks.get(session)?.abort();
       if (byTool || turn?.session !== session) return;
       // A question that isn't about the page is still theirs to answer.
       const other = turn.waiting && turn.waiting !== turn.question?.id;
-      if (!other && (turn.question || turn.hasPage || turn.reading || panes.get(session).onUse)) {
+      if (!other && (turn.question || turn.hasPage || turn.reading || panes.get(session)?.onUse)) {
         void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
       }
     };
