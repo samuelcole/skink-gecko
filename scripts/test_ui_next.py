@@ -12592,6 +12592,8 @@ class UINext(unittest.TestCase):
         for dark in (False, True):
             for width in (1280, 390, 320):
                 self.look(m, width, 800, dark)
+                if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
+                    self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
                 # It fades in: having a height doesn't mean anyone can read it.
                 self.wait(lambda: m.execute_script("""
                     const line = document.querySelector('[data-testid=memory-state]');
@@ -12821,10 +12823,16 @@ class UINext(unittest.TestCase):
         self.quit_app(m)
         python = next(self.data_root.rglob("python3.12"))
         works = python.read_text()
-        python.write_text("#!/bin/sh\nexit 1\n")
+        # Their memories are there, but it can't read them.
+        python.write_text("#!/bin/sh\nexit 3\n")
         m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        self.wait_memory(m, "unreadable")
+        self.assertIn("The file is still on your computer, unchanged.", self.memory_line(m)[1])
+        self.screenshot(m, self._testMethodName + "-unreadable")
+        python.write_text("#!/bin/sh\nexit 1\n")
+        self.real_click(m, "[data-testid=memory-retry]")
         self.wait_memory(m, "start")
         agents = self.agents()
         self.ask_scripted(m, "I like birch spoons.")
@@ -12834,6 +12842,15 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.agents(), agents, "the same agent goes on")
         self.ask_scripted(m, "I like maple bowls.")
         self.assertIn("I like maple bowls. CALL []", self.facts())
+        # It ends, and then can't open their memories. The line stops saying that
+        # memory is on, and says so again once it is.
+        python.write_text("#!/bin/sh\nexit 3\n")
+        subprocess.run(["pkill", "-f", str(python)], check=False)
+        self.ask_scripted(m, "I like willow baskets.")
+        self.wait_memory(m, "unreadable", 30)
+        python.write_text(works)
+        self.ask_scripted(m, "I like cherry trays.")
+        self.wait_memory(m, "installed", 30)
 
     @REAL_MEMORY
     def test_memory_download_interrupted(self):

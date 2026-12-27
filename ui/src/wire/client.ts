@@ -622,7 +622,7 @@ export class SkinkWireClient {
   readonly memory = {
     onSaveFailed: (handler: () => void): Unsubscribe =>
       this.on("memorySaveFailed", () => handler()),
-    getState: (): Promise<unknown> => this.request("memory.getState"),
+    getState: (again = false): Promise<unknown> => this.request("memory.getState", again),
     getSettings: (): Promise<unknown> => this.request("memory.getSettings"),
     retryInstall: (): Promise<unknown> => this.request("memory.retryInstall"),
     forget: (query: string): Promise<unknown> => this.request("memory.forget", query),
