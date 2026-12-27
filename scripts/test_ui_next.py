@@ -6237,6 +6237,86 @@ class UINext(unittest.TestCase):
         self.pick_otari(m, server)
         self.wait(lambda: self.said(m).get("retry") and "couldn’t start" in self.said(m)["text"], "the first try with the new choice to fail")
 
+    def test_an_explicit_otari_path_selects_one_sign_in(self):
+        self.check_otari_match(lambda api: api.removesuffix("/v1") + "/api/v1")
+
+    def test_an_explicit_otari_path_matches_the_scheme(self):
+        self.check_otari_match(lambda api: api.replace("http:", "https:"))
+
+    def test_an_explicit_loopback_path_without_a_scheme(self):
+        self.check_otari_match(lambda api: api.removesuffix("/v1") + "/api/v1", bare_scheme=True)
+
+    def check_otari_match(self, sibling, bare_scheme=False):
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, SimpleNamespace(api=sibling(server.api)), "other-key")
+        self.sign_in(m, server, "first-key")
+        self.real_click(m, "[data-testid=model-change]")
+        address = server.api.removeprefix("http://") if bare_scheme else server.api
+        self.pick_otari(m, SimpleNamespace(api=address + "/"))
+        self.wait(lambda: server.requests or m.execute_script(
+            "return !!document.querySelector('[data-testid=choice-error]')"), "the model lookup")
+        self.assertEqual([(urlsplit(r["path"]).path, r["key"] == "Bearer first-key")
+                          for r in server.requests], [("/v1/models", True)])
+
+    def test_replacing_an_expired_sign_in_keeps_the_chosen_scheme(self):
+        server = self.stand_in()
+        server.issues = "replacement"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, SimpleNamespace(api=server.api.replace("http:", "https:")), "other-key")
+        self.sign_in(m, server, "expired", use="chat")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
+        self.wait(lambda: paths().count("/v1/models") == 2 or m.execute_script(
+            "return !!document.querySelector('[data-testid=choice-error]')"), "replacement or refusal")
+        # The registration probe and then the sign-in page both use authorize.
+        self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke", "/v1/oauth/apps/authorize",
+                                   "/v1/oauth/apps/authorize", "/v1/oauth/apps/token", "/v1/models"])
+
+    def test_startup_otari_addresses(self):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        origin = self.stand_in().api.removesuffix("/v1")
+        for api, offered in [("data:example.test/v1", ""), (origin, origin), (origin + "/api/v1", origin + "/api/v1"),
+                             ("https://otari.ai/v1", "https://api.otari.ai"),
+                             ("https://api.otari.ai/api/v1", "https://api.otari.ai"),
+                             ("https://eu.api.otari.ai/api/v1", "https://eu.api.otari.ai"),
+                             ("https://user:pass@example.test/v1?query#fragment", "https://example.test/v1")]:
+            self.choose_in_old_ui(m, SimpleNamespace(api=api), yes=False)
+            m.execute_script("window.before = true; Services.tm.dispatchToMainThread(() => window.location.reload())")
+            self.wait(lambda: m.execute_script("return !window.before") and
+                      self.said(m).get("state") == "unavailable", "missing sign-in")
+            self.real_click(m, "[data-testid=agent-sign-in]")
+            self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-server", "server")
+            self.assertTrue(m.execute_script("return document.activeElement.value === arguments[0]", script_args=[offered]), offered)
+            self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=choice]')?.open"), "cancel")
+
+    def test_startup_sign_in_with_another_path_saved(self):
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        sibling = SimpleNamespace(api=server.api.removesuffix("/v1") + "/api/v1")
+        self.sign_in(m, sibling, "other-key")
+        self.choose_in_old_ui(m, server, yes=False)
+        m = self.restart(m)
+        self.wait(lambda: self.said(m).get("state") == "unavailable", "missing sign-in")
+        self.real_click(m, "[data-testid=agent-sign-in]")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-server", "server")
+        self.assertFalse(server.requests)
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: server.requests, "the first request")
+        first = server.requests[0]
+        self.assertEqual(urlsplit(first["path"]).path, "/v1/oauth/apps/authorize")
+        self.assertTrue(first["key"] is None)
+        self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
+        self.assertFalse(any(r["path"].startswith("/api/") for r in server.requests))
+
     def test_a_sign_in_that_is_the_problem_says_so(self):
         """Sign in again opens the choice at that provider, at the server that
         was in use, and what was typed stays."""
@@ -6265,7 +6345,14 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not asking(), "the choice to close")
 
         self.sign_in(m, other, "other-key")
-        self.choose_in_old_ui(m, server, yes=False)  # nobody is signed in there
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m.execute_script("""
+            const pref = "skink.otari.providers";
+            const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref)));
+            entries.delete(arguments[0]);
+            Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
+        """, script_args=[server.api])
         self.assertEqual(starts_with("--gateway"), "Skink couldn’t sign in to Otari. Sign in again")
         self.real_type(m, "[data-testid=add-input]", "say hello")
         for width in (1280, 390):
@@ -6274,14 +6361,18 @@ class UINext(unittest.TestCase):
             self.screenshot(m, f"{self._testMethodName}-{width}")
             self.real_click(m, "[data-testid=agent-sign-in]")
             self.wait(lambda: asking() and focused() == "choice-server", "the choice, at Otari's server")
-            self.assertEqual(js("return document.activeElement.value"), server.api.removesuffix("/v1"))
+            offered = js("return document.activeElement.value")
             self.wait(lambda: js("return !document.getAnimations().some(a => a.playState === 'running')"), "the choice to settle")
             self.screenshot(m, f"{self._testMethodName}-choice-{width}")
             if width == 1280:
+                self.assertEqual(offered, server.api)
                 self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
                 self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
-        self.sign_in(m, server, "first-key")
+        self.assertFalse(server.requests or other.requests)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: server.requests, "the authorization request")
+        self.assertEqual((offered, urlsplit(server.requests[0]["path"]).path),
+                         (server.api, "/v1/oauth/apps/authorize"))
         # Not wait_agent_ready: it still says "unavailable" until this is under way.
         self.wait(lambda: self.said(m).get("state") == "ready", "it to start", 90)
         self.assertEqual(self.said(m)["text"], "")
