@@ -374,8 +374,17 @@ const SITE_FILE_BYTES = 1024 * 1024, SITE_FILE_MS = 4000;
 
 // Text a site offers to anyone, or null. No cookies, sign-in or referrer go
 // with it, a redirect ends it, and nothing is cached.
-function readSiteFile(principal, origin, path) {
+//
+// The site's name can lead to this computer or network. Firefox's local network
+// check looks at the connection itself, before the request goes out on it. It
+// refuses one asked for from the public internet by nobody it knows: no origin
+// that already has permission, and no window to ask in. If that check is off,
+// nothing is asked for.
+function readSiteFile(attributes, origin, path) {
   let uri;
+  const { prefs } = Services;
+  if (!prefs.getBoolPref("network.lna.enabled", false) || !prefs.getBoolPref("network.lna.blocking", false) ||
+      prefs.getStringPref("network.lna.skip-domains", "")) return null;
   try {
     if (typeof path !== "string" || !path.startsWith("/") || path.length > 2000) return null;
     uri = Services.io.newURI(origin + path);
@@ -383,11 +392,13 @@ function readSiteFile(principal, origin, path) {
   } catch {
     return null;
   }
-  const channel = Services.io.newChannelFromURI(uri, null, principal, null,
-    Ci.nsILoadInfo.SEC_REQUIRE_SAME_ORIGIN_DATA_IS_BLOCKED | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
+  const nobody = Services.scriptSecurityManager.createNullPrincipal(attributes);
+  const channel = Services.io.newChannelFromURI(uri, null, nobody, null,
+    Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
     Ci.nsIContentPolicy.TYPE_OTHER).QueryInterface(Ci.nsIHttpChannel);
   channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.INHIBIT_CACHING | Ci.nsIRequest.LOAD_BYPASS_CACHE |
     Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+  channel.loadInfo.parentIpAddressSpace = Ci.nsILoadInfo.Public;
   channel.redirectionLimit = 0;
   channel.setRequestHeader("Accept", "text/markdown, text/plain", false);
   return new Promise(resolve => {
@@ -397,12 +408,11 @@ function readSiteFile(principal, origin, path) {
     channel.asyncOpen({
       QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"]),
       onStartRequest() {
-        // A site without the file usually answers with its app's HTML. And the
-        // site's name can lead to this computer or network by now.
+        // A site without the file usually answers with its app's HTML.
         let ours = false;
         try {
           ours = channel.responseStatus === 200 && /^text\/(plain|markdown|x-markdown)$/i.test(channel.contentType) &&
-            ![Ci.nsILoadInfo.Local, Ci.nsILoadInfo.Private].includes(channel.loadInfo.ipAddressSpace);
+            channel.loadInfo.ipAddressSpace === Ci.nsILoadInfo.Public;
         } catch {
           // No answer.
         }
@@ -1421,14 +1431,18 @@ export function connect(window) {
   // A page opened beside the list belongs to no chat yet.
   const isPrivate = () => window.browsingContext?.usePrivateBrowsing !== false;
 
-  // The open site's /llms.txt, or a page it links to: see readSiteFile().
-  async function siteFile(session, path) {
-    if (!Services.prefs.getBoolPref("skink.ui.siteLearning", false) || isPrivate() || !session) return null;
+  const learnsSites = () => Services.prefs.getBoolPref("skink.ui.siteLearning", false);
+
+  // The open site's /llms.txt, or a page it links to: see readSiteFile(). The
+  // agent says whose guide it means, since the page can have moved on.
+  async function siteFile(session, wanted, path) {
+    if (!learnsSites() || isPrivate() || !session) return null;
     const browser = panes.get(session)?.browser;
     const shown = webDocument(browser);
     if (!shown || shown.uri.scheme !== "https") return null;
     const origin = shown.uri.prePath;
-    const text = await readSiteFile(shown.global.documentPrincipal, origin, path);
+    if (wanted !== origin) return null;
+    const text = await readSiteFile(shown.global.documentPrincipal.originAttributes, origin, path);
     return text !== null && webDocument(browser)?.uri.prePath === origin ? { origin, text } : null;
   }
 
@@ -1534,7 +1548,7 @@ export function connect(window) {
     }
     const record = { sessionId: null };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
-      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null, path => siteFile(record.sessionId, path));
+      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null, (origin, path) => siteFile(record.sessionId, origin, path));
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
@@ -1742,7 +1756,9 @@ export function connect(window) {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
       // Only this window can say it, never the bundle. Anything but false counts
       // as private, and a private window neither uses nor teaches a site's guide.
-      const meta = { skinkTyped: params.typed === true, privateBrowsing: isPrivate() };
+      // Left out while the setting is off. The agent takes that as private, so
+      // turning it off counts from the next message, without a restart.
+      const meta = { skinkTyped: params.typed === true, ...(learnsSites() ? { privateBrowsing: isPrivate() } : {}) };
       if (params.handBack === true) meta.skinkHandBack = true;
       else if (params.look === true) meta.skinkLook = true;
       else if (params.retry === true) meta.skinkRetry = true;

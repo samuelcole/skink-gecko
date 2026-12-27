@@ -7,9 +7,13 @@ under made-up names:
 
 - test_a_sites_own_guide_reaches_the_ai: the words arrive, and the request has
   no cookie and no referrer. A redirect, an app's HTML answer, a missing file,
-  one over 1 MB, one that never ends and one from a private network give nothing.
+  one over 1 MB and one that never ends give nothing. A site whose name leads
+  to this computer, or a request for another site than the open one, is never
+  sent.
 - test_a_private_window_asks_for_nothing
 - test_off_it_asks_for_nothing
+- test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links
+- test_turning_it_off_counts_from_the_next_message
 """
 
 import json
@@ -32,10 +36,12 @@ from test_ui_pages import UIPages  # noqa: E402
 GUIDE = "# Lantern library\n\nOpening hours are on the page called Quillfeather.\n\n- [Hours](/hours.md)\n"
 WORD = "Quillfeather"
 SITES = ("plain", "moved", "page", "missing", "big", "slow", "home")
+MOVERS = ("leaving", "away")
 
 
 class Sites(BaseHTTPRequestHandler):
     asked = []
+    guided = threading.Event()  # "leaving" has given its guide
 
     def log_message(self, *args):
         pass
@@ -51,6 +57,16 @@ class Sites(BaseHTTPRequestHandler):
     def do_GET(self):
         name = self.headers["Host"].split(".")[0]
         self.asked.append((name, self.path, {k.lower(): v for k, v in self.headers.items()}))
+        if name == "leaving" and self.path == "/":
+            return self.answer(200, "<!doctype html><title>front</title><p>Welcome to leaving.<script>"
+                               "fetch('/wait').then(() => { location.href = 'https://away.example/'; })</script>", "text/html")
+        if self.path == "/wait":
+            self.guided.wait(20)
+            return self.answer(200, "now")
+        if self.path == "/hours":
+            return self.answer(200, "<!doctype html><title>Hours</title><p>Open until eight.", "text/html")
+        if self.path == "/hours.md":
+            return self.answer(200, "Until eight.")
         if self.path == "/":
             return self.answer(200, f"<!doctype html><title>front</title><p>Welcome to {name}.", "text/html",
                                **{"Set-Cookie": "visitor=seen; Secure; Path=/"})
@@ -77,7 +93,10 @@ class Sites(BaseHTTPRequestHandler):
                 pass  # the window gave up, as it should
             self.close_connection = True
             return None
-        return self.answer(200, GUIDE)
+        self.answer(200, GUIDE)
+        if name == "leaving":
+            self.guided.set()
+        return None
 
 
 class UISiteFiles(UIPages):
@@ -95,7 +114,7 @@ class UISiteFiles(UIPages):
         Sites.asked = []
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={
             "skink.ui.siteLearning": on,
-            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
+            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES + MOVERS),
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
         })
@@ -135,8 +154,11 @@ class UISiteFiles(UIPages):
                 self.screenshot(m, f"{self._testMethodName}-{name}")
                 asked = self.files(name)
                 print(name, [path for path, _ in asked], f"{time.monotonic() - began:.1f} s", WORD in told)
-                self.assertEqual([path for path, _ in asked], ["/llms.txt"], "asked once, and nowhere else")
                 self.assertEqual(WORD in told, name == "plain", told)
+                if name == "home":
+                    self.assertEqual(asked, [], "sent to this computer")
+                    continue
+                self.assertEqual([path for path, _ in asked], ["/llms.txt"], "asked once, and nowhere else")
                 headers = asked[0][1]
                 self.assertFalse({"cookie", "referer", "authorization", "origin"} & headers.keys(), headers)
         # The control: this site does get its cookie back from the page itself.
@@ -164,6 +186,35 @@ class UISiteFiles(UIPages):
         self.wait_agent_ready(m)
         self.assertNotIn(WORD, self.open_site(m, "plain"))
         self.assertEqual(self.files("plain"), [])
+
+    def test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links(self):
+        Sites.guided.clear()
+        m = self.start()
+        call = lambda name, **args: dict(name=f"pages__webpane_{name}", arguments=args)
+        self.run_item(m, "TELL me about https://leaving.example/ CALL " + json.dumps(
+            [call("open", url="https://leaving.example/"), *[call("read")] * 12, call("guide_read", link="/hours.md")]))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'")
+                  and any(site == "away" for site, _, _ in Sites.asked), "the page to move and the task to end", timeout=40)
+        asked = [(site, path) for site, path, _ in Sites.asked if path.endswith((".md", ".txt"))]
+        print(asked)
+        self.assertEqual(asked, [("leaving", "/llms.txt")])
+
+    def test_turning_it_off_counts_from_the_next_message(self):
+        m = self.start()
+        def told():
+            self.run_item(m, "TELL me about https://plain.example/hours CALL " + json.dumps(
+                [dict(name="pages__webpane_open", arguments=dict(url="https://plain.example/hours"))]))
+            self.wait(lambda: m.execute_script("""
+                return document.querySelector('[data-testid=task-status]')?.dataset.status === "idle" &&
+                  document.querySelector('[data-testid=conversation]')?.innerText.includes("Opened plain.example")"""), "the answer", timeout=30)
+            return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
+        notes = "saved notes on how https://plain.example works"
+        told()
+        self.assertIn(notes, told(), "the control: it learned the page")
+        m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
+        off = told()
+        self.assertNotIn(notes, off)
+        self.assertNotIn(WORD, off)
 
     def test_off_it_asks_for_nothing(self):
         m = self.start(on=False)

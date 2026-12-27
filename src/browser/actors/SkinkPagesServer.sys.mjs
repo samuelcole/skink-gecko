@@ -254,7 +254,7 @@ async function handle(method, path, headers, body) {
       return reply({ used: binding.pageUsed?.() === true });
     // The open site's own guide. Never a tool, so no model is offered it.
     case "skink/site_file":
-      return reply(await binding.siteFile?.(msg.params?.path) ?? {});
+      return reply(await binding.siteFile?.(msg.params?.origin, msg.params?.path) ?? {});
     default:
       return json(200, {
         jsonrpc: "2.0",
