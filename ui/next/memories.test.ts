@@ -440,6 +440,47 @@ test("trying again, in the same words or others, never makes a second copy", asy
   }
 });
 
+test("going back to the old words after a lost answer outlives the list too", async () => {
+  const { memories, state, row, current, back } = await unsure();
+  memories.type(row, "Memory 2");
+  memories.close();
+  back();
+  memories.open();
+  await settled();
+  const kept = state().rows.find(one => one.draft !== null)!;
+  assert.deepEqual([kept.draft, kept.memory.content], ["Memory 2", "Other words"]);
+  await memories.save(kept.key, "Memory 2");
+  assert.deepEqual([current().length, current().includes("Other words")], [5, false]);
+});
+
+test("a try that can't even be sent doesn't make an unknown save a failed one", async () => {
+  const { memories, host, state, row } = await unsure();
+  const note = () => state().rows.find(one => one.key === row)!.note;
+  const before = note();
+  host.edit = async () => { throw new Error("no agent"); };
+  await memories.save(row, "Other words");
+  assert.equal(note(), before);
+});
+
+test("a save that is only made when the list opens again shows once", async () => {
+  const { memories, host, state, key, seen } = setup();
+  const { edit } = host;
+  host.edit = async () => "unsure"; // it never got there
+  memories.open();
+  await settled();
+  const row = key(1);
+  memories.edit(row);
+  await memories.save(row, "Other words");
+  memories.type(row, "Other words, and more");
+  memories.close();
+  host.edit = edit;
+  memories.open();
+  await settled();
+  assert.deepEqual(state().rows.map(one => one.memory.content), ["Other words", "Memory 1"]);
+  assert.equal(state().rows[0]!.draft, "Other words, and more");
+  assert.equal(seen.all.filter(one => one.shown).length, 5);
+});
+
 test("cancelling when it isn't known shows what is remembered", async () => {
   const { memories, words, row, back } = await unsure();
   back();

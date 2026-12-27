@@ -22,14 +22,20 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     field.current?.focus();
     field.current?.setSelectionRange(-1, -1);
   }, [editing, note]);
-  const save = () => void memories.save(key, text);
-  const cancel = () => {
-    memories.edit(key, false);
-    // The row can go with it, and then the keyboard has nowhere to be.
+  // Either can take the row away, and then the keyboard has nowhere to be.
+  const keepKeyboard = () => {
     const list = field.current?.closest(".skink-memories");
     setTimeout(() => {
       if (nothingFocused()) list?.querySelector("input")?.focus();
     });
+  };
+  const save = () => {
+    keepKeyboard();
+    void memories.save(key, text);
+  };
+  const cancel = () => {
+    keepKeyboard();
+    memories.edit(key, false);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;

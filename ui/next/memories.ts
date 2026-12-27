@@ -144,7 +144,7 @@ export class Memories {
   close(): void {
     if (!this.#state.open) return;
     this.#time++;
-    this.#unsaved.push(...this.#state.rows.filter(row => row.editing && !row.stale && row.draft !== null && row.draft !== row.memory.content));
+    this.#unsaved.push(...this.#state.rows.filter(row => row.editing && !row.stale && row.draft !== null && (row.tried !== undefined || row.draft !== row.memory.content)));
     this.#last = null;
     this.#set(CLOSED);
     void this.recount();
@@ -173,6 +173,11 @@ export class Memories {
         this.#again = false;
         const { query } = this.#state;
         const time = ++this.#time;
+        // First, because it can still make that save: the list then has it.
+        if (this.#unsaved.some(row => row.tried !== undefined)) {
+          const settled = await Promise.all(this.#unsaved.splice(0).map(row => this.#settled(row)));
+          this.#unsaved.push(...settled.filter(row => row !== null));
+        }
         const page = await this.#host.list(query.trim(), null).catch(() => undefined);
         const unsaved = page ? await this.#stillThere() : [];
         if (this.#again || time !== this.#time || !this.#state.open) {
@@ -214,10 +219,10 @@ export class Memories {
   /** The unsaved rows whose memory is still listed. One that was forgotten or
    * reworded since is let go. When there's no telling, it waits for another time. */
   async #stillThere(): Promise<MemoryRow[]> {
-    const rows = await Promise.all(this.#unsaved.splice(0).map(row => this.#settled(row)));
-    const there = await Promise.all(rows.map(row => row && (row.tried === undefined ? this.#listed(row.memory).catch(() => null) : null)));
-    this.#unsaved.push(...rows.filter((row, i): row is MemoryRow => !!row && there[i] === null));
-    return rows.filter((row, i): row is MemoryRow => !!row && !!there[i] && row.draft !== row.memory.content);
+    const rows = this.#unsaved.splice(0);
+    const there = await Promise.all(rows.map(row => row.tried === undefined ? this.#listed(row.memory).catch(() => null) : null));
+    this.#unsaved.push(...rows.filter((_, i) => there[i] === null));
+    return rows.filter((row, i) => there[i] && row.draft !== row.memory.content);
   }
 
   /** The row once it's known what became of its last save, null when its memory
@@ -293,7 +298,7 @@ export class Memories {
     // undefined when it failed, null when the old one had changed or gone.
     const answer = from && (from.tried !== undefined && from.tried !== words ? "unsure"
       : from.memory.content === words ? from.memory
-      : await this.#host.edit(from.memory.id, words).catch(() => undefined));
+      : await this.#host.edit(from.memory.id, words).catch(() => (from.tried === undefined ? undefined : "unsure")));
     const memory = answer === "unsure" ? undefined : answer;
     if (answer === "unsure") failed.note = "Skink couldn’t check whether this was saved. Try again.";
     if (from) Object.assign(saving, { memory: from.memory, tried: answer === "unsure" ? from.tried ?? words : answer === undefined ? from.tried : undefined });
