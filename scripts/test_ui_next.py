@@ -6083,6 +6083,10 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "a failed save")
         self.wait(lambda: bar() != "away", "the save warning to come into view")
         self.assertIn("Free up some space", m.execute_script("return document.querySelector('[data-testid=task-status]').innerText"))
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "back to the page")
+        self.close_key(m)
+        self.wait(lambda: bar() != "away", "the same warning on a second failure")
 
     def test_no_space_removing_a_task(self):
         item = {"identifier": "saved", "text": "Picnic", "state": "archived", "created_at": "", "updated_at": ""}
@@ -6147,6 +6151,12 @@ class UINext(unittest.TestCase):
         self.assertIn("Free up some space", status())
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"))
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
+        (self.data_root / "full").unlink()
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Completed", "completion to replace the warning")
+        self.real_click(m, "[data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "undo completion")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"))
 
     def test_too_little_memory_still_lets_the_list_work(self):
         """The other reason a load can fail — too little free memory,

@@ -1069,7 +1069,11 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
-  if (state.runErrors[id]) return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
+  // Undo restores an oversized draft, so keep its warning but don't display
+  // it in place of the completed task's status.
+  if (state.runErrors[id] && (item.state === "open" || state.runErrors[id] !== TOO_LONG)) {
+    return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
+  }
   if (item.state === "done") return "Completed";
   if (item.state === "archived") return completedNote(item);
   if (item.status === "failed") return "This didn't work.";
@@ -1250,7 +1254,7 @@ function Row({
   const status = rowStatus(item, state, useContext(WaitingNote), notStarted, view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
-  const fullStatus = !!state.runErrors[id];
+  const fullStatus = !!state.runErrors[id] && (item.state === "open" || state.runErrors[id] !== TOO_LONG);
   // Something to look at: it asked you, or it's ready. The open one is
   // already in front of you.
   const news = state.open === id || item.state !== "open" ? null : item.status === "waiting" ? "Needs you" : state.unseen.includes(id) ? "Ready" : null;

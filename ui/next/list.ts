@@ -672,9 +672,10 @@ export class TaskList {
     if (done) this.stop(id);
     else this.#reopening.add(id);
     try {
-      const saved = await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
-      if (saved && done && this.#state.runErrors[id] === TOO_LONG) this.#set(this.#clearRunError(id));
-      return saved;
+      // A second failed close must reveal the warning again, even if the
+      // person put the conversation away after the first failure.
+      if (this.#state.error === NO_SPACE) this.#set({ error: null });
+      return await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
     } finally {
       this.#reopening.delete(id);
     }
