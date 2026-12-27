@@ -8118,8 +8118,8 @@ class UINext(unittest.TestCase):
         with self.subTest("a card number beside other digits, or a password spelled another way, isn't suggested"):
             in_page("""
                 document.body.insertAdjacentHTML('beforeend', '<input type=password id=made-up><select aria-label=Payment id=payment><option>None<option>Card 1 - 4111 1111 1111 1111</select>');
-                document.getElementById('made-up').value = 'Cafe\\u0301-2026';
-                document.getElementById('payment').append(new Option('Cafe\\u0301-2026'));
+                document.getElementById('made-up').value = 'Cafe\\u0301-noir';
+                document.getElementById('payment').append(new Option('Cafe\\u0301-noir'));
             """)
             self.assertEqual(in_page("return document.getElementById('payment').options.length"), 3)
             self.wait(lambda: 'combobox "Payment"' in page("Skink:Outline", {})["outline"], "the list in the outline")
