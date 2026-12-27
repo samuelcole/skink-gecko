@@ -501,11 +501,28 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  /**
-   * `whole` in the answer: `quote` as the page itself writes it, if all of it is
-   * one run of words there. With `requireWhole`, nothing is marked unless it is. A failure leaves the
-   * last mark as it was.
-   */
+  // A saved passage must still be there in full. The ordinary find allows
+  // fragments, but a return to “$8” must not mark part of “$8.50”.
+  #whole(range, quote, returning) {
+    if (!range) return null;
+    // A line break or a table cell separates words in innerText but not in
+    // the range's text. Require the same letters and the visible spelling.
+    const letters = s => s.replace(/\s+/g, "");
+    if (letters(range.toString()) !== letters(quote)) return null;
+    const shown = this.document.body.innerText.replace(/\s+/g, " ");
+    const at = shown.indexOf(quote);
+    if (at < 0) return null;
+    if (returning) {
+      const before = shown.slice(0, at), after = shown.slice(at + quote.length);
+      const word = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+      if ((word.test(quote[0]) && word.test(before.slice(-1))) ||
+          (word.test(quote.at(-1)) && word.test(after[0] ?? ""))) return null;
+      if ((/^\p{N}/u.test(quote) && /(?:\p{N}[.,:/-]|[-−])$/u.test(before)) ||
+          (/\p{N}$/u.test(quote) && /^[.,:/-]\p{N}/u.test(after))) return null;
+    }
+    return quote;
+  }
+
   #point(quote, { near, checkOnly, requireWhole = false }) {
     const doc = this.document;
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
@@ -519,12 +536,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
-    // Read the selected occurrence, not the first similar words elsewhere.
-    // Folding can change string lengths, so never use folded offsets to slice
-    // the original. A range can include hidden text; require a visible match.
-    const words = found.range?.toString().replace(/\s+/g, " ").trim();
-    const whole = words && fold(words) === fold(quote).trim() &&
-      doc.body.innerText.replace(/\s+/g, " ").includes(words) ? words : null;
+    const whole = this.#whole(found.range, String(quote), requireWhole);
     if (requireWhole && !whole) {
       return { ok: false, error: "That passage is not on this page as it was." };
     }

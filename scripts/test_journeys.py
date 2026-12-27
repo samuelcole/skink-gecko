@@ -104,6 +104,20 @@ class Journeys(UINext):
             self.assertEqual(self.page(m), url, f"Walden must stay open: {steps}")
             self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1, steps)
 
+        # The agent only keeps an exact quotation. Record the argument as well
+        # as the actual selection so a missing button can be diagnosed.
+        m.execute_script("""
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage');
+            const send = actor.sendQuery;
+            window.points = [];
+            actor.sendQuery = function(name, data) {
+                const result = send.call(this, name, data);
+                if (name === 'Skink:Point' && !data.requireWhole) {
+                    result.then(r => { if (r?.ok) window.points.push(data.quote); }, () => {});
+                }
+                return result;
+            };
+        """)
         answer, steps = self.ask(m, "What does Thoreau mean by sucking out all the marrow of life?")
         self.screenshot(m, f"{self._testMethodName}-passage")
         with self.subTest("answered from the open page"):
@@ -118,7 +132,8 @@ class Journeys(UINext):
                 self.wait(marked, "the passage, highlighted and in view")
             except AssertionError as error:
                 self.fail(f"{error}: {self.highlight(m, '#woods')} after {answer!r}")
-            print("highlighted:", self.highlight(m, "#woods")["words"])
+            print("asked to mark:", m.execute_script('return window.points'),
+                  "highlighted:", self.highlight(m, "#woods")["words"])
 
         with self.subTest("return to the passage from the answer"):
             quotes = self.passages(m)
