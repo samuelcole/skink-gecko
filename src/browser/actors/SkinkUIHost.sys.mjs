@@ -187,7 +187,7 @@ const WEBPANE_OPEN = {
 const LONGEST_WORDS = 200; // for a site's own search
 
 // Whether two addresses are of one site: shop.example and search.shop.example.
-function sameSite(one, other) {
+function ofOneSite(one, other) {
   const base = uri => {
     try {
       return Services.eTLD.getBaseDomain(uri);
@@ -1179,13 +1179,14 @@ export function connect(window) {
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
-    return showPage(session, pane, url, signal, { given: typed });
+    return showPage(session, pane, url, signal, { given: typed, search: args.search });
   }
 
   // Opens `url` in a task's own pane, whoever asked for it. `given`: the address
   // is the person's own. `clicked`: so is the opening, and using the page from
-  // before doesn't stop it, unless they go somewhere else from there.
-  async function showPage(session, pane, url, signal, { given, clicked = false }) {
+  // before doesn't stop it, unless they go somewhere else from there. `search`:
+  // words for the site's own search.
+  async function showPage(session, pane, url, signal, { given, clicked = false, search }) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
@@ -1247,11 +1248,11 @@ export function connect(window) {
         return taken;
       }
       there = found;
-      if (typeof args.search === "string" && args.search.trim() && !reply.isError && !SkinkAgent.localAddresses.refused(browser)) {
+      if (typeof search === "string" && search.trim() && !reply.isError && !SkinkAgent.localAddresses.refused(browser)) {
         // The page they asked for is open. Its search is one more page, unless
         // the person has started using this one.
         const page = webDocument(browser);
-        const words = args.search.replace(/\s+/g, " ").trim();
+        const words = search.replace(/\s+/g, " ").trim();
         const address = words.length > LONGEST_WORDS ? null
           : await askPage(page.global, "Skink:SearchAddress", { words }, signal);
         if (signal.aborted) return { text: "Stopped", isError: true };
@@ -1262,8 +1263,8 @@ export function connect(window) {
         goes = false;
         there = undefined;
         window.skinkPaneHost.expect(session, Services.io.newURI(address));
-        // `typed` was said of the address the person gave, and holds for that site only.
-        SkinkAgent.localAddresses.opening(browser, address, typed && new URL(address).origin === url.origin);
+        // `given` was said of the address the person gave, and holds for that site only.
+        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
         let { there: results, ...searched } = await visit(session, pane, new URL(address), signal, kept);
         if (kept()) {
           there = !!webDocument(browser);
@@ -1272,7 +1273,7 @@ export function connect(window) {
         there = results;
         // A search that sends Skink on to another site isn't this site's own.
         const landed = webDocument(browser);
-        if (!searched.isError && landed && !sameSite(landed.uri, page.uri)) {
+        if (!searched.isError && landed && !ofOneSite(landed.uri, page.uri)) {
           await takeAway(session, browser);
           there = await isThere(browser);
           searched = { isError: true };
