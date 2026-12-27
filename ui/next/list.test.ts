@@ -480,6 +480,10 @@ test("a failed completion doesn't turn an oversized reply into a retry", async (
   await list.finish("i1");
   assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
   assert.match(list.getSnapshot().error!, /Free up some space/);
+  await list.run("i1", "x".repeat(4097));
+  assert.equal(list.getSnapshot().error, null, "the earlier save failure mustn't hide a new warning");
+  await list.finish("i1");
+  assert.equal(list.getSnapshot().runErrors.i1, undefined, "a completed task no longer needs a warning");
 });
 
 test("an item that couldn't be finished stays on show, with the reason", async () => {

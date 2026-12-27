@@ -6068,6 +6068,22 @@ class UINext(unittest.TestCase):
         if method == "skink/drafts": open(data + "/draft-failed", "w").close()
     elif method == "skink/items":''')
 
+    def test_no_space_completing_a_task_from_a_narrow_page(self):
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>Notes</title><h1>Notes</h1>")
+        self.run_item(m, f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html")
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        self.wait(lambda: bar() == "away", "the page with its conversation closed")
+        (self.data_root / "full").touch()
+        self.close_key(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "a failed save")
+        self.wait(lambda: bar() != "away", "the save warning to come into view")
+        self.assertIn("Free up some space", m.execute_script("return document.querySelector('[data-testid=task-status]').innerText"))
+
     def test_no_space_removing_a_task(self):
         item = {"identifier": "saved", "text": "Picnic", "state": "archived", "created_at": "", "updated_at": ""}
         m = self.run_app(ui_next=True, agent=self.no_space_agent(), files={"items.json": [item]})

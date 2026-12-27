@@ -1626,6 +1626,11 @@ function Conversation({
   const hadPageRef = useRef(false);
   if (onPage) hadPageRef.current = true;
   const away = bar && !up;
+  // Closing a task from its page can fail while both the list and the
+  // conversation are hidden. Reveal the warning once, then allow Back.
+  useEffect(() => {
+    if (bar && state.error === NO_SPACE) setUp(true);
+  }, [bar, state.error]);
   useLayoutEffect(() => {
     reading.current = { up: bar ? up : null, earlier, news };
   }, [reading, bar, up, earlier, news]);

@@ -433,6 +433,8 @@ export class TaskList {
 
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    // In a narrow window the last save warning shares the reply status.
+    if (this.#state.error === NO_SPACE && this.#state.open === id) this.#set({ error: null });
     let error: string | null = null;
     let refusal: Refusal | undefined;
     try {
@@ -670,7 +672,9 @@ export class TaskList {
     if (done) this.stop(id);
     else this.#reopening.add(id);
     try {
-      return await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
+      const saved = await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
+      if (saved && done && this.#state.runErrors[id] === TOO_LONG) this.#set(this.#clearRunError(id));
+      return saved;
     } finally {
       this.#reopening.delete(id);
     }
