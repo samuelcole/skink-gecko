@@ -1108,7 +1108,7 @@ function completedNote({ finished_at, match }: Item): string {
 }
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView): string {
+function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView, inConversation = false): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
@@ -1119,7 +1119,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   if (state.next[id]) return "Waiting for its turn…";
   // Undo restores an oversized draft, so keep its warning but don't display
   // it in place of the completed task's status.
-  if (state.runErrors[id] && (item.state === "open" || state.runErrors[id] !== TOO_LONG)) {
+  if (state.runErrors[id] && (inConversation || item.state === "open" || state.runErrors[id] !== TOO_LONG)) {
     return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
   }
   if (item.state === "done") return "Completed";
@@ -1644,7 +1644,7 @@ function Conversation({
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
   const banner = trouble || (state.error === NO_SPACE ? state.error : "");
-  const status = narrow && banner ? banner : trouble || disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
+  const status = narrow && banner ? banner : trouble || disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view, true) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {

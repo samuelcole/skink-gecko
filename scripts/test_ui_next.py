@@ -6136,6 +6136,27 @@ class UINext(unittest.TestCase):
         self.assertEqual(error(), f"Skink couldn’t save that. Free up some space on {device}, then try again.")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "Keep this")
 
+    def check_oversized_reply(self, m):
+        self.real_click(m, "[data-testid=composer-input]")
+        m.execute_script("""
+            const box = document.querySelector('[data-testid=composer-input]');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'x'.repeat(4097));
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+        """)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText.includes('too long')"), "length warning")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
+
+    def test_oversized_reply_to_a_completed_task(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "pottery")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "one completed task")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.real_type(m, "[data-testid=composer-input]", "say Hello")
+        self.check_oversized_reply(m)
+
     def test_a_reply_too_long_to_send_has_no_retry(self):
         m = self.run_app(ui_next=True, agent=self.no_space_agent())
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -6146,15 +6167,8 @@ class UINext(unittest.TestCase):
             return document.querySelector('[data-testid=conversation]')?.innerText.includes('Hello') &&
                 !document.querySelector('[data-testid=item-stop]');
         """), "first answer")
-        m.execute_script("""
-            const box = document.querySelector('[data-testid=composer-input]');
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'x'.repeat(4097));
-            box.dispatchEvent(new Event('input', { bubbles: true }));
-        """)
-        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.check_oversized_reply(m)
         status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText || ''")
-        self.wait(lambda: "too long" in status(), "length warning")
-        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
         self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), ["say Hello"])
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"), "retry would send the previous message")
         self.assertEqual(status(), "That's too long to send. Try a shorter version.")
