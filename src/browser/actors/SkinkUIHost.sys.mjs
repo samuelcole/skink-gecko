@@ -275,6 +275,52 @@ const MAX_QUERY = 400;
 // What a site answers for a page it doesn't have.
 const NO_SUCH_PAGE = new Set([404, 410]);
 
+// One response across all windows, never a periodic sweep. On Mac, mask 2
+// asks Gecko's watcher for low-memory notifications instead of Firefox tabs.
+const idleWindows = new Set();
+let checking = false, lastDrop = 0, pressure = 0;
+function memoryPressure(subject, topic, reason) {
+  if (topic === "memory-pressure-stop") {
+    pressure++;
+    return;
+  }
+  if (checking || !["low-memory", "low-memory-ongoing"].includes(reason) || Date.now() - lastDrop < 10000 ||
+      Services.prefs.getBoolPref("browser.lowMemoryResponseOnWarn", false)) return;
+  const epoch = pressure;
+  checking = true;
+  (async () => {
+    const pages = [...idleWindows].flatMap(candidates => candidates());
+    for (const page of pages.sort((a, b) => a.since - b.since)) {
+      if (epoch !== pressure) break;
+      try {
+        if (await page.putAway(() => epoch === pressure)) {
+          lastDrop = Date.now();
+          break;
+        }
+      } catch {
+        // A missing signal, navigation or closed window means leave it alone.
+      }
+    }
+  })().finally(() => { checking = false; });
+}
+
+function watchPressure(window, candidates) {
+  if (Services.appinfo.OS !== "Darwin") return;
+  const topics = ["memory-pressure", "memory-pressure-stop"];
+  if (!idleWindows.size) {
+    for (const topic of topics) Services.obs.addObserver(memoryPressure, topic);
+    Services.prefs.getDefaultBranch("").setIntPref("browser.lowMemoryResponseMask", 2);
+  }
+  idleWindows.add(candidates);
+  window.addEventListener("unload", () => {
+    idleWindows.delete(candidates);
+    if (!idleWindows.size) {
+      pressure++;
+      for (const topic of topics) Services.obs.removeObserver(memoryPressure, topic);
+    }
+  }, { once: true });
+}
+
 /**
  * @param {Window} window - the chrome window calling in; must be the new
  *   UI's shell document itself, with the system principal.
@@ -536,11 +582,52 @@ export function connect(window) {
     return startedWithPage(session) || !!pageToBringBack(session);
   }
 
-  // The item's page from before a restart, the first time the item is opened.
+  watchPressure(window, () => {
+    const candidates = [];
+    for (const [session, pane] of panes) {
+      const browser = pane.browser, since = browser?.skinkIdleSince;
+      if (since && Date.now() - since >= 30 * 60 * 1000) {
+        candidates.push({ since, putAway: current => putAway(session, browser, since, current) });
+      }
+    }
+    return candidates;
+  });
+
+  async function putAway(session, browser, since, current) {
+    const host = window.skinkPaneHost, pane = panes.get(session), record = addresses.get(session);
+    const page = webDocument(browser);
+    if (!page || !record?.opened || !pane) return false;
+    const { global, uri } = page;
+    const { webrtcUI } = ChromeUtils.importESModule("resource:///modules/webrtcUI.sys.mjs");
+    function safe() {
+      if (!current() || window.closed || browser.skinkIdleSince !== since || browser.skinkTask !== session ||
+          pane.browser !== browser || pane.restoring || pane.onUse || pane.pointed || pane.outline ||
+          turn?.session === session || pendingAgentRequests.size || !host.canPutAway(browser) ||
+          webDocument(browser)?.global !== global || !uri.equals(browser.currentURI) ||
+          record.want !== uri.spec || addresses.get(session) !== record || browser.webProgress.isLoadingDocument) return false;
+      const bc = browser.browsingContext, history = bc.sessionHistory;
+      if (history?.count !== 1 || history.index !== 0 || bc.opener || bc.children.length) return false;
+      const entry = history.getEntryAtIndex(0), media = bc.mediaController;
+      return entry.URI.equals(uri) && entry.hasPostData === false && global.hasBeforeUnload === false &&
+        media?.isAudible === false && media.isPlaying === false && !webrtcUI.browserHasStreams(browser) &&
+        !global.hasActivePeerConnections();
+    }
+    if (!safe()) return false;
+    const position = await askPage(global, "Skink:IdlePosition", {}, new AbortController().signal);
+    if (!Array.isArray(position) || position.length !== 2 || !position.every(Number.isFinite) || !safe()) return false;
+    record.position = position;
+    record.opened = false;
+    host.close(String(browser.browserId), { putAway: true });
+    return true;
+  }
+
+  // The item's page from before a restart or a low-memory eviction.
   function bringBack(session) {
     const url = pageToBringBack(session);
     if (!url) return;
-    addresses.get(session).opened = true;
+    const record = addresses.get(session), position = record.position;
+    delete record.position;
+    record.opened = true;
     try {
       const pane = ensurePane(session), { browser: page } = pane;
       // A public name may lead here by now, whoever gave it.
@@ -550,7 +637,12 @@ export function connect(window) {
       // A document can be visible before the passage has arrived. A click
       // during restore waits on the same bounded load as the restore itself.
       pane.restoring = SkinkAgent._loaded(page)
-        .then(() => localAddresses.refused(page) && takeAway(session, page))
+        .then(() => {
+          if (localAddresses.refused(page)) return takeAway(session, page);
+          if (position && pane.browser === page && page.currentURI.spec === url.href) {
+            webDocument(page)?.global.getActor("SkinkPage").sendAsyncMessage("Skink:ResumePosition", position);
+          }
+        })
         .catch(() => {})
         .finally(() => { pane.restoring = null; });
     } catch {

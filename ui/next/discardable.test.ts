@@ -4,36 +4,26 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discardable, IDLE_MS, type PageState } from "./discardable.ts";
+import type { TaskView } from "../src/agent/task.ts";
+import type { ListState } from "./list.ts";
+import { discardable } from "./discardable.ts";
 
-const page = (over: Partial<PageState> = {}): PageState => ({
-  viewing: false, holder: null, audible: false, hasUnsavedInput: false, idleMs: IDLE_MS, ...over,
+const state = { items: [{ identifier: "i", state: "open", sessionId: "s", status: "idle" }],
+  next: {}, queued: [], removing: [], modelWaiting: [] } as unknown as ListState;
+const idle: TaskView = { identifier: "s", status: "idle", turns: [] };
+
+test("a conversation can stay while its idle page goes, but not an offer or a quotation", () => {
+  assert.ok(discardable(state, "s", () => idle));
+  assert.ok(!discardable(state, "s", () => undefined));
+  for (const turn of [{ handBack: {}, toolCalls: [] }, { toolCalls: [{ passage: {} }] }]) {
+    assert.ok(!discardable(state, "s", () => ({ ...idle, turns: [turn] } as TaskView)));
+  }
 });
 
-test("an idle, silent, unheld page with nothing unsaved may go", () => {
-  assert.equal(discardable(page()), true);
-});
-
-test("its own task being viewed keeps it, whichever page is in front", () => {
-  assert.equal(discardable(page({ viewing: true })), false);
-});
-
-test("Skink mid-use of a background task's page keeps it", () => {
-  assert.equal(discardable(page({ holder: "skink" })), false);
-});
-
-test("the person holding it, with nothing else against it, doesn't keep it", () => {
-  assert.equal(discardable(page({ holder: "person" })), true);
-});
-
-test("sound keeps it", () => {
-  assert.equal(discardable(page({ audible: true })), false);
-});
-
-test("unsaved input on the page keeps it", () => {
-  assert.equal(discardable(page({ hasUnsavedInput: true })), false);
-});
-
-test("not idle long enough keeps it", () => {
-  assert.equal(discardable(page({ idleMs: IDLE_MS - 1 })), false);
+test("the open task, work and unanswered questions keep the page", () => {
+  for (const change of [{ open: "i" }, { running: "i" }, { queued: ["i"] }, { modelWaiting: ["i"] },
+    { asking: { id: "i", text: "why", turns: 1 } }]) {
+    assert.ok(!discardable({ ...state, ...change }, "s", () => idle));
+  }
+  assert.ok(!discardable(state, "s", () => ({ ...idle, status: "waiting" })));
 });

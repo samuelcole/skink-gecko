@@ -66,6 +66,8 @@ Record each command's own exit code, never through a pipe.
 
 ## Pitfalls
 
+- To test the camera or microphone **indicator**, set `media.navigator.permission.fake` as well as `media.navigator.streams.fake`. With only the latter, a fake track can be live while `mediaCaptureWindowState` deliberately reports no capture (`MediaManager.cpp`), so Firefox’s indicator stays off too.
+
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
 - To check a published release, download all its zips: `scripts/check.sh "<app>" --signed` also checks the memory archive and fails unless `Skink-Memory.zip` sits beside the app. The app path comes first; `--signed` second. Check an older release with the script from its own commit (a detached worktree at the release SHA): `main`'s script expects files added since and fails on them.
 - mach's debug build logs (`~/.mozbuild/logs/build/` or the state path's `logs/`) dump the build's whole environment, including every API key in your shell. One agent read a whole log while debugging, which sent the maintainer's tokens to its model. Run mach with a stripped environment (`env -i HOME="$HOME" PATH="$PATH" MOZBUILD_STATE_PATH=… ./mach …`), and read its logs only with `tail` or `grep`, never in full.

@@ -3134,6 +3134,161 @@ class UINext(unittest.TestCase):
             [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === arguments[0]).click();
         """, script_args=[name])
 
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_idle_pages_under_pressure(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        posts = []
+        downloading, finish = threading.Event(), threading.Event()
+
+        class Site(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path != '/held':
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header('Content-Length', '4')
+                self.end_headers()
+                downloading.set()
+                finish.wait(30)
+                self.wfile.write(b'done')
+
+            def do_POST(self):
+                posts.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><title>receipt</title>Saved")
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Site, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(finish.set)
+        site = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(True, agent=SCRIPTED_AGENT_MODEL, extra_env={"MOZ_LOG": "MemoryPressure:5"},
+                         extra_prefs={"media.autoplay.default": 0, "media.navigator.streams.fake": True,
+                                      "media.navigator.permission.fake": True},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.wait_agent_ready(m)
+        ids = {}
+        for name in ("draft", "music", "camera", "call", "post", "first", "second", "recent", "shown"):
+            url = f"{site}/{name}.html"
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>" +
+                "".join(f"<p>{name}: {n}</p>" for n in range(200)) +
+                ('''<script>navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s => {
+                     window.capture = s; document.title = s.getTracks().map(t => t.readyState).join(',');
+                });</script>''' if name == 'camera' else ''))
+            self.real_type(m, "[data-testid=add-input]", url + (Keys.SHIFT if ids else "") + Keys.ENTER)
+            self.wait(lambda: len(m.execute_script(self.PAGE)["rows"]) == len(ids) + 1, name)
+            if ids:
+                self.open_row(m, url)
+            self.wait(lambda: m.execute_script(self.PAGE)["at"] == url and not m.execute_script(
+                "return window.skinkPaneHost.selected().webProgress.isLoadingDocument"), url)
+            ids[name] = str(m.execute_script(self.PAGE)["id"])
+            if name == "draft":
+                self.ui_in_pane(m, ids[name], """
+                    const t = document.body.appendChild(document.createElement('input'));
+                    t.focus(); document.execCommand('insertText', false, 'keep these words');
+                """)
+            if name == "camera":
+                self.wait(lambda: self.prompt(m), 'fake camera prompt')
+                self.answer(m, True)
+                self.wait(lambda: self.ui_in_pane(m, ids[name], 'return document.title') == 'live,live', 'camera and mic')
+            if name == "call":
+                self.ui_in_pane(m, ids[name], """
+                    const pc = new RTCPeerConnection({iceServers: []});
+                    pc.createDataChannel('local'); window.wrappedJSObject.connection = pc;
+                """)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.hasActivePeerConnections()'), 'call')
+            if name == "post":
+                self.ui_in_pane(m, ids[name], """
+                    const f = document.body.appendChild(document.createElement('form'));
+                    f.method = 'POST'; f.submit();
+                """)
+                self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle === 'receipt'"), 'receipt')
+            if name == "music":
+                self.ui_in_pane(m, ids[name], """
+                    const c = new AudioContext(), tone = c.createOscillator(), gain = c.createGain();
+                    gain.gain.value = 0.01; tone.connect(gain).connect(c.destination); tone.start();
+                    window.wrappedJSObject.testTone = tone;
+                """)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected().browsingContext.mediaController.isAudible'), 'audio playing')
+            if name == "first":
+                self.ui_in_pane(m, ids[name], "scrollTo(0, 800)")
+                self.wait(lambda: self.ui_in_pane(m, ids[name], "return scrollY") == 800, "scroll")
+        m.execute_script("""
+            const pages = [...document.querySelectorAll('#panes browser')];
+            for (const [i,b] of pages.entries()) {
+                if (!b.currentURI.spec.endsWith('/recent.html')) b.skinkIdleSince = Date.now() - 3600000 + i;
+            }
+            Services.obs.notifyObservers(null, 'memory-pressure', 'heap-minimize');
+        """)
+        loaded = lambda: m.execute_script("return [...document.querySelectorAll('#panes browser')].map(b=>String(b.browserId))")
+        time.sleep(1)
+        self.assertCountEqual(loaded(), ids.values())
+        self.screenshot(m, 'idle-before')
+        pressure = "Cc['@mozilla.org/xpcom/memory-watcher;1'].getService(Ci.nsIAvailableMemoryWatcherBase).onUnloadAttemptCompleted(Cr.NS_ERROR_NOT_AVAILABLE)"
+        m.execute_script('''
+            const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
+            Downloads.createDownload({source: arguments[0], target: arguments[1]}).then(async d => {
+                await (await Downloads.getList(Downloads.PUBLIC)).add(d);
+                await d.start();
+                window.heldDone = true;
+            });
+        ''', script_args=[site + '/held', str(self.data_root / 'held')])
+        self.assertTrue(downloading.wait(10))
+        m.execute_script(pressure)
+        time.sleep(1)
+        self.assertCountEqual(loaded(), ids.values(), 'leave downloads running')
+        finish.set()
+        self.wait(lambda: m.execute_script('return window.heldDone'), 'download finished')
+        m.execute_script(pressure)
+        self.wait(lambda: ids['first'] not in loaded(), "only the oldest safe page to go", timeout=5)
+        self.assertCountEqual(loaded(), [v for k,v in ids.items() if k != 'first'])
+        self.assertEqual(self.ui_in_pane(m, ids['draft'], "return document.querySelector('input').value"), 'keep these words')
+        self.assertEqual(posts, ['/post.html'])
+        self.open_row(m, f"{site}/first.html")
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == f"{site}/first.html", 'page came back')
+        fresh = str(m.execute_script(self.PAGE)['id'])
+        self.assertNotEqual(fresh, ids['first'])
+        self.wait(lambda: self.ui_in_pane(m, fresh, 'return scrollY') == 800, 'reading position')
+        self.screenshot(m, 'idle-return')
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_idle_task_keeps_its_conversation(self):
+        site = self.two_pages()
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        a, b = f"{site}/a.html", f"{site}/b.html"
+        self.real_type(m, "[data-testid=add-input]", a + Keys.ENTER)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == a, 'first page')
+        first = m.execute_script(self.PAGE)['id']
+        self.real_type(m, '[data-testid=composer-input]', 'say slow' + Keys.ENTER)
+        self.wait(lambda: (self.data_root / 'held').exists(), 'turn in progress')
+        self.real_type(m, '[data-testid=add-input]', b + Keys.SHIFT + Keys.ENTER)
+        self.wait(lambda: len(m.execute_script(self.PAGE)['rows']) == 2, 'second task')
+        self.open_row(m, b)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == b, 'second page')
+        present = lambda: m.execute_script('return !!window.skinkPaneHost.find(String(arguments[0]))', script_args=[first])
+        pressure = "Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory')"
+        m.execute_script('window.skinkPaneHost.find(String(arguments[0])).skinkIdleSince = Date.now() - 3600000', script_args=[first])
+        m.execute_script(pressure)
+        time.sleep(.5)
+        self.assertTrue(present(), 'keep a running task')
+        (self.data_root / 'go').touch()
+        self.wait(lambda: m.execute_script('return window.skinkPaneHost.taskIdle(window.skinkPaneHost.find(String(arguments[0])).skinkTask)', script_args=[first]), 'idle conversation')
+        m.execute_script(pressure + "; Services.obs.notifyObservers(null, 'memory-pressure-stop')")
+        time.sleep(.5)
+        self.assertTrue(present(), 'pressure ended before the document answered')
+        m.execute_script(pressure)
+        self.wait(lambda: not present(), 'idle page put away')
+        self.open_row(m, a)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == a, 'address restored')
+        self.assertNotEqual(m.execute_script(self.PAGE)['id'], first)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText"), 'slow')
+        self.screenshot(m, 'idle-conversation')
+
     def test_an_address_opens_with_no_ai_chosen(self):
         """On a new computer, with no AI chosen, an address opens its page at
         once: no question about AI, and nothing to start. Each task keeps its
