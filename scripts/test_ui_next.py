@@ -8301,10 +8301,9 @@ class UINext(unittest.TestCase):
         chosen = lambda name: in_page(f"const s = document.getElementById('{lists[name][0]}'); return s.selectedOptions[0]?.label ?? 'nothing'")
 
         def ref(name):
-            outline = page("Skink:Outline", {})["outline"]
-            found = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
-            self.assertTrue(found, outline)
-            return found[1]
+            # Firefox rebuilds what it tells about the page just after a change.
+            look = lambda: re.search(rf'"{name}".*\[ref=(e\d+)\]', page("Skink:Outline", {})["outline"])
+            return self.wait(look, f"{name} in the outline")[1]
 
         def ask_to(name, **step):
             before = turns()
