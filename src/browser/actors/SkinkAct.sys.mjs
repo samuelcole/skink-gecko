@@ -93,6 +93,9 @@ const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") |
 // sees what's written, so that comes first when the label differs: one with the
 // same words in it can still say the opposite, "Pay" and "Don't pay". What a
 // field is called does no harm, so there the label only has to have the words.
+// "Country *" is the same field as "Country": the mark says it must be filled in,
+// and a page often keeps it from a screen reader, or draws it with a style.
+const unmarked = text => clean(text.replace(/^[\s*\u2217\uff0a]+|[\s*\u2217\uff0a]+$/gu, ""));
 const sameWords = (a, b) => a.replace(/\s/g, "").toLowerCase() === b.replace(/\s/g, "").toLowerCase();
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
@@ -104,7 +107,7 @@ function seen(el, name, hidden) {
   if (el.localName === "select" && label?.contains(el)) return name;
   const text = el.localName === "input" && written ? onButton(el) : field ? label?.innerText : el.innerText;
   const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
-  const told = pressed ? sameWords(name, words) : name.toLowerCase().includes(words.toLowerCase());
+  const told = pressed ? sameWords(name, words) : name.toLowerCase().includes(unmarked(words).toLowerCase());
   return !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short;
 }
 
@@ -342,8 +345,9 @@ export function choice(list, name, hidden) {
   if (reason === "no_entry") {
     const wanted = typeof name === "string" ? key(name).toLowerCase() : "";
     const near = one => !!wanted && (one.toLowerCase().includes(wanted) || wanted.includes(one.toLowerCase()));
-    const names = [...list.options].filter(one => !barred(one) && !tellsPrivate(labelOf(one), hidden))
-      .map(one => key(labelOf(one))).filter(Boolean);
+    const all = [...list.options].filter(one => !barred(one) && key(labelOf(one)));
+    const names = all.filter(one => !tellsPrivate(labelOf(one), hidden)).map(one => key(labelOf(one)));
+    if (all.length && !names.length) return { reason: "private" }; // not an empty list
     return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
   }
   if (reason) return { reason };
@@ -362,13 +366,13 @@ function namedChoice(el, option, hidden, service, name) {
   const called = list => entry(service.getAccessibleFor(list)?.name ?? "");
   if (!name || name !== called(el) || tellsPrivate(service.getAccessibleFor(el)?.name ?? "", hidden) ||
       [...el.labels].some(label => inView(label) && (label.contains(el) ?
-        el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : entry(label.innerText) !== name))) {
+        el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : unmarked(entry(label.innerText)) !== unmarked(name)))) {
     return { reason: "private" };
   }
   const doc = el.ownerDocument;
   for (const root of [doc, ...doc.getConnectedShadowRoots()]) {
     for (const other of root.querySelectorAll("select")) {
-      if (other !== el && key(called(other)) === key(name)) return { reason: "same_name" };
+      if (other !== el && key(unmarked(called(other))) === key(unmarked(name))) return { reason: "unusual" };
     }
   }
   return choice(el, option, hidden);

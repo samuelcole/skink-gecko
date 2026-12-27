@@ -193,6 +193,17 @@ test("a field is named by the label people see", () => {
   assert.equal(shown(field, { accName: "Email" }).name, "Card number (Email)");
 });
 
+test("a field marked as required keeps its plain name", () => {
+  const field = { localName: "select", type: "select-one", closest: () => null };
+  for (const label of ["Region *", "* Region", "Region"]) assert.equal(shown({ ...field, labels: [{ innerText: label, checkVisibility: () => true, contains: () => false }] }, { accName: "Region" }).name, "Region", label);
+});
+
+test("a list whose names are all private isn't called empty", () => {
+  const list = live(listOf(["Seat 1"], ["Seat 12"]));
+  assert.deepEqual(choice(list, "Missing", { around: new Set(), all: new Set(["1"]) }), { reason: "private" });
+  assert.deepEqual(choice(live(listOf([""])), "Missing", nothingPrivate).names, []);
+});
+
 test("a heading nobody sees doesn't stand in for the real one", () => {
   const heading = (innerText, seen) => ({ innerText, compareDocumentPosition: () => 4, checkVisibility: how => seen || !(how?.visibilityProperty && how?.opacityProperty) });
   assert.equal(shown(button("Next"), { headings: [heading("Checkout", true), heading("Safe page", false), heading("  ", true)] }).under, "Checkout");
