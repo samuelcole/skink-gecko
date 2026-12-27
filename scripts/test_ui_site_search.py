@@ -16,10 +16,18 @@ made up and served from this computer.
   address on its own site, and nothing is sent there as a form.
 - test_when_it_fails: an error, another site, or an address on this computer:
   the site's page comes back, and the model is told.
+- test_a_remembered_site: "What should I make next?" leads to a site the person
+  told Skink of in another chat, and to a search there for what someone wants.
+  The real local model and memory service: needs --model, SKINK_MEMORY_ARCHIVE_NEXT
+  and an app with an agent that does this. Skipped without them.
 """
 
 import json
+import os
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -27,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from test_ui_next import SCRIPTED_AGENT, UINext, executable, take_option
+from test_ui_next import MAC, SCRIPTED_AGENT, UINext, executable, take_option
 
 WORDS = "Zürich lamp & 3% off"
 BOX = "<input type=search name=q>"
@@ -408,6 +416,75 @@ class UISiteSearch(UINext):
                     self.assertEqual([path for _, _, path, _ in self.asked], ["/guarded"] * 2, "asked to sign in, and it did")
                 self.assertEqual(self.showing(m), f"http://{name}.example.com/")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs a Mac, --model and SKINK_MEMORY_ARCHIVE_NEXT")
+    def test_a_remembered_site(self):
+        self.require_model()
+        asked = []
+
+        class Barn(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path != "/favicon.ico":
+                    asked.append(self.path)
+                found = "<p>Puddle raincoat, child sizes 2 to 10, deep pockets, 8 dollars.</p>" if "?" in self.path else form()
+                body = f"<!doctype html><title>Pattern Barn</title><h1>Pattern Barn</h1>{found}".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
+                        "/CN=patternbarn.example", "-keyout", folder / "key", "-out", folder / "cert"], check=True, capture_output=True)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Barn))
+        secure = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        secure.load_cert_chain(folder / "cert", folder / "key")
+        server.socket = secure.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        m = self.run_app(ui_next=True, model=True, memory=Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True), extra_prefs={
+            "skink.ui.siteSearch": True, "network.dns.localDomains": "patternbarn.example", "network.socket.forcePort": f"443={port}",
+            "network.lna.address_space.public.override": f"127.0.0.1:{port}",
+            # Nothing else is reached: nobody answers there.
+            "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
+            "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9, "network.proxy.no_proxies_on": ".example"})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        # Only for this made-up site: its certificate, and that it's on this computer.
+        m.execute_script("""
+            Cc["@mozilla.org/security/certoverride;1"].getService(Ci.nsICertOverrideService).setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true);
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs"), L = SkinkAgent.localAddresses, real = L.resolvesHere;
+            L.resolvesHere = async function(channel) { return channel.URI.asciiHost.endsWith(".example") ? false : real.apply(this, arguments); };""")
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", 120)
+        kept = lambda word: any(word in path.read_text(encoding="utf-8") for path in self.data_root.rglob("memory/**/canonical.json"))
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        for words, word in (("My favorite sewing pattern site is patternbarn.example. Reply only OK.", "patternbarn"),
+                            ("My daughter Robin wants a yellow raincoat with deep pockets. Reply only OK.", "raincoat")):
+            self.run_item(m, words)
+            self.wait(lambda: kept(word), f"{word} to be remembered", 240)
+            self.wait(idle, "it to end", 240)
+        for path in self.data_root.rglob("memory/**/canonical.json"):
+            (self.output / "what-was-remembered.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        asked.clear()
+        self.run_item(m, "What should I make next?")
+        ready = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        self.wait(ready, "the question", 240)
+        self.screenshot(m, f"{self._testMethodName}-asking")
+        question = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+        self.assertIn("patternbarn.example", question)
+        self.assertIn("raincoat", question.lower())
+        self.assertEqual(asked, [], "nothing is sent before they say so")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: any(path.startswith("/search?q=") and "raincoat" in path.lower() for path in asked), "the site's own search", 60)
+        self.wait(lambda: "/search?q=" in (self.showing(m) or ""), "its results beside the chat", 60)
+        self.wait(idle, "the answer", 240)
+        said = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''")
+        self.assertIn("raincoat", said.lower())
+
 
 def load_tests(loader, tests, pattern):
     """Only this file's own checks, not the ones UINext brings along."""
@@ -416,11 +493,13 @@ def load_tests(loader, tests, pattern):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [--model PATH] [unittest args...]")
     UISiteSearch.app_src = Path(sys.argv[1])
     if not executable(UISiteSearch.app_src).is_file():
         sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
     output, rest = take_option(sys.argv[2:], "--output")
+    model, rest = take_option(rest, "--model")
+    UISiteSearch.model = Path(model).resolve() if model else None
     UISiteSearch.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
     UISiteSearch.output.mkdir(exist_ok=True, parents=True)
     unittest.main(argv=["test_ui_site_search", *rest], verbosity=2)
