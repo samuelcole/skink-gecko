@@ -60,6 +60,18 @@ const tabbedHost = {
   },
 };
 
+// Whether two addresses are of one site: shop.example and search.shop.example.
+export function ofOneSite(one, other) {
+  const base = uri => {
+    try {
+      return Services.eTLD.getBaseDomain(uri);
+    } catch {
+      return uri.asciiHost; // an IP address, or a name with no dot
+    }
+  };
+  return base(one) === base(other);
+}
+
 // What Skink opens by itself can be steered by words on a page, so it mustn't
 // reach this computer or the local network unless the person gave that address
 // in the task, or the page on show is already that site. Firefox lets every
@@ -73,10 +85,11 @@ const LocalAddresses = {
 
   began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
 
-  /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
-  opening(browser, href, given) {
+  /** Before Skink opens `href`, or goes back to it. `given`: the person gave
+   * that address. `within`: a redirect may not leave this address's site. */
+  opening(browser, href, given, within = null) {
     this.start();
-    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
+    this.loads.set(browser, { within, given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
   },
   /** The page in `old` crashed, and Skink opens its address again in `browser`. */
   crashed(old, browser, url) {
@@ -90,7 +103,8 @@ const LocalAddresses = {
     const load = this.loads.get(browser);
     if (load) load.refused = false;
   },
-  /** "local", "name" for one that no public site can have, or false. */
+  /** "local", "name" for one that no public site can have, "elsewhere" for a
+   * redirect off the site it had to stay on, or false. */
   refused(browser) {
     return this.loads.get(browser)?.refused ?? false;
   },
@@ -235,6 +249,11 @@ const LocalAddresses = {
     const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
     const direct = !proxy || proxy.type === "direct";
     if (topic === "http-on-modify-request") {
+      if (load?.within && !load.answered && !ofOneSite(uri, load.within)) {
+        load.refused = "elsewhere";
+        subject.cancel(Cr.NS_BINDING_ABORTED);
+        return;
+      }
       if (!guarded) return;
       if (this.isLocal(uri)) {
         if (!given) this.refuse(subject, load);

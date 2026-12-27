@@ -52,7 +52,7 @@ import { ShellService } from "moz-src:///browser/components/shell/ShellService.s
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
-import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
+import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
@@ -195,17 +195,6 @@ const WEBPANE_OPEN_OR_SEARCH = {
 
 const LONGEST_WORDS = 200; // for a site's own search
 
-// Whether two addresses are of one site: shop.example and search.shop.example.
-function ofOneSite(one, other) {
-  const base = uri => {
-    try {
-      return Services.eTLD.getBaseDomain(uri);
-    } catch {
-      return uri.asciiHost; // an IP address, or a name with no dot
-    }
-  };
-  return base(one) === base(other);
-}
 
 const WEBPANE_READ = {
   name: "webpane_read",
@@ -1265,10 +1254,14 @@ export function connect(window) {
         // The page they asked for is open. Its search is one more page, unless
         // the person has started using this one.
         const page = webDocument(browser);
-        const address = words.length > LONGEST_WORDS ? null
+        // The site that was asked for, and that the person may have been asked
+        // about: the page searched, the search and its results all stay on it.
+        const asked = Services.io.newURI(url.href);
+        let address = words.length > LONGEST_WORDS || !ofOneSite(page.uri, asked) ? null
           : await askPage(page.global, "Skink:SearchAddress", { words }, signal);
         if (signal.aborted) return { text: "Stopped", isError: true };
         if (inUse(session) || webDocument(browser)?.global !== page.global) return reply;
+        if (address && !ofOneSite(Services.io.newURI(address), asked)) address = null;
         const without = why => ({ text: JSON.stringify({ ...JSON.parse(reply.text), note: why }) });
         if (!address) return without("Not searched: this page has no search that can be used this way. The page itself is open. Don't open it again: look at its links with webpane_snapshot, and open the one most likely to lead there.");
         before = browser.browsingContext?.currentWindowGlobal;
@@ -1276,7 +1269,7 @@ export function connect(window) {
         there = undefined;
         window.skinkPaneHost.expect(session, Services.io.newURI(address));
         // `given` was said of the address the person gave, and holds for that site only.
-        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
+        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin, asked);
         let { there: results, ...searched } = await visit(session, pane, new URL(address), signal, kept);
         if (kept()) {
           there = !!webDocument(browser);
@@ -1285,7 +1278,7 @@ export function connect(window) {
         there = results;
         // A search that sends Skink on to another site isn't this site's own.
         const landed = webDocument(browser);
-        if (!searched.isError && landed && !ofOneSite(landed.uri, page.uri)) {
+        if (!searched.isError && landed && !ofOneSite(landed.uri, asked)) {
           await takeAway(session, browser);
           there = await isThere(browser);
           searched = { isError: true };

@@ -48,10 +48,21 @@ const cleanUp = utils => () => utils.pokeGC();
 // something (POST), and a box with no form, take clicking and typing, which has
 // its own rules.
 //
-// Hidden fields and boxes already ticked are the page's own, and searches need
-// them ("in all books"), so they go along as they would from the browser. They
-// go only to the site they came from, and nothing of the chat is in them.
+// Hidden fields and the page's own presets go along as they would from the
+// browser: searches need them ("in all books"). They go only to the site they
+// came from, and nothing of the chat is in them. A choice that differs from the
+// preset can be the person's, so a form with one isn't used.
 const LONGEST_SEARCH = 2000;
+function asPreset(el) {
+  if (el.localName === "select") {
+    const options = [...el.options];
+    let preset = options.filter(o => o.defaultSelected);
+    if (!el.multiple) preset = preset.length ? preset.slice(-1) : el.size > 1 ? [] : options.filter(o => !o.disabled && !o.parentElement.disabled).slice(0, 1);
+    return options.every(o => o.selected === preset.includes(o));
+  }
+  if (el.localName !== "input" || ["hidden", "submit", "image", "button", "reset"].includes(el.type)) return true;
+  return ["checkbox", "radio"].includes(el.type) ? el.checked === el.defaultChecked : el.value === el.defaultValue;
+}
 export function searchAddress(doc, words) {
   const here = new URL(doc.documentURI);
   const base = host => {
@@ -63,7 +74,7 @@ export function searchAddress(doc, words) {
   };
   const near = url => url.origin === here.origin || (url.protocol === "https:" && base(url.hostname) !== null && base(url.hostname) === base(here.hostname));
   const writes = el => el.localName === "textarea" || (el.localName === "input" && el.mozIsTextField(false));
-  const found = new Map();
+  const found = new Set();
   for (const box of doc.querySelectorAll("form input")) {
     const { form } = box;
     if (!form || !box.name || !["text", "search"].includes(box.type) || box.disabled || box.readOnly || form.method !== "get") continue;
@@ -71,7 +82,8 @@ export function searchAddress(doc, words) {
     const fields = [...form.elements].filter(el => !el.matches(":disabled"));
     if (fields.some(el => el !== box && (writes(el) || ["password", "file"].includes(el.type)))) continue;
     // Firefox's own reading of autocomplete: a name, an address, a card.
-    if (!["", "on", "off"].includes(box.getAutocompleteInfo?.()?.fieldName ?? "")) continue;
+    if (fields.some(el => !["", "on", "off"].includes(el.getAutocompleteInfo?.()?.fieldName ?? ""))) continue;
+    if (fields.some(el => el !== box && !asPreset(el))) continue;
     const to = URL.parse(form.action);
     if (!to || !near(to) || to.username || to.password) continue;
     const sent = [];
@@ -92,10 +104,10 @@ export function searchAddress(doc, words) {
     }
     to.search = query;
     to.hash = "";
-    if (to.href.length <= LONGEST_SEARCH) found.set(`${to.origin}${to.pathname} ${box.name}`, to.href);
+    if (to.href.length <= LONGEST_SEARCH) found.add(to.href);
   }
   // The same search twice (one for phones) is one. Two searches: a guess could be wrong.
-  return found.size === 1 ? [...found.values()][0] : null;
+  return found.size === 1 ? [...found][0] : null;
 }
 
 export class SkinkPageChild extends JSWindowActorChild {
