@@ -7357,7 +7357,6 @@ class UINext(unittest.TestCase):
                 """)
                 self.assertTrue(apart[0] >= 44 and apart[1], apart)
                 self.screenshot(m, "close-page-no-task-draft")
-                self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 6)
             if key:
                 self.real_type(m, "[data-testid=add-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
             else:
@@ -7365,6 +7364,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
             self.wait(lambda: m.execute_script("return [document.activeElement?.dataset.testid, document.querySelector('[data-testid=page-closed]')?.textContent]") ==
                       ["add-input", "Page closed"], "the keyboard in the box, and a word about it", 5)
+            self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "" if key else "say hi",
+                             "it closes the page, and never clears the words")
             self.quit_app(m)
 
     def test_close_page_edit_during_the_check(self):
