@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { namedChoice, openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -196,6 +196,19 @@ test("a field is named by the label people see", () => {
 test("a field marked as required keeps its plain name", () => {
   const field = { localName: "select", type: "select-one", closest: () => null };
   for (const label of ["Region *", "* Region", "Region"]) assert.equal(shown({ ...field, labels: [{ innerText: label, checkVisibility: () => true, contains: () => false }] }, { accName: "Region" }).name, "Region", label);
+});
+
+test("a label that's only a mark doesn't hide a list's name, and another name still does", async () => {
+  const label = innerText => ({ innerText, checkVisibility: () => true, contains: () => false });
+  const reason = async (...labels) => {
+    const list = live(listOf(["Peru"], ["Portugal"]), { nodeType: 1, labels: labels.map(label), closest: () => null, getRootNode: () => page, matches: () => false, querySelector: () => null, form: null, hasAttribute: () => false });
+    const page = { getConnectedShadowRoots: () => [], getElementById: () => null, querySelectorAll: what => what === "select" ? [list] : [], defaultView: list.ownerDocument.defaultView };
+    list.ownerDocument = page;
+    return namedChoice(list, "Portugal", nothingPrivate, { getAccessibleFor: () => ({ name: "Country" }) }, "Country").reason;
+  };
+  assert.equal(await reason("Country", "*"), undefined);
+  assert.equal(await reason("*"), undefined);
+  assert.equal(await reason("Country", "City"), "private");
 });
 
 test("a list whose names are all private isn't called empty", () => {

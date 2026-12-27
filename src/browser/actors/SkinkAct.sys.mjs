@@ -360,12 +360,13 @@ export function choice(list, name, hidden) {
 
 /** A direct list ref needs one unambiguous, complete name. Never guess
  * between two lists or let an ARIA override hide a conflicting label. */
-function namedChoice(el, option, hidden, service, name) {
+export function namedChoice(el, option, hidden, service, name) {
   if (el.localName !== "select") return { reason: "not_list" };
   if (secretField(el)) return { reason: "private" };
   const called = list => entry(service.getAccessibleFor(list)?.name ?? "");
   if (!name || name !== called(el) || tellsPrivate(service.getAccessibleFor(el)?.name ?? "", hidden) ||
-      [...el.labels].some(label => inView(label) && (label.contains(el) ?
+      // A label that's only a mark, such as "*", names nothing.
+      [...el.labels].some(label => inView(label) && /[\p{L}\p{N}]/u.test(label.innerText) && (label.contains(el) ?
         el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : unmarked(entry(label.innerText)) !== unmarked(name)))) {
     return { reason: "private" };
   }
