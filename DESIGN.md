@@ -179,9 +179,9 @@ The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're
 
 ## Design principles
 
-1. **Skink is not human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
+1. **Skink is not a human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
 2. **The value is in what humans have made.** The humanity is in the source material. Keep the original work and the people who made it visible.
-3. **Skink’s job is to show you what humans have made.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
+3. **Skink’s job is to bring you to the source.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
 
 The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
 
@@ -334,6 +334,8 @@ The button never changes under your finger. If it means something else by the ti
 **Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
 
 **Permission.** It comes at the end of the conversation, right above the reply: what Skink wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls. Whenever some of it is still below, "More below" says so, right above the buttons and outside everything that scrolls, in small windows and with larger text too. A long text or list gives up its room first, so what's asked stays in view. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second.
+
+**A site’s own tool.** Ask “Let Skink send this to **oldriverpots.example**?” Then, in quiet ink, “The site decides what happens next.” With nothing to send, ask “Let Skink use a tool on **oldriverpots.example**?” instead. The site chooses the tool’s name and description, so neither appears. Show its labels in quiet ink beside the full values in ink. Count a long list in the question: “Let Skink send all 14 of these values to **rivercamp.example**?” The person needn’t scroll to the end to allow it.
 
 **Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
 

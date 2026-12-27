@@ -13,7 +13,7 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Component, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
+import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
@@ -531,6 +531,58 @@ function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: 
   );
 }
 
+/* Characters that draw nothing, move text about or break a line unasked.
+ * Emoji are matched first: some of these join and style them. */
+const unseen = new RegExp(
+  "(\\p{RGI_Emoji})|(?!\\n)[\\p{Cc}\\p{Cf}\\p{Co}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}]", "gv");
+
+/** Those characters written out as \uXXXX, so what's read is what gets sent. */
+function visible(text: string) {
+  return text.replace(unseen, (found, emoji) => emoji ? found
+    : found.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+}
+
+/** Keep ordinary text readable, but distinguish e.g. false from "false"
+ * and a list from text that looks like one. */
+function siteValue(value: unknown) {
+  if (typeof value !== "string" || value.trim() !== value || !Number.isNaN(Number(value)) ||
+      ["true", "false", "null"].includes(value) || /^["{\[]/.test(value) || visible(value) !== value) {
+    return visible(JSON.stringify(value));
+  }
+  return value;
+}
+
+/** Only the destination and arguments are known. Even the name of the
+ * tool is the site's claim about what will happen. */
+function SiteQuestion({ site, input }: { site: string; input: unknown }) {
+  const fields = input && typeof input === "object" && !Array.isArray(input) ? Object.entries(input) : null;
+  let question = "Let Skink send this to";
+  if (input === undefined || fields?.length === 0) {
+    question = "Let Skink use a tool on";
+  } else if (fields && fields.length > 5) {
+    question = `Let Skink send all ${fields.length} of these values to`;
+  }
+  return (
+    <div className="skink-ask">
+      <div role="alert">
+        <p>{question} <strong>{site}</strong>?</p>
+        <p className="skink-share-what">The site decides what happens next.</p>
+      </div>
+      {fields && fields.length > 0 && (
+        <dl className="skink-site-values" data-scrolls="" tabIndex={0} aria-label="Everything Skink wants to send">
+          {fields.map(([key, value]) => (
+            <Fragment key={key}>
+              <dt><bdi>{siteValue(key)}</bdi></dt>
+              <dd><bdi>{siteValue(value)}</bdi></dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      {!fields && input !== undefined && <pre className="skink-permission-input">{visible(JSON.stringify(input, null, 2))}</pre>}
+    </div>
+  );
+}
+
 function PermissionPrompt({
   view,
   request,
@@ -579,19 +631,11 @@ function PermissionPrompt({
                 : "This search may include something Skink remembers, so it's asking first."}
             </p>
           </div>
+        ) : page ? (
+          <SiteQuestion site={page.site} input={rawInput} />
         ) : (
           <>
-            <p role="alert">
-              {page ? (
-                <>
-                  Skink wants to use <strong>{page.tool}</strong> on <strong>{page.site}</strong>.
-                </>
-              ) : (
-                <>
-                  Skink wants to run <strong>{waiting.title}</strong>.
-                </>
-              )}
-            </p>
+            <p role="alert">Skink wants to run <strong>{waiting.title}</strong>.</p>
             {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
           </>
         )}
@@ -2391,7 +2435,7 @@ function ListScreen({
           )}
           <ul data-testid="list">
             {state.items?.map(row)}
-            <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running !== null}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
               offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
@@ -2457,6 +2501,7 @@ const MEMORY_WORDS = {
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
   start: "Memory couldn’t start. Nothing is being remembered.",
+  unreadable: "Skink can’t open its memories. The file is still on your computer, unchanged. Nothing new is being remembered. Restart your computer, then try again.",
   room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
 };
 
@@ -2472,21 +2517,23 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
-    const look = async () => {
+    const look = async (again: boolean) => {
       let next: typeof words = "";
+      let asking = false;
       try {
-        const { enabled, install } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null };
+        asking = known.asking === true;
         // Between two tries it's neither, for a moment.
-        if (enabled) next = install?.reason === "room" || install?.reason === "start" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
+        if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
         next = "failed";
       }
       if (over) return;
       setWords(next);
-      if (next === "installing" || next === "checking") timer = setTimeout(look, 1000);
+      if (next === "installing" || next === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
       if (next === "waiting") void replaceAgent().catch(() => {});
     };
-    void look();
+    void look(true);
     return () => {
       over = true;
       clearTimeout(timer);
@@ -2513,13 +2560,12 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }} />
       <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
-        {(shown === "failed" || shown === "room" || shown === "start") && (
+        {(shown === "failed" || shown === "room" || shown === "start" || shown === "unreadable") && (
           <>
             {" "}
             <button
               type="button"
               data-testid="memory-retry"
-              aria-label="Try downloading memory again"
               onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
             >
               Try again

@@ -58,6 +58,8 @@ Choose **Continue with ChatGPT** and confirm what Skink sends to OpenAI. Your de
 
 Skink encrypts account registrations and rotating credentials in the Firefox profile using Gecko’s secret decoder ring. The native agent gets a temporary key to a loopback adapter. To sign out, choose **Manage providers…**, select the account and choose **Sign out of ChatGPT**. This clears local tokens and requests revocation. If revocation fails, disconnect Skink in ChatGPT settings too. Skink retains the registration and local history for later sign-in.
 
+In the new window, when the agent reports that the memory service can't read its files, the list says so and offers **Try again**. You can keep chatting. Something you tell Skink while it can't read memory may not be saved, even after it recovers. This warning requires an agent and a memory download that report unreadable stores separately from other startup failures.
+
 Skink can keep notes on where a site's own search is. This is unfinished and off: `skink.ui.siteGuides` turns it on, after a restart. When you or Skink searches a site through its own search box, Skink saves the site, the path and the name of the box (`https://shop.example`, `/search`, `q`), and can open that search directly later. The note doesn't hold the words, though a task keeps its page's full address, as it does without notes. An address or box name that holds one of them is skipped where Skink can tell, but a site can put a very short or disguised piece of them there, and the note then has it. The AI you chose, online ones included, sees a site's note when you name the site or Skink opens it. Private windows, sites on a private network, failed pages and forms that ask for a password, an email address, a card or another personal detail teach nothing. The notes are in the agent's `native/site-guides` folder, one file for each site. Turned off, Skink learns nothing more at once, and stops using what it has after a restart.
 
 In the old UI, **Settings → App → Memory** controls memory for this Skink across local clients. If you have memories in this browser profile and the Skink has no store yet, choose **Copy memory from this browser profile** before turning memory on. Skink checks the copy and leaves the original in place. Copying does not turn on memory. A failed copy leaves the profile usable. The browser never combines two existing stores.
@@ -464,6 +466,8 @@ In the new UI, a page you use is yours. Once you click, type, scroll with the wh
 The default asks for approval of the whole batch. Guide mode blocks actions. If you allow autonomous actions, declared effects, uncertain effects, line breaks and structurally sensitive clicks or key presses still require approval. For example, pressing Enter to submit a POST form asks even when the agent reports no effect. Stop or take over in the pane to interrupt remaining actions. This cannot reverse a step that already ran.
 
 ## How it works
+
+When Skink asks to use a page’s own tool, the new window shows the site and what Skink would send. The site chooses the tool’s name and description, so Skink leaves both out. A long list says how many values it holds. You can scroll through them or answer without scrolling to the end.
 
 When Skink asks before a web search, the new window shows the full query. It mentions completed tasks only when the agent confirms it looked in them. Otherwise it explains that the search may include something Skink remembers. Allow once applies to that search alone.
 
