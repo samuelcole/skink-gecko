@@ -428,8 +428,8 @@ class UISiteSearch(UINext):
             def do_GET(self):
                 if self.path != "/favicon.ico":
                     asked.append(self.path)
-                found = "<p>Puddle raincoat, child sizes 2 to 10, deep pockets, 8 dollars.</p>" if "?" in self.path else form()
-                body = f"<!doctype html><title>Pattern Barn</title><h1>Pattern Barn</h1>{found}".encode()
+                found = "<p>Puddle birdhouse, for wrens, two doors, 8 dollars.</p>" if "?" in self.path else form()
+                body = f"<!doctype html><title>Plan Barn</title><h1>Plan Barn</h1>{found}".encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -438,7 +438,7 @@ class UISiteSearch(UINext):
 
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
-                        "/CN=patternbarn.example", "-keyout", folder / "key", "-out", folder / "cert"], check=True, capture_output=True)
+                        "/CN=planbarn.example", "-keyout", folder / "key", "-out", folder / "cert"], check=True, capture_output=True)
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Barn))
         secure = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         secure.load_cert_chain(folder / "cert", folder / "key")
@@ -447,7 +447,7 @@ class UISiteSearch(UINext):
         self.addCleanup(server.shutdown)
         port = server.server_port
         m = self.run_app(ui_next=True, model=True, memory=Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True), extra_prefs={
-            "skink.ui.siteSearch": True, "network.dns.localDomains": "patternbarn.example", "network.socket.forcePort": f"443={port}",
+            "skink.ui.siteSearch": True, "network.dns.localDomains": "planbarn.example", "network.socket.forcePort": f"443={port}",
             "network.lna.address_space.public.override": f"127.0.0.1:{port}",
             # Nothing else is reached: nobody answers there.
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
@@ -462,8 +462,8 @@ class UISiteSearch(UINext):
         self.wait_memory(m, "installed", 120)
         kept = lambda word: any(word in path.read_text(encoding="utf-8") for path in self.data_root.rglob("memory/**/canonical.json"))
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
-        for words, word in (("My favorite sewing pattern site is patternbarn.example. Reply only OK.", "patternbarn"),
-                            ("My daughter Robin wants a yellow raincoat with deep pockets. Reply only OK.", "raincoat")):
+        for words, word in (("My favorite woodworking plan site is planbarn.example. Reply only OK.", "planbarn"),
+                            ("My friend Petra wants a yellow birdhouse with two doors. Reply only OK.", "birdhouse")):
             self.run_item(m, words)
             self.wait(lambda: kept(word), f"{word} to be remembered", 240)
             self.wait(idle, "it to end", 240)
@@ -475,15 +475,15 @@ class UISiteSearch(UINext):
         self.wait(ready, "the question", 240)
         self.screenshot(m, f"{self._testMethodName}-asking")
         question = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
-        self.assertIn("patternbarn.example", question)
-        self.assertIn("raincoat", question.lower())
+        self.assertIn("planbarn.example", question)
+        self.assertIn("birdhouse", question.lower())
         self.assertEqual(asked, [], "nothing is sent before they say so")
         self.real_click(m, "[data-testid=permission-allow]")
-        self.wait(lambda: any(path.startswith("/search?q=") and "raincoat" in path.lower() for path in asked), "the site's own search", 60)
+        self.wait(lambda: any(path.startswith("/search?q=") and "birdhouse" in path.lower() for path in asked), "the site's own search", 60)
         self.wait(lambda: "/search?q=" in (self.showing(m) or ""), "its results beside the chat", 60)
         self.wait(idle, "the answer", 240)
         said = m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText ?? ''")
-        self.assertIn("raincoat", said.lower())
+        self.assertIn("birdhouse", said.lower())
 
 
 def load_tests(loader, tests, pattern):
