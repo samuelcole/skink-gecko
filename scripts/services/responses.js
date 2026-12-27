@@ -93,26 +93,33 @@ async function stream(response, write, resetIdle, fail) {
 export function serveResponses(account, send) {
   const {HttpServer} = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
   const server = new HttpServer();
-  const key = randomBytes(32).toString("base64url");
-  // One a request, while it's open. The agent can have several: it may ask about
-  // remembering one message while the next is being answered.
-  const open = new Set();
-  const end = () => { for (const controller of open) controller.abort(); };
+  // Each route, including the agent's default, can have a memory request
+  // open while a message is being answered.
+  const uses = new Map();
+  const newKey = route => {
+    const key = randomBytes(32).toString("base64url");
+    uses.set("Bearer " + key, {route, active:new Set()});
+    return key;
+  };
+  const key = newKey(null);
+  const own = uses.get("Bearer " + key);
+  const end = use => { for (const controller of use?.active ?? []) controller.abort(); };
   let closed = false;
   const path = "/" + account.id;
   server.registerPathHandler(path + "/chat/completions", (req, res) => {
     if (closed || req.method !== "POST" || req.hasHeader("Origin") ||
         req.getHeader("Host") !== "127.0.0.1:" + port ||
-        !req.hasHeader("Authorization") || req.getHeader("Authorization") !== "Bearer " + key) {
+        !req.hasHeader("Authorization") || !uses.has(req.getHeader("Authorization"))) {
       res.setStatusLine(req.httpVersion, 403, "Forbidden");
       return;
     }
+    const use = uses.get(req.getHeader("Authorization"));
     const body = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
     const asked = input(payload, account.model);
     const controller = new AbortController();
-    open.add(controller);
+    use.active.add(controller);
     res.processAsync();
     res.setHeader("Content-Type", "text/event-stream", false);
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
@@ -142,7 +149,7 @@ export function serveResponses(account, send) {
       if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
       write("data: " + JSON.stringify(frame) + "\n\n");
     };
-    send(asked, controller.signal).then(async response => {
+    send(asked, controller.signal, use.route).then(async response => {
       if (response.ok) return stream(response, write, resetIdle, fail);
       if (response.status === 400) return fail(400, await inputTooLong(response.body));
       response.body?.cancel().catch(() => {});
@@ -155,7 +162,7 @@ export function serveResponses(account, send) {
       .finally(() => {
         clearTimeout(idle);
         clearInterval(watch);
-        open.delete(controller);
+        use.active.delete(controller);
         res.finish();
       }).catch(() => {});
   });
@@ -169,10 +176,21 @@ export function serveResponses(account, send) {
   return {
     port, label: account.label, modelName: account.modelName,
     gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
-    cancel: end,
+    // For one turn among several, with its own model, until it's closed.
+    forTurn(route) {
+      const key = newKey(route);
+      return {
+        gateway:{api:"http://127.0.0.1:" + port + path, model:route.model, key},
+        close() {
+          end(uses.get("Bearer " + key));
+          uses.delete("Bearer " + key);
+        },
+      };
+    },
+    cancel() { end(own); },
     close() {
       closed = true;
-      end();
+      for (const use of uses.values()) end(use);
       server.stop(() => {});
     },
   };

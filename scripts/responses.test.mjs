@@ -40,8 +40,8 @@ const { serveResponses } = await import("./services/responses.js");
 /** ChatGPT answers each request only when the test says so. */
 function service() {
   const sent = [];
-  const made = serveResponses({ id: "one", model: "usual" }, async (body, signal) => {
-    const one = { signal, over: false };
+  const made = serveResponses({ id: "one", model: "usual" }, async (body, signal, route) => {
+    const one = { signal, route, over: false };
     const upstream = new ReadableStream({
       start(controller) {
         one.say = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
@@ -52,8 +52,8 @@ function service() {
     sent.push(one);
     return new Response(upstream);
   });
-  const ask = (body = { messages: [{ role: "user", content: "hi" }] }) => {
-    const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + made.gateway.key };
+  const ask = (body = { messages: [{ role: "user", content: "hi" }] }, key = made.gateway.key) => {
+    const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + key };
     const out = [], answer = { status: 200, out };
     let finish;
     answer.finished = new Promise(resolve => { finish = resolve; });
@@ -70,6 +70,21 @@ const done = one => {
   one.say({ type: "response.output_text.delta", delta: "An orchid." });
   one.say({ type: "response.completed", response: { output: [] } });
 };
+
+test("each turn has its own route, concurrent requests and lifetime", async () => {
+  const { made, sent, ask } = service();
+  const [a, b] = ["small", "large"].map(model => made.forTurn({ model }));
+  const pending = [a, b, a].map(turn => ask(undefined, turn.gateway.key));
+  assert.deepEqual(sent.map(one => one.route.model), ["small", "large", "small"]);
+  assert.deepEqual(aborted(sent), [false, false, false]);
+  a.close();
+  assert.deepEqual(aborted(sent), [true, false, true]);
+  assert.notEqual(ask(undefined, a.gateway.key).status, 200);
+  assert.equal(sent.length, 3);
+  made.close();
+  await Promise.all(pending.map(one => one.finished));
+  assert.deepEqual(aborted(sent), [true, true, true]);
+});
 
 test("only upstream data resets the wait, even past three minutes", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
