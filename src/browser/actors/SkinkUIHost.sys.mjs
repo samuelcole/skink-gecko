@@ -1537,6 +1537,7 @@ export function connect(window) {
             memoryWorks = !parsed.error;
             const offered = asObject(parsed.result).tools;
             memoryLists = Array.isArray(offered) && MEMORY_LIST.every(name => offered.some(tool => tool?.name === name));
+            memorySuccessors = memoryLists && !!offered.find(tool => tool?.name === "memory_list").inputSchema?.properties?.current_of;
             return;
           }
           if (parsed.method === undefined && memoryCalls.has(parsed.id)) {
@@ -2065,6 +2066,7 @@ export function connect(window) {
   let memoryStarting = false;
   let memoryWorks = null;
   let memoryLists = false; // its service can list memories
+  let memorySuccessors = false; // and say what replaced one
   const memoryCalls = new Map(); // the person's list's own, by id
   let memoryCallCount = 0;
   // The saved copy failed its check, so the next try replaces it.
@@ -2559,6 +2561,10 @@ export function connect(window) {
         // This try, or one before it, can have been saved though its answer was
         // lost. What replaced this very memory tells: other memories can have
         // the same words. Only the host looks this up.
+        if (!memorySuccessors) {
+          if (failure) throw failure;
+          return null;
+        }
         const lookup = await callMemoryList("memory_list", { current_of: id, limit: 1 })?.catch(() => null);
         check(lookup); // no telling yet: the person can try again
         const [now] = lookup.memories;

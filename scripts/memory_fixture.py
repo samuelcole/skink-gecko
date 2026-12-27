@@ -17,6 +17,8 @@ MAP_TOOLS = ("map_get", "map_put", "map_delete", "map_list", "site_tool_get", "s
 # The person's own list (skink-memory's CONTRACT.md). Oldest first here; a
 # retired memory keeps its place, so a page can go on from it.
 LIST_TOOLS = ("memory_list", "memory_edit")
+# One from before it could say what replaced a memory.
+OLDER = store.with_name("older").exists()
 
 
 def save():
@@ -35,6 +37,7 @@ def person_list(name, args, meta):
     if gone.exists():  # the newest was forgotten in a task just now
         gone.unlink()
         memories[-1]["forgotten"] = True
+    assert not (OLDER and "current_of" in args)
     if name == "memory_list" and "current_of" in args:
         # What replaced it, however often. For the host alone.
         now = next((m for m in memories if m["id"] == args["current_of"]), None)
@@ -83,7 +86,8 @@ for line in lines():
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         # The agent sends late: true only to a service that knows it.
-        result = {"tools": [{"name": name, "inputSchema": {"type": "object", **({"properties": {"late": {"type": "boolean"}}} if name == "retain" else {})}}
+        result = {"tools": [{"name": name, "inputSchema": {"type": "object", **({"properties": {"late": {"type": "boolean"}}} if name == "retain" else
+                                                                                {"properties": {"current_of": {"type": "string"}}} if name == "memory_list" and not OLDER else {})}}
                             for name in ("retain", "recall", "delete", "consolidate", *LIST_TOOLS, *(MAP_TOOLS if maps is not None else ()))]}
     elif method == "tools/call" and params["name"] in MAP_TOOLS:
         origin = params["arguments"].get("origin")

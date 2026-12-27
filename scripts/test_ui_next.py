@@ -16457,6 +16457,28 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(len(stored()), 6)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_a_correction_with_an_older_memory_service(self):
+        """One that can't say what replaced a memory: a memory that's gone is
+        said to have changed, not to be tried again for ever."""
+        kept = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={
+            "service/native/memory/older": True,
+            kept: [{"id": "m0", "content": "Likes oak.", "checked": True, "provenance": {
+                "source": "user_turn", "chat_id": "a", "at": "2026-11-01T12:00:00Z", "site": None}}]})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "memories")[2], "what Skink remembers to be counted", timeout=60)
+        self.real_click(m, "[data-testid=settings-memories] button")
+        there = lambda what: m.execute_script("return document.querySelector(arguments[0])?.innerText", script_args=["[data-testid=memory] " + what])
+        self.wait(lambda: there("p") == "Likes oak.", "the memory")
+        self.real_click(m, "[data-testid=memory] button:first-of-type")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=memory] textarea')"), "the words to open")
+        next(self.data_root.rglob("python3.12")).with_name("gone").touch()
+        self.real_type(m, "[data-testid=memory] textarea", " And elm." + Keys.ENTER)
+        self.wait(lambda: there("[role=alert]"), "why it can't be saved")
+        self.assertIn("had changed since", there("[role=alert]"))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_settings_memories_an_online_ai_isnt_given(self):
         """With Otari in use, the list says which memories it isn't given. The
         AI on this computer has them all, so there's nothing to say."""
