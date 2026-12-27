@@ -238,7 +238,7 @@ export async function pickModel(win, api, anyway) {
 // gone. Returns the new one, or null to keep what's saved, noting there if
 // nothing is marked. It throws when it can't tell, and can be tried later: no
 // answer is never noted as a check.
-export async function pickAgain(win) {
+export async function pickAgain(win, lostMark) {
   // Answering for another conversation's earlier pick doesn't change this
   // one. Compare the pick alone, not its list of outstanding warnings.
   const choice = () => JSON.stringify({ ...savedGateway(), warnings: undefined });
@@ -267,6 +267,7 @@ export async function pickAgain(win) {
     // Without a version, a yes to this one doesn't end the search.
     saveGateway({ ...old, checked, unmarked: true, version: undefined });
     before = choice();
+    lostMark?.();
   }
   const pick = await chooseZeroRetention(win, api, models, name);
   if (moved()) return null;

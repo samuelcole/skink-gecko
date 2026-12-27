@@ -1876,6 +1876,7 @@ export function connect(window) {
         current();
         if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
         useModelAnyway(route);
+        showPick();
       }
       mine.byDefault = !record || record.byDefault;
       if (mine.recorded) params._meta.skinkShare = true;
@@ -2096,6 +2097,12 @@ export function connect(window) {
     return modelJob.download?.cancel();
   }
 
+  // A notice by the list, not consent. Sending still asks its own question.
+  function showPick() {
+    const warning = defaultRoute?.provider === "Otari" && mayKeep(defaultRoute) ? MAY_STORE : null;
+    emit({ pane: "modelRenewed", args: [warning] });
+  }
+
   // Looks again at the model that Skink picked: its mark can have gone, or the
   // list Skink picks from can have changed. Nothing waits for it, and a reply
   // that's under way keeps its model. Without an answer it tries again, after
@@ -2103,14 +2110,19 @@ export function connect(window) {
   async function renewPick(liveProc, started, wait = 5000) {
     if (proc !== liveProc || defaultRoute !== started) return;
     try {
-      const pick = await pickAgain(window);
-      if (!pick) return;
+      const pick = await pickAgain(window, () => {
+        if (proc === liveProc && defaultRoute === started) showPick();
+      });
+      if (!pick) {
+        if (proc === liveProc && defaultRoute === started) showPick();
+        return;
+      }
       const route = await onlineRoute({ provider: "Otari", ...asOtari(pick) });
       if (proc !== liveProc || defaultRoute !== started || !sameAccount(route, started)) return;
       defaultRoute = route;
       // Messages that wait were for Skink's pick too.
       for (const [number, waiting] of routes) if (waiting === started) routes.set(number, route);
-      emit({ pane: "modelRenewed", args: [] });
+      showPick();
     } catch {
       // Offline, or a server that doesn't say.
       if (proc === liveProc) setTimeout(() => void renewPick(liveProc, started, Math.min(wait * 2, 3600000)), wait);
@@ -2529,6 +2541,7 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        showPick();
         if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;
       }
