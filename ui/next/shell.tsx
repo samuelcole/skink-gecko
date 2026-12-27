@@ -2350,7 +2350,7 @@ function ListScreen({
             const rows = document.querySelector<HTMLElement>(".skink-rows");
             rowsRef.current = rows && hadTasksRef.current ? snapshotRows(rows) : null;
           }} />
-          {storageWarning && !shareAsked?.instead && (
+          {storageWarning && !(shareAsked?.instead && !shareAsked.custom && shareAsked.session === open?.sessionId) && (
             <p role="alert" className="skink-may-store" data-testid="storage-warning">{storageWarning}</p>
           )}
           <ul data-testid="list">
