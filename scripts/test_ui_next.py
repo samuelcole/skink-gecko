@@ -6243,7 +6243,10 @@ class UINext(unittest.TestCase):
     def test_an_explicit_otari_path_matches_the_scheme(self):
         self.check_otari_match(lambda api: api.replace("http:", "https:"))
 
-    def check_otari_match(self, sibling):
+    def test_an_explicit_loopback_path_without_a_scheme(self):
+        self.check_otari_match(lambda api: api.removesuffix("/v1") + "/api/v1", bare_scheme=True)
+
+    def check_otari_match(self, sibling, bare_scheme=False):
         server = self.stand_in()
         server.issues = "first-key"
         m = self.run_app(ui_next=True)
@@ -6251,7 +6254,8 @@ class UINext(unittest.TestCase):
         self.sign_in(m, SimpleNamespace(api=sibling(server.api)), "other-key")
         self.sign_in(m, server, "first-key")
         self.real_click(m, "[data-testid=model-change]")
-        self.pick_otari(m, SimpleNamespace(api=server.api + "/"))
+        address = server.api.removeprefix("http://") if bare_scheme else server.api
+        self.pick_otari(m, SimpleNamespace(api=address + "/"))
         self.wait(lambda: server.requests or m.execute_script(
             "return !!document.querySelector('[data-testid=choice-error]')"), "the model lookup")
         self.assertEqual([(urlsplit(r["path"]).path, r["key"] == "Bearer first-key")
@@ -6261,7 +6265,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True)
         self.wait_agent_ready(m)
         origin = self.stand_in().api.removesuffix("/v1")
-        for api, offered in [(origin, origin), (origin + "/api/v1", origin + "/api/v1"),
+        for api, offered in [("data:example.test/v1", ""), (origin, origin), (origin + "/api/v1", origin + "/api/v1"),
                              ("https://otari.ai/v1", "https://api.otari.ai"),
                              ("https://api.otari.ai/api/v1", "https://api.otari.ai"),
                              ("https://eu.api.otari.ai/api/v1", "https://eu.api.otari.ai"),

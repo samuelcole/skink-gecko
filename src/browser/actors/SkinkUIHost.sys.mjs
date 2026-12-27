@@ -1853,11 +1853,16 @@ export function connect(window) {
     // An explicit API path names one sign-in. Only a bare server can
     // resume a sign-in without knowing which prefix it used.
     const parsed = parseOtariAddress(address);
-    const matches = api => parsed.ok && (parsed.prefix
-      ? api === parsed.origin + parsed.prefix
+    const explicit = parsed.ok && parsed.prefix;
+    const chosenOrigin = explicit ? parsed.origin : originOf(address);
+    const matches = api => parsed.ok && (explicit
+      ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));
     const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
+    function checkOrigin(origin) {
+      if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+    }
     async function signIn() {
       try {
         // One that was refused is replaced under its own address, because the
@@ -1873,7 +1878,14 @@ export function connect(window) {
     for (let again = false; !models; again = true) {
       api = saved();
       if (!api) {
-        const had = find([...savedGateways().keys()]);
+        const apis = [...savedGateways().keys()];
+        const had = find(apis);
+        // Keep the warning for a sign-in under the other scheme, but only
+        // when there's no exact match. Never try that sign-in instead.
+        if (!had && explicit) {
+          const other = apis.map(api => new URL(api)).find(url => url.host === hostOf(chosenOrigin) && url.pathname === explicit);
+          if (other) checkOrigin(other.origin);
+        }
         const result = await signIn();
         api = saved();
         // Stopped just as it was saved: its key is revoked, and it goes. If that
@@ -1889,7 +1901,7 @@ export function connect(window) {
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
       if (job.cancelled) return false;
       const { origin } = new URL(otariRequestApi(api));
-      if (origin !== originOf(address)) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+      checkOrigin(origin);
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -2157,8 +2169,8 @@ export function connect(window) {
           if (saved.destination) {
             const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
             const url = new URL(saved.destination);
-            const parsed = parseOtariAddress(url.origin + url.pathname);
-            server = parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
+            const parsed = ["https:", "http:"].includes(url.protocol) && parseOtariAddress(url.origin + url.pathname);
+            server = parsed && parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
           }
           if (provider) online = await onlineRoute({ ...saved, provider });
           if (online) problem = false;
