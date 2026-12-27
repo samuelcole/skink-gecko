@@ -7431,6 +7431,43 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=confirm-close-page]")
         self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_close_page_withdraws_what_was_left(self):
+        """With the real agent's code: what Skink left on the page you closed is
+        never offered again, neither on another page there nor after a restart."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "slow", "next"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name} words</h1><p style='height:3000px'>Below.</p>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        call = lambda *names: " CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in names])
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        offered = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+        showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        self.run_item(m, "Compare them." + call("hours", "slow"))
+        self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            window.windowUtils.sendWheelEvent(r.left + 50, r.top + 50, 0, 100, 0, WheelEvent.DOM_DELTA_PIXEL, 0, 0, 0, 0);""")
+        self.slow.set()
+        self.wait(lambda: idle() and offered(), "the page to be offered back", timeout=30)
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: showing() is None and not offered(), "the page and the offer to go", 5)
+        self.real_type(m, "[data-testid=composer-input]", "Another." + call("next") + Keys.ENTER)
+        self.wait(lambda: idle() and showing() == f"{base}/next.html", "another page there", timeout=30)
+        self.assertFalse(offered(), "what was left on the closed page")
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: showing() == f"{base}/next.html", "the later page after a restart", timeout=60)
+        time.sleep(1)
+        self.assertFalse(offered(), "what was left on the closed page, after a restart")
+        self.assertIn("Skink stopped before opening 127.0.0.1.", m.execute_script("return document.querySelector('[data-testid=conversation]').innerText"))
+
     def test_close_page_quote(self):
         page = self.pages_server(self.woods()) + "/woods.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
