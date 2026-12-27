@@ -97,6 +97,14 @@ its address or contents. Neither flag grants sharing or page permission.
 While `skink.ui.siteLearning` is on, the host also says on every prompt whether
 its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
 anything but `false` keeps the agent from using or learning a site's guide.
+While that setting is on, `tools/list` says `_meta.skink.savedTools: true` for an
+`https` page in a window that isn't private, and the agent then offers the tools
+it wrote for that site. Each comes with its code, in `_meta.skink.savedTool` on
+`session/request_permission` and again on `tools/call`. The host passes the
+question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
+if the last yes was for the same tool and input on the same document. The page
+actor's `runTool` does the running and needs no AI turn. A failure that was the
+tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

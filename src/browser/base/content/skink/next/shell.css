@@ -1813,6 +1813,27 @@
   margin: 0;
 }
 
+.skink-tool-code {
+  margin: 10px 0 0;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-tool-code summary {
+  width: fit-content;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.skink-tool-code pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 12px / 17px ui-monospace, Menlo, monospace;
+}
+
 /* What Skink wants to do on a page. */
 .skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
   font-weight: 600;

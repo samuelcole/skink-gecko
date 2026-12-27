@@ -1,0 +1,304 @@
+"""Rendered check for running a tool Skink wrote for a site (skink.ui.siteLearning).
+
+Same app, helpers and arguments as test_ui_site_files.py. Needs
+SKINK_SCRIPTED_AGENT, skink-agent's memory-agent test build, from a commit that
+saves tools. The sites are one https server on this machine, under made-up names.
+
+- test_it_asks_then_runs_in_the_page: the question names the site, what the tool
+  does and its input; No runs nothing; Yes runs it once, with the page's own
+  variables, functions and sign-in; a second run asks again.
+- test_a_strict_site: a tool runs where the site forbids added code, as a line in
+  the browser's console does. The site's rule holds for all else, also after.
+- test_off_it_offers_none
+- test_what_the_window_refuses: other code or input than was asked about.
+- test_what_stops_a_tool: loops, Stop, too long, a page that moves on, and what
+  goes on all the same.
+"""
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ui_site_files as site_files  # noqa: E402
+from test_ui_next import executable, take_option  # noqa: E402
+
+PAGE = """<!doctype html><title>Shop</title><p id=out>Lantern shop.</p><iframe src=/inner></iframe><script nonce=own>
+const stock = {lamp: 4}; var ticks = 0, late = 0;
+function reserve(what, count) { stock[what] -= count; document.getElementById("out").textContent = `${stock[what]} ${what} left`; return stock[what]; }
+</script>"""
+CODE = """const left = reserve(input.what, input.count);
+const reply = await fetch("/seen");
+return {left, visitor: await reply.text(), privileged: typeof ChromeUtils + typeof Components?.classes};"""
+
+
+def tool(**more):
+    return {"name": "reserve_item", "description": "Reserves an item in the shop.", "code": CODE, "readsOnly": False, "destructive": False,
+            "inputSchema": {"type": "object", "properties": {"what": {"type": "string"}, "count": {"type": "integer"}}}, **more}
+
+
+class Sites(site_files.Sites):
+    def do_GET(self):
+        name = self.headers["Host"].split(".")[0]
+        if self.path == "/seen":
+            return self.answer(200, self.headers.get("cookie", "nobody"))
+        if self.path == "/slow":
+            time.sleep(2)
+            return self.answer(200, "slow")
+        if self.path == "/inner":
+            return self.answer(200, "<!doctype html><p>inner", "text/html")
+        if self.path == "/":
+            rule = {"missing": "default-src 'none'; script-src 'nonce-own'; connect-src 'self'", "page": "require-trusted-types-for 'script'"}.get(name)
+            return self.answer(200, PAGE, "text/html", **{"Set-Cookie": "visitor=seen; Secure; Path=/"},
+                               **({"Content-Security-Policy": rule} if rule else {}))
+        return self.answer(404)
+
+
+class UISavedTools(site_files.UISiteFiles):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(site_files.mock.patch.object(site_files, "Sites", Sites))
+
+    def plant(self, name="plain", **more):
+        origin = f"https://{name}.example"
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"https-{name}.example.tools").write_text(json.dumps(
+            {"version": 1, "site": origin, "tools": [tool(revision="r1", **more)]}))
+
+    def kept(self, name="plain"):
+        return json.loads((self.data_root / f"service/native/site-guides/https-{name}.example.tools").read_text())["tools"][0]
+
+    def ask(self, m, name="plain", times=1):
+        url = f"https://{name}.example/"
+        self.run_item(m, f"TELL me about {url} CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))] + [
+            dict(name=f"pages__{name}_example_page__reserve_item", arguments=dict(what="lamp", count=1))] * times))
+
+    def question(self, m):
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", timeout=30)
+        return m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+
+    def answer(self, m, yes):
+        self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')"), "the answer to be taken")
+
+    def said(self, m):
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'"), "the end", timeout=40)
+        return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
+
+    def run_tool(self, m, code, input=None, origin="https://plain.example", may=True, stop_after=None):
+        return m.execute_async_script("""
+            const [code, input, origin, may, stopAfter, done] = arguments;
+            const stop = new AbortController();
+            if (stopAfter !== null) setTimeout(() => stop.abort(), stopAfter);
+            const began = Date.now();
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+              .runTool({origin, code, input}, stop.signal, () => may)
+              .then(r => done({...r, ms: Date.now() - began}), e => done({threw: String(e)}));
+        """, [code, input or {}, origin, may, stop_after], script_timeout=40000)
+
+    def shown(self, m):
+        return self.run_tool(m, "return {ticks, late, stock: stock.lamp}")
+
+    def test_it_asks_then_runs_in_the_page(self):
+        m = self.start()
+        self.plant()
+        self.ask(m, times=2)
+        asked = self.question(m)
+        print(asked)
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        self.assertIn("Skink wants to use a tool it made on plain.example: Reserves an item in the shop.", " ".join(asked.split()))
+        self.assertIn("lamp", asked)
+        code = lambda: m.execute_script("const d = document.querySelector('[data-testid=tool-code]'); return [d.open, d.querySelector('pre').checkVisibility(), d.querySelector('pre').textContent]")
+        self.assertEqual(code(), [False, False, CODE], "closed at first")
+        self.real_click(m, "[data-testid=tool-code] summary")
+        self.assertEqual(code(), [True, True, CODE])
+        self.screenshot(m, f"{self._testMethodName}-code")
+        self.assertEqual(self.shown(m)["text"], '{"ticks":0,"late":0,"stock":4}', "nothing before the yes")
+        self.answer(m, True)
+        self.question(m)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 3, "one yes is one run")
+        self.answer(m, True)
+        said = self.said(m)
+        print(said[-600:])
+        self.assertIn('"left":2', said)
+        self.assertIn("visitor=seen", said)
+        self.assertIn("undefinedundefined", said)
+        self.assertFalse(self.kept().get("failures"))
+
+        self.ask(m)
+        self.question(m)
+        self.answer(m, False)
+        self.said(m)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4, "a new page, and No ran nothing")
+
+    def test_a_failing_tool_is_counted(self):
+        m = self.start()
+        self.plant(code="throw new Error('no such shelf');")
+        self.ask(m)
+        self.question(m)
+        self.answer(m, True)
+        self.assertIn("The tool failed: no such shelf", self.said(m))
+        self.assertEqual(self.kept()["failures"], 1)
+
+    def test_a_strict_site(self):
+        m = self.start()
+        blocked = {
+            "eval": "return eval('1')", "new Function": "return new Function('return 1')()",
+            "a script tag": """window.added = 0; const s = document.createElement("script"); s.text = "added = 1"; document.head.append(s);
+                await new Promise(r => setTimeout(r, 100)); if (!window.added) throw new Error("blocked"); return 1""",
+            "text for a timer": """window.added = 0; try { setTimeout("added = 1", 1); } catch {}
+                await new Promise(r => setTimeout(r, 100)); if (!window.added) throw new Error("blocked"); return 1""",
+        }
+        for name in ("missing", "page"):
+            with self.subTest(name):
+                origin = f"https://{name}.example"
+                run = lambda code, **k: self.run_tool(m, code, origin=origin, **k)
+                self.plant(name)
+                self.ask(m, name)
+                self.question(m)
+                self.answer(m, True)
+                said = self.said(m)
+                self.assertIn('"left":3', said)
+                self.assertIn("visitor=seen", said)
+                self.assertIn("undefinedundefined", said)
+                # The rule holds for what the tool adds, and once it's done.
+                for what, code in blocked.items():
+                    got = run(code)
+                    print(name, what, got)
+                    self.assertIn("error", got, what)
+                # Only a rule on where pages may send things stops this one.
+                away = run("try { await fetch('https://plain.example/seen', {mode: 'no-cors'}); return 'sent' } catch { return 'blocked' }")
+                self.assertEqual(away["text"], '"blocked"' if name == "missing" else '"sent"')
+                scripts = run("return document.scripts.length")["text"]
+                self.assertEqual(run("return document.scripts.length")["text"], scripts, "nothing is added to the page")
+                for wait in ("", "await new Promise(r => setTimeout(r, 50)); "):
+                    got = run(wait + "for (;;) ticks++;")
+                    self.assertIn("too long", got["error"])
+                    self.assertLess(got["ms"], 3000)
+                    before = run("return ticks")["text"]
+                    time.sleep(0.5)
+                    self.assertEqual(run("return ticks")["text"], before, "it went on")
+                self.assertEqual(run("late = 0; await fetch('/slow'); late = 1; return 1", stop_after=500)["error"], "Stopped")
+                time.sleep(3)
+                self.assertEqual(run("return late")["text"], "0", "its next step ran after Stop")
+
+    def test_off_it_offers_none(self):
+        m = self.start(on=False)
+        self.plant()
+        self.ask(m)
+        said = self.said(m)
+        self.assertIn("Opened plain.example", said)
+        self.assertNotIn('"left"', said)
+
+    def test_what_the_window_refuses(self):
+        m = self.start()
+        self.plant()
+        # What the agent sends to the pages server, changed on its way.
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => bind.call(SkinkPagesServer, (name, args, binding, ...more) => {
+              if (binding.kind === "saved" && Services.prefs.getStringPref("test.swap", "")) {
+                const swap = Services.prefs.getStringPref("test.swap");
+                if (swap === "code") binding = {...binding, saved: {...binding.saved, code: "return reserve('lamp', 3)"}};
+                if (swap === "input") args = {...args, count: 3};
+              }
+              return registry(name, args, binding, ...more);
+            }, ...rest);""")
+        for swap in ("code", "input", ""):
+            with self.subTest(swap or "the control"):
+                m.execute_script("Services.prefs.setStringPref('test.swap', arguments[0])", [swap])
+                self.ask(m)
+                self.question(m)
+                self.answer(m, True)
+                said = self.said(m)
+                self.assertEqual("Nobody was asked about this tool." in said, bool(swap), said[-300:])
+                self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4 if swap else 3)
+
+    def test_what_stops_a_tool(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        run = lambda *a, **k: self.run_tool(m, *a, **k)
+        now = lambda: json.loads(self.shown(m)["text"])
+
+        self.assertEqual(run("return input.a + 1", {"a": 1})["text"], "2")
+        self.assertIn("changed before", run("ticks = 9", origin="https://other.example")["error"])
+        self.assertEqual(run("ticks = 9", may=False)["error"], "Stopped")
+        self.assertEqual(now()["ticks"], 0)
+
+        for name, code in {
+            "a loop": "for (;;) ticks++;",
+            "a loop after a wait": "await new Promise(r => setTimeout(r, 50)); for (;;) ticks++;",
+            "a loop in a callback": "[1].forEach(() => { for (;;) ticks++; });",
+            "a loop in the page's own function": "window.spin = new Function('for (;;) ticks++'); await null; spin();",
+            "a loop it tries to go on from": "try { for (;;) ticks++; } finally { late = 99; for (;;) ticks++; }",
+        }.items():
+            with self.subTest(name):
+                got = run(code)
+                print(name, got)
+                self.assertIn("too long", got["error"])
+                self.assertIs(got["fault"], True)
+                self.assertLess(got["ms"], 3000)
+                before = now()
+                time.sleep(0.5)
+                self.assertEqual(now(), before, "it went on")
+                self.assertEqual(before["late"], 0)
+
+        for name, code in {
+            "bad code": "return (", "an error": "null.x", "too long an answer": "return 'x'.repeat(9000)", "no JSON": "return 1n",
+        }.items():
+            with self.subTest(name):
+                got = run(code)
+                print(name, got)
+                self.assertIs(got.get("fault"), True)
+
+        # Work that's heavy but fine.
+        heavy = run("let n = 0; for (let i = 0; i < 20000; i++) n += i % 7; return n")
+        print("20,000 turns of a loop", heavy)
+
+        with self.subTest("Stop, while it waits"):
+            got = run("late = 0; await fetch('/slow'); late = 1; return 1", stop_after=500)
+            print(got)
+            self.assertEqual(got["error"], "Stopped")
+            time.sleep(3)
+            self.assertEqual(now()["late"], 0, "its next step ran after Stop")
+        with self.subTest("Stop, with its own timer set"):
+            run("late = 0; setTimeout(() => { late = 1; }, 1500); await fetch('/slow'); return 1", stop_after=500)
+            time.sleep(2)
+            self.assertEqual(now()["late"], 0, "its own timer ran after Stop")
+        with self.subTest("Stop doesn't reach work given to the page"):
+            run("late = 0; setTimeout('late = 1', 1500); await fetch('/slow'); return 1", stop_after=500)
+            time.sleep(2)
+            self.assertEqual(now()["late"], 1, "known: this goes on. If it doesn't, the README is out of date")
+        with self.subTest("a time limit"):
+            got = run("late = 0; await new Promise(r => setTimeout(r, 21000)); late = 1; return 1")
+            print(got)
+            self.assertIn("didn't finish in 20 seconds", got["error"])
+            time.sleep(2)
+            self.assertEqual(now()["late"], 0)
+        with self.subTest("the page works after all that"):
+            self.assertEqual(run("return reserve('lamp', 1)")["text"], "3")
+        with self.subTest("a page that moves on"):
+            got = run("location.href = '/inner'; await new Promise(() => {})")
+            print(got)
+            self.assertIn("page changed while the tool ran", got["error"])
+            self.assertNotIn("fault", got)
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(UISavedTools(name) for name in loader.getTestCaseNames(UISavedTools) if name in UISavedTools.__dict__)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    UISavedTools.app_src = Path(sys.argv[1])
+    if not executable(UISavedTools.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+    output, rest = take_option(sys.argv[2:], "--output")
+    UISavedTools.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    UISavedTools.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_ui_saved_tools", *rest], verbosity=2)
