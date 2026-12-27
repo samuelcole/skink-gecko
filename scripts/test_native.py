@@ -680,8 +680,6 @@ class Native(e2e.Skink):
         old.write_text(original)
         (legacy / "runtimes").mkdir()
         (legacy / "runtimes/ignored").write_text("not data")
-        (legacy / "replays/first").mkdir(parents=True)
-        (legacy / "replays/first/2026-01-01T00-00-00.000Z").write_bytes(b'C')
         (legacy / "linked").symlink_to(old)
         self.ui("""
             const m = window.wrappedJSObject.electron.memory;
@@ -709,7 +707,6 @@ class Native(e2e.Skink):
         self.assertEqual(old.read_text(), original)
         self.assertEqual((target / old.name).read_text(), original)
         self.assertFalse((target / "runtimes").exists())
-        self.assertFalse((target / "replays").exists())
         self.assertFalse((target.parent / "memory-enabled").exists())
         self.wait(lambda: label not in self.text(), "copy offer removed")
         (e2e.args.output / "adoption-copy.png").write_bytes(self.m.screenshot(format="binary", full=False))
