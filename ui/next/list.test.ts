@@ -788,11 +788,17 @@ test("trying again sends what didn't work, once, and not the task's first words"
   list.stop("i1");
   assert.deepEqual((await Promise.all(pressed)).slice(1), [null, null]);
   assert.deepEqual(prompts().slice(4), ["Go on"]);
+  assert.equal(sent.filter(m => m.method === "session/prompt").at(-1)?.params.typed, false);
   const more = list.again("i1");
   await settle();
   finish("more");
   await more;
   assert.deepEqual(prompts().slice(4), ["Go on", "Go on"]);
+  const written = list.run("i1", "Go on");
+  await settle();
+  assert.equal(sent.filter(m => m.method === "session/prompt").at(-1)?.params.typed, true);
+  finish("more");
+  await written;
   assert.deepEqual(box, [], "a press isn't in any box");
 });
 
