@@ -164,7 +164,7 @@ async function legacyFiles(root) {
     if (stat.type === "directory") {
       for (const child of (await IOUtils.getChildren(path)).sort()) {
         const name = PathUtils.filename(child);
-        if (!relative.length && ["runtimes", "hf-cache", ".DS_Store"].includes(name)) continue;
+        if (!relative.length && ["runtimes", "hf-cache", "replays", ".DS_Store"].includes(name)) continue;
         await visit(child, [...relative, name]);
       }
     } else if (stat.type === "regular") {
