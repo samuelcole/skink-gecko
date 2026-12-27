@@ -32,6 +32,11 @@
 // something up and the words for each step are the agent's, and so is the
 // search, unless an Otari server is set up for it. Then web_search is offered
 // here too, and wins, because the sign-in key never leaves this process.
+// webpane_point also sends back the words it marked and the page's address, from
+// the live page, for the agent to keep with the answer.
+//
+// "pane.point" is a click on such a passage under an answer. The person asked
+// for it, so there's no question, no agent, and the page is theirs after it.
 //
 // An online model starts only once the person has chosen it in this UI, and a
 // conversation moves to one only after a yes to the question in the
@@ -328,6 +333,7 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
+  const passageClicks = new Map(); // session -> the click on a passage still being answered
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
@@ -536,13 +542,17 @@ export function connect(window) {
     if (!url) return;
     addresses.get(session).opened = true;
     try {
-      const { browser: page } = ensurePane(session);
+      const pane = ensurePane(session), { browser: page } = pane;
       // A public name may lead here by now, whoever gave it.
       const { localAddresses } = SkinkAgent;
       localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
       startLoad(page, url.href);
-      // Refused, it leaves no empty page behind.
-      SkinkAgent._loaded(page).then(() => localAddresses.refused(page) && takeAway(session, page)).catch(() => {});
+      // A document can be visible before the passage has arrived. A click
+      // during restore waits on the same bounded load as the restore itself.
+      pane.restoring = SkinkAgent._loaded(page)
+        .then(() => localAddresses.refused(page) && takeAway(session, page))
+        .catch(() => {})
+        .finally(() => { pane.restoring = null; });
     } catch {
       // The conversation shows without it.
     }
@@ -842,19 +852,80 @@ export function connect(window) {
     if (busy) return busy;
     takePage(session);
     const at = Date.now();
-    const found = await askPage(global, "Skink:Point", { quote, near, checkOnly: deferred, requireVisible: true }, signal);
+    const found = await markWords(pane, global, { quote, near, checkOnly: deferred }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (webDocument(pane.browser)?.global !== global) {
+    if (found.reason === "stale") {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
-    if (!found) return { text: "The page isn't answering.", isError: true };
+    if (found.reason === "cantOpen") return { text: "The page isn't answering.", isError: true };
     if (!found.ok) {
       return { text: (found.error || "That passage is not on this page.") +
-        (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
+        (found.reason === "many" ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
     pane.pointed = deferred ? { global, quote, near, at } : null;
     if (deferred) pointAgain(pane); // it may have come into view during the check
-    return { text: "Highlighted." };
+    // Kept only if every word of it is on the page: it's shown as the page's own.
+    return { text: "Highlighted.",
+      ...(found.whole ? { structuredContent: { passage: { text: found.whole, url: found.url } } } : {}) };
+  }
+
+  // Marks words on the page that's open in `pane`, for Skink and for a click on
+  // a passage alike.
+  async function markWords(pane, global, words, signal) {
+    const found = await askPage(global, "Skink:Point", { ...words, requireVisible: true }, signal);
+    if (signal.aborted || webDocument(pane.browser)?.global !== global) return { ok: false, reason: "stale" };
+    if (!found) return { ok: false, reason: "cantOpen" };
+    if (!found.ok) return { ok: false, reason: found.many ? "many" : "notFound", error: found.error };
+    return { ok: true, whole: found.whole, url: found.url };
+  }
+
+  // Goes back to a passage: on the page that's open if it's the same one, else
+  // on that page, opened in the task's own pane. A later click in the task, or
+  // leaving it, cancels one that's still loading.
+  async function goToPassage(session, text, url, site) {
+    passageClicks.get(session)?.abort();
+    const controller = new AbortController();
+    passageClicks.set(session, controller);
+    const { signal } = controller;
+    try {
+      const clicked = Date.now();
+      const original = panes.get(session);
+      const covered = () => {
+        const shown = window.skinkPaneHost.selected();
+        return viewing !== session || (shown && shown !== original?.browser);
+      };
+      if (covered()) return { ok: false, reason: "cantOpen" };
+      if (original?.restoring) await original.restoring;
+      // They clicked another passage, left the task or went somewhere else.
+      if (signal.aborted || SkinkAgent.uses.get(session)?.at > clicked) return { ok: false, reason: "stale" };
+      if (covered()) return { ok: false, reason: "cantOpen" };
+      let page = webDocument(original?.browser);
+      // Compared without "?" and "#", which aren't kept with a passage.
+      const here = page && (url ? page.uri.prePath + page.uri.filePath === url.origin + url.pathname
+        : !!site && sameSite(page.uri.host, site));
+      if (!here && !url) return { ok: false, reason: "cantOpen" };
+      const pane = ensurePane(session);
+      // Instead of a page Skink was opening there.
+      SkinkAgent.userInput(pane.browser, here ? "mousedown" : "address");
+      if (!here) {
+        const opened = await showPage(session, pane, url, signal, { given: true, clicked: true });
+        if (signal.aborted || opened.structuredContent?.skink === "page_in_use") return { ok: false, reason: "stale" };
+        page = opened.isError ? null : webDocument(pane.browser);
+        // It may have led to another site, and the passage names this one.
+        if (!page || !sameSite(page.uri.host, url.hostname)) return { ok: false, reason: "cantOpen" };
+      }
+      if (visibleDocument(pane.browser)?.global !== page.global) return { ok: false, reason: "cantOpen" };
+      const { ok, reason } = await markWords(pane, page.global, { quote: text, requireWhole: true }, signal);
+      return ok ? { ok } : { ok, reason };
+    } finally {
+      if (passageClicks.get(session) === controller) passageClicks.delete(session);
+    }
+  }
+
+  // The agent leaves out "www." and keeps an IPv6 address's brackets.
+  function sameSite(one, other) {
+    const plain = host => host.toLowerCase().replace(/^www\./, "").replace(/^\[|\]$/g, "");
+    return plain(one) === plain(other);
   }
 
   function pointAgain(pane) {
@@ -946,10 +1017,19 @@ export function connect(window) {
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
+    return showPage(session, pane, url, signal, { given: typed });
+  }
+
+  // Opens `url` in a task's own pane, whoever asked for it. `given`: the address
+  // is the person's own. `clicked`: so is the opening, and using the page from
+  // before doesn't stop it, unless they go somewhere else from there.
+  async function showPage(session, pane, url, signal, { given, clicked = false }) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
-    window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
+    // Only an agent turn reserves a place between attempts. A click has no
+    // endTurn to release the reservation if the page cannot be opened.
+    if (!clicked) window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
     const settle = window.skinkPaneHost.hold(browser, { covers: true });
     let there;
     // Used while the next page is still on its way: the one on show stays, or
@@ -958,10 +1038,18 @@ export function connect(window) {
     const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
-      if (!stillBefore()) return;
+      const leaves = ["address", "back", "forward", "reload"].includes(input);
+      // Scrolling the old page doesn't cancel a quotation click. Once the
+      // destination is in use, though, never scroll it out from under them.
+      if (clicked && !stillBefore()) {
+        taken ??= inUse(session);
+        goes = true;
+        return;
+      }
+      if (!stillBefore() || (clicked && !leaves)) return;
       taken ??= inUse(session);
       if (!taken) return;
-      if (["address", "back", "forward", "reload"].includes(input)) goes = true;
+      if (leaves) goes = true;
       else if (!goes) browser.stop();
     };
     const kept = () => taken && (goes || stillBefore());
@@ -985,7 +1073,12 @@ export function connect(window) {
         there = !!webDocument(browser);
         return taken;
       }
-      SkinkAgent.localAddresses.opening(browser, url.href, typed);
+      const shown = window.skinkPaneHost.selected();
+      if (clicked && (viewing !== session || (shown && shown !== browser))) {
+        there = !!webDocument(browser);
+        return { isError: true };
+      }
+      SkinkAgent.localAddresses.opening(browser, url.href, given);
       const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
       if (kept()) {
         there = !!webDocument(browser);
@@ -1008,7 +1101,7 @@ export function connect(window) {
     }
   }
 
-  // Opens the page for openPane(). `there` says whether the pane ended up on a
+  // Opens the page for showPage(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
   async function visit(session, pane, url, signal, kept) {
     let browser, before, within;
@@ -2311,7 +2404,10 @@ export function connect(window) {
           bringBack(session);
           view(session);
         }
-        else if (viewing === session) view(null);
+        else {
+          passageClicks.get(session)?.abort();
+          if (viewing === session) view(null);
+        }
         return;
       }
 
@@ -2319,6 +2415,7 @@ export function connect(window) {
         const [session] = args;
         check(typeof session === "string" && session);
         if (moved.has(session)) return; // it has a session now, and its pages with it
+        passageClicks.get(session)?.abort();
         // Gone from the list, not closed: an item put back has its page.
         leaving = session;
         try {
@@ -2330,6 +2427,17 @@ export function connect(window) {
         return;
       }
 
+      if (action === "pane.point") {
+        const [task, target] = args;
+        check(typeof task === "string" && task);
+        const { text, url: href, site } = asObject(target);
+        check(typeof text === "string" && text.trim() && text.length <= MAX_PASSAGE);
+        check(site === undefined || typeof site === "string");
+        const url = href === undefined ? null : parseWebUrl(href);
+        check(href === undefined || url);
+        return goToPassage(nowAt(task), text, url, site);
+      }
+
       // A link the person clicked in an answer opens in that item's page, and
       // so does an address typed over it. One typed for a new item names it.
       if (action === "link") {
@@ -2337,6 +2445,8 @@ export function connect(window) {
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
         const pane = ensurePane(task ? nowAt(task) : viewing);
+        // A click waiting for restore has not installed onUse yet.
+        passageClicks.get(pane.task)?.abort();
         // Instead of the page Skink was opening there.
         if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
         SkinkAgent.localAddresses.release(pane.browser);
