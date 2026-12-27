@@ -88,6 +88,15 @@ test("a malformed step does nothing", () => {
   assert.ok(validStep({ do: "press", key: "Enter" }));
 });
 
+test("only the agent's web search can say it looked in completed tasks", () => {
+  const from = (title, flag, page) => questionMeta({ title, _meta: { skink: { lookedInCompletedTasks: flag } } }, page).skink;
+  assert.deepEqual(from("pages__web_search", true), { page: null, lookedInCompletedTasks: true });
+  assert.deepEqual(from("pages__web_search", "true"), { page: null });
+  assert.deepEqual(from("other__web_search", true), { page: null });
+  const page = { site: "shop.example", tool: "search" };
+  assert.deepEqual(from("pages__web_search", true, page), { page });
+});
+
 test("only the agent's own click, type and level questions bring their own details", () => {
   const ask = { kind: "actions" }, page = { site: "shop.example", tool: "buy", documentId: 7 };
   const from = (title, page) => questionMeta({ title, _meta: { skink: { ask, page: "forged" }, other: 1 } }, page);

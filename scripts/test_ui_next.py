@@ -512,11 +512,12 @@ while True:
             out(id=turn, result={"stopReason": "end_turn"})
             continue
         call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
-        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
+        raw = json.load(open(data + "/search.json")) if title == "pages__web_search" and os.path.exists(data + "/search.json") else {"q": "x"}
+        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
-            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"},
+            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw,
                          # What the real agent says about a page's button, if the test wrote it.
                          "_meta": json.load(open(data + "/ask.json")) if os.path.exists(data + "/ask.json") else {}}})
         asking = True
@@ -848,6 +849,14 @@ class StandIn(BaseHTTPRequestHandler):
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
             return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
+        # `catalog` has each model's offerings, as (exact name, marked zero retention).
+        if issues and self.path.startswith("/v1/catalog/models/"):
+            if hold := getattr(server, "hold_catalog", None):
+                hold.wait(60)
+            offered = getattr(server, "catalog", {}).get(model := self.path.removeprefix("/v1/catalog/models/"))
+            if offered and self.headers.get("Authorization") == "Bearer " + issues:
+                return self.answer(json.dumps({"id": model, "offerings": [
+                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero, "provider_filtered": False} for name, zero in offered]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -3748,11 +3757,85 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         check("add", "narrow-whats-next")
 
+    def test_the_boxs_hint_is_whole(self):
+        """All of "What's next?" shows in the empty box of a narrow window, with
+        double-size text too. What you type is as large as it was, its first
+        letter doesn't move the box, and more words grow it upward."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        measure = """
+            const input = document.querySelector("[data-testid=add-input]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            // The words of the hint Firefox draws, not of a copy.
+            const parts = InspectorUtils.getChildrenForNode(input, true, false).flatMap(root => [...root.childNodes]);
+            const hint = parts.find(el => el.textContent === input.placeholder)?.firstChild;
+            const range = document.createRange();
+            if (hint) range.selectNodeContents(hint);
+            const words = range.getBoundingClientRect(), room = {left: box.left, top: box.top, right: box.right, bottom: box.bottom}, style = getComputedStyle(input);
+            // Whatever cuts it: the text box, and anything around it that does.
+            for (let at = input; at.dataset.testid !== "add"; at = at.parentElement) {
+              if (getComputedStyle(at).overflowY === "visible") continue;
+              const r = at.getBoundingClientRect();
+              room.left = Math.max(room.left, r.left); room.top = Math.max(room.top, r.top);
+              room.right = Math.min(room.right, r.right); room.bottom = Math.min(room.bottom, r.bottom);
+            }
+            const go = document.querySelector("[data-testid=add] .skink-main");
+            return {hint: hint?.data, words: [words.left, words.top, words.right, words.bottom], room: [room.left, room.top, room.right, room.bottom],
+                    size: parseFloat(getComputedStyle(input, "::placeholder").fontSize),
+                    typed: [parseFloat(style.fontSize), parseFloat(style.lineHeight)], top: box.top, bottom: box.bottom,
+                    go: !!go?.checkVisibility({visibilityProperty: true}) && go.getBoundingClientRect().left, typing: input.getBoundingClientRect().right};
+        """
+        problems = []
+        for width in (390, 320):
+            for zoom in (1, 2):
+                for dark in (False, True):
+                    self.look(m, width, 800, dark)
+                    m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                    time.sleep(0.8)
+                    where = f"{width}px, text x{zoom}, {'dark' if dark else 'light'}"
+                    name = f"{self._testMethodName}-{width}-x{zoom}-{'dark' if dark else 'light'}"
+                    empty = m.execute_script(measure)
+                    print(where, empty, flush=True)
+                    self.screenshot(m, name)
+                    self.assertEqual(empty["hint"], "What’s next?")
+                    self.assertGreater(empty["words"][2] - empty["words"][0], 50, "the hint's words weren't found")
+                    (left, top, right, bottom), room = empty["words"], empty["room"]
+                    if left < room[0] - 1 or right > room[2] + 1 or top < room[1] - 1 or bottom > room[3] + 1:
+                        problems.append(f"{where}: the hint is cut off: {empty['words']} in {room}")
+                    if empty["size"] != empty["typed"][0] or empty["go"]:
+                        problems.append(f"{where}: the hint is {empty['size']}px, typed words {empty['typed'][0]}px, and Go is {'on show' if empty['go'] else 'hidden'}")
+                    self.real_type(m, "[data-testid=add-input]", "N")
+                    time.sleep(0.5)
+                    one = m.execute_script(measure)
+                    self.real_type(m, "[data-testid=add-input]", "ame a tree that keeps its leaves")
+                    time.sleep(0.5)
+                    more = m.execute_script(measure)
+                    self.screenshot(m, name + "-typed")
+                    for typed in (empty["typed"], one["typed"], more["typed"]):
+                        if typed != [22 * zoom, 30 * zoom]:
+                            problems.append(f"{where}: typed words are {typed}")
+                    if not one["go"] or one["typing"] > one["go"]:
+                        problems.append(f"{where}: typed words can run under Go: {one['typing']}, and Go starts at {one['go']}")
+                    if (one["top"], one["bottom"]) != (empty["top"], empty["bottom"]):
+                        problems.append(f"{where}: the first letter moves the box")
+                    if more["bottom"] != empty["bottom"] or more["top"] > empty["top"] - 30 * zoom + 1:
+                        problems.append(f"{where}: the box doesn't grow upward: {more['top']} to {more['bottom']}, from {empty['top']}")
+                    m.execute_script("""
+                        const input = document.querySelector("[data-testid=add-input]");
+                        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "");
+                        input.dispatchEvent(new Event("input", {bubbles: true}));
+                    """)
+                    m.execute_script("window.browsingContext.textZoom = 1")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def cut_at_sizes(self, m: Marionette, state: str, parts: list) -> list:
         """What's cut off or covered among these parts, in three widths, with normal and double-size text."""
         problems = []
         for width in (1280, 800, 390):
             for zoom in (1, 2):
+                # Narrowing with the new-task box focused deliberately opens
+                # the list. Keep measuring the conversation, not the list.
+                m.execute_script("document.querySelector('[data-testid=add-input]').blur()")
                 self.look(m, width, 800)
                 if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
                     self.real_click(m, "[data-testid=bar]")
@@ -6775,6 +6858,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-server", "server")
         self.assertFalse(server.requests)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
         self.wait(lambda: server.requests, "the first request")
         first = server.requests[0]
         self.assertEqual(urlsplit(first["path"]).path, "/v1/oauth/apps/authorize")
@@ -6835,6 +6919,7 @@ class UINext(unittest.TestCase):
                 self.wait(lambda: not asking() and focused() == "add-input", "the keyboard back where it was")
         self.assertFalse(server.requests or other.requests)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
         self.wait(lambda: server.requests, "the authorization request")
         self.assertEqual((offered, urlsplit(server.requests[0]["path"]).path),
                          (server.api, "/v1/oauth/apps/authorize"))
@@ -11956,6 +12041,42 @@ class UINext(unittest.TestCase):
             self.assertIsNotNone(took, "the question is still there")
             self.assertGreaterEqual(took, 950, "Allow must not work before the question has been on show for a second")
 
+    def test_search_question(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        prompt = "[data-testid=permission-prompt]"
+        for tasks, query, reason in (
+            (True, "cupertino in the good wife universe", "Skink looked in your completed tasks, so it's asking first."),
+            (False, 'a "quote"  ' + 'x' * 600 + ' end', "This search may include something Skink remembers, so it's asking first."),
+        ):
+            with self.subTest(tasks=tasks):
+                (self.data_root / "search.json").write_text(json.dumps(dict(query=query)))
+                meta = dict(lookedInCompletedTasks=True) if tasks else {}
+                (self.data_root / "ask.json").write_text(json.dumps(dict(skink=meta)))
+                if tasks:
+                    self.run_item(m, "pages__web_search")
+                else:
+                    self.real_type(m, "[data-testid=composer-input]", "pages__web_search" + Keys.ENTER)
+                shown = lambda: m.execute_script(f"return document.querySelector('{prompt}')?.innerText")
+                self.wait(shown, "search question")
+                self.screenshot(m, f"search-{tasks}")
+                words = shown()
+                fits = m.execute_script("""
+                    const box = document.querySelector('.skink-permission-scroll');
+                    return box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight;
+                """)
+                if not tasks:
+                    problems, told = self.says_whats_below(m, "search", ((320, 480),))
+                    self.assertEqual(problems, [])
+                    self.assertIn(True, told)
+                self.real_click(m, "[data-testid=permission-deny]")
+                self.wait(lambda: not shown(), "answered")
+                self.assertIn(f'Search the web for "{query}"?', words)
+                self.assertIn(reason, words)
+                self.assertNotIn("pages__", words)
+                self.assertNotIn('"query"', words)
+                self.assertTrue(fits)
+
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the
         agent's name for them."""
@@ -12877,6 +12998,369 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
+    def test_a_model_release_5_picked_is_looked_at_again(self):
+        """Release 5 saved the model it picked with no word on who keeps data.
+        After the update Skink picks again, without holding up a message.
+        The task goes on as the same AI's: no question, and nothing lost."""
+        large, exact = "mistralai/mistral-large-4", "mistral:mistral-large-4"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        # As release 5 leaves it: the plain name, and nothing else.
+        m.execute_script('Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: arguments[1]}))', script_args=[server.api, large])
+        saved = lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway"))')
+        catalog = lambda: [r for r in server.requests if "/catalog/" in r["path"]]
+        models = lambda: [json.loads(r["body"])["model"] for r in self.chats(server)]
+
+        # A server that doesn't say: what's saved stays, and it's tried again.
+        otari_own = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.restart(m, otari_own)
+        self.wait_agent_ready(m)
+        self.wait(lambda: catalog(), "the catalog to be asked")
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual((saved()["model"], models()[-1]), (large, large))
+        shown = self.model_line(m)
+
+        # One that's slow to say: the message goes at once, with the saved model.
+        server.catalog, server.hold_catalog = {large: [("tokens:large", False), (exact, True)]}, threading.Event()
+        self.addCleanup(server.hold_catalog.set)
+        asked = len(catalog())
+        m = self.restart(m, otari_own)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "the catalog to be asked again")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual((saved()["model"], models()[-1]), (large, large))
+        server.hold_catalog.set()
+        self.wait(lambda: saved()["model"] == exact, "the new pick")
+
+        # The open task goes on from there, as the same AI's.
+        before = len(models())
+        self.real_type(m, "[data-testid=composer-input]", "Which did I say last?" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(models()) > before, "the next message", 30)
+        self.assertIsNone(self.question(m))
+        self.assertEqual(models()[-1], exact)
+        self.assertIn("walnut", self.chats(server)[-1]["body"])
+        self.assertEqual(self.model_line(m), shown, "the name people see stays")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer")
+
+        # Looked at again at each start, and kept while its mark holds.
+        asked = len(catalog())
+        m = self.restart(m, otari_own)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "its mark to be looked at")
+        self.ask_online(m, server, "I like oak.")
+        self.assertEqual((len(catalog()), models()[-1], saved()["model"]), (asked + 1, exact, exact))
+
+        # No answer at a start: it's tried again by itself. Once the mark is
+        # known to be gone, the next message waits.
+        server.catalog = {}
+        asked = len(catalog())
+        m = self.restart(m, otari_own)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(catalog()) > asked, "its mark to be asked about")
+        self.assertFalse(saved().get("unmarked"), "no answer isn't one")
+        server.catalog = {large: [(exact, False)]}
+        self.wait(lambda: saved().get("unmarked"), "the answer, with no restart", 40)
+        before = len(models())
+        self.run_item(m, "I like birch.")
+        self.wait(lambda: self.question(m), "the question")
+        self.assertIn("This AI may store your questions", self.question(m))
+        self.assertEqual(len(models()), before, "nothing goes before the answer")
+
+    def test_otari_only_with_an_ai_that_keeps_nothing(self):
+        """On Otari's own servers Skink takes only an AI that's marked as not
+        keeping what it's sent, and says so when there's none or it can't tell."""
+        large = "mistralai/mistral-large-4"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        js = m.execute_script
+        gateway = lambda: js('return Services.prefs.getStringPref("skink.agent.gateway", "")')
+        error = lambda: js("return document.querySelector('[data-testid=choice-error]')?.innerText ?? ''")
+        self.real_click(m, "[data-testid=model-change]")
+        may_store = "This AI may store your questions, the pages it reads and what Skink remembers about you."
+        self.pick_otari(m, server)
+        self.wait(lambda: error() == "Skink couldn’t check whether Otari’s AIs store your questions and pages. Try again in a moment.", "that it can't check", 30)
+        self.assertEqual(gateway(), "")
+        self.screenshot(m, f"{self._testMethodName}-unknown")
+        server.catalog = {large: [("mistral:mistral-large-4", False)]}
+        self.pick_otari(m, server)
+        self.wait(lambda: js("return document.getElementById('skink-choice-unmarked')?.innerText") == may_store, "the warning", 30)
+        self.assertEqual(js("return document.activeElement?.dataset.testid"), "choice-another")
+        self.assert_orange(m, "#skink-choice-unmarked")
+        self.pictures(m, "choice")
+        self.press_soon(m, "[data-testid=choice-another]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=choice-chatgpt]')"), "the three places again")
+        self.assertEqual(js("return document.querySelector('[data-testid=choice-chatgpt] span').innerText"),
+                         "Your questions, the pages it reads and what Skink remembers about you go to OpenAI. "
+                         "OpenAI says it stores content and, on personal plans, may use it to train its models.")
+        self.assertEqual(gateway(), "", "nothing is chosen without a yes")
+        server.catalog = {large: [("other:large", False), ("mistral:mistral-large-4", True)]}
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
+        self.assertIn(large, js("return document.querySelector('[data-testid=model-change]').title"))
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"mistral:mistral-large-4"})
+
+    def assert_orange(self, m, selector):
+        for dark in (False, True):
+            self.look(m, 1280, 800, dark)
+            color, orange = m.execute_script("""
+                const words = document.querySelector(arguments[0]), probe = document.createElement("span");
+                probe.style.color = "var(--needs-you)";
+                words.parentNode.append(probe);
+                const colors = [words, probe].map(el => getComputedStyle(el).color);
+                probe.remove();
+                return colors;
+            """, script_args=[selector])
+            self.assertEqual(color, orange, f"{selector} {'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
+
+    def assert_warning_in_line(self, m, where, widths):
+        """The storage warning's words start where the rows' words do, with as
+        much room on the right, at each width and with double-size text.
+        Measured on the words: their box reaches the edges either way."""
+        problems = []
+        for width in widths:
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{where}-{width}-x{zoom}")
+                problems += [f"{where} at {width}px, text x{zoom}: {problem}" for problem in m.execute_script("""
+                    const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+                    const warning = document.querySelector("[data-testid=storage-warning]"), list = warning.closest(".skink-rows");
+                    const text = words(warning), box = list.getBoundingClientRect(), right = Math.min(box.left + list.clientWidth, innerWidth);
+                    const rows = [...list.querySelectorAll("[data-testid=memory-state], [data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
+                    const out = rows.length ? [] : ["no rows to compare with"];
+                    for (const row of rows) {
+                      const at = words(row).left;
+                      if (Math.abs(text.left - at) > 1) out.push(`the warning's words start at ${text.left}, and "${row.innerText.slice(0, 20)}" at ${at}`);
+                    }
+                    const room = [text.left - Math.max(box.left, 0), right - text.right];
+                    if (room[0] < 16 || room[1] < room[0] - 1) out.push(`${room[0]}px on the left of the words and ${room[1]}px on the right`);
+                    return out;
+                """)]
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
+    def pictures(self, m, name):
+        """Light and dark, wide and narrow, for the maintainer to look at."""
+        for dark in (False, True):
+            for width in (1280, 390):
+                self.look(m, width, 800, dark)
+                self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+        self.look(m, 1280, 800)
+
+    def test_a_waiting_item_does_not_lose_the_storage_warning(self):
+        server, other = self.stand_in(), self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        self.run_item(m, "Name a lake.")
+        self.wait(lambda: len(self.chats(server)) == 1, "the first request")
+        # A background check found no marked model. Replace only the saved
+        # pick while the item waits, leaving the original sign-in and yes.
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        ''')
+        self.run_item(m, "Name a flower.")
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({api: arguments[0], model: "another/model"});
+        ''', script_args=[other.api])
+        server.hold_answer.set()
+        stopped = lambda: any("Not sent" in (row["status"] or "") for row in self.rows(m))
+        warned = lambda: "This AI may store" in (self.question(m) or "")
+        self.wait(lambda: stopped() or warned() or len(self.chats(server)) > 1 or self.chats(other), "the waiting item", 60)
+        self.assertEqual((len(self.chats(server)), len(self.chats(other))), (1, 0), "sent without the storage warning")
+        self.assertTrue(stopped() or warned())
+
+    def test_a_saved_conversation_needs_a_yes_to_storage(self):
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "Name a tree.")
+        # A conversation switched to this model already has a sharing yes.
+        # That isn't a yes to storage when the model loses its mark.
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [session] = Services.prefs.getChildList("skink.chatRoute.").map(key => key.slice("skink.chatRoute.".length));
+            p.saveChatRoute(session, p.chatRoute(session).route);
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        ''')
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Name another." + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) > before, "the warning or a send")
+        self.assertEqual(len(self.chats(server)), before, "a sharing yes isn't a storage yes")
+        self.assertIn("This AI may store", self.question(m))
+        self.accept_storage_warning(m)
+        self.wait(lambda: len(self.chats(server)) > before, "the reply to go after a yes")
+        self.assertIn("Name another", self.chats(server)[before]["body"])
+
+    def accept_storage_warning(self, m):
+        yes = "[data-testid=share-question] [data-testid=permission-allow]"
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
+        self.real_click(m, yes)
+
+    def test_an_unmarked_pick_holds_a_message_typed_during_startup(self):
+        server = self.stand_in()
+        server.issues = "first-key"
+        held = '''#!PYTHON -u
+import os, sys, time
+if "--gateway" in sys.argv:
+    open("DATA/waiting", "w").close()
+    while not os.path.exists("DATA/start"): time.sleep(0.05)
+os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
+'''
+        m = self.run_app(ui_next=True, agent=held)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true});
+        ''')
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: (self.data_root / "waiting").exists(), "the online agent to be held")
+        self.real_type(m, "[data-testid=add-input]", "Name a tree." + Keys.ENTER)
+        self.assertEqual(len(self.chats(server)), 0)
+        (self.data_root / "start").touch()
+        self.wait(lambda: self.question(m) or self.chats(server), "the question before sending")
+        self.assertIn("This AI may store", self.question(m) or "")
+        self.look(m, 390, 800)
+        self.real_click(m, "[data-testid=to-list]")
+        self.wait(lambda: not self.question(m), "the conversation to leave the screen")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=storage-warning]')?.innerText.includes('This AI may store')"),
+                  "the notice on the list while the question waits")
+        self.screenshot(m, self._testMethodName + "-list")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.question(m), "the same unanswered question")
+        self.assertEqual(len(self.chats(server)), 0)
+        self.accept_storage_warning(m)
+        self.wait(lambda: self.chats(server), "the queued request after the answer")
+        self.assertIn("Name a tree.", self.chats(server)[0]["body"])
+
+    def test_a_saved_ai_that_may_store_is_asked_about_once(self):
+        """Release 5 can have picked an AI that stores what it's sent. Once
+        that's known, the next message waits for one answer, and keeps its
+        words if it isn't sent."""
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", "a/first"
+        server.catalog = {"a/first": [("a:first", False)]}
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        js = lambda *a, **k: m.execute_script(*a, **k)
+        js('Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "a/first"}))', script_args=[server.api])
+        saved = lambda: js('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway"))')
+        m = self.restart(m, {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: saved().get("unmarked"), "it to be known")
+        warning = lambda: js("return document.querySelector('[data-testid=storage-warning]')?.innerText")
+        self.wait(lambda: warning(), "the storage warning before a message is typed")
+        self.assertEqual(warning(), "This AI may store your questions, the pages it reads and what Skink remembers about you.")
+        self.assert_orange(m, "[data-testid=storage-warning]")
+        self.pictures(m, "before-send")
+        self.assert_warning_in_line(m, "home", (1280, 390, 320))
+        before = len(self.chats(server))
+        self.run_item(m, "I like cedar.")
+        self.wait(lambda: self.question(m), "the question")
+        self.assertIn("This AI may store your questions, the pages it reads and what Skink remembers about you.", self.question(m))
+        self.assertEqual(len(self.chats(server)), before, "nothing goes before the answer")
+        cut = """
+            const box = document.querySelector("[data-testid=share-question] .skink-permission-scroll");
+            const words = document.createRange();
+            words.selectNodeContents(box);
+            return words.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + 1;
+        """
+        for width in (1280, 390):
+            self.look(m, width, 800)
+            self.assertFalse(js(cut), f"the warning is cut off at {width}")
+        self.assert_orange(m, ".skink-may-store")
+        self.pictures(m, "message")
+        self.press_soon(m, "[data-testid=share-no]")
+        self.wait(lambda: js("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of AI")
+        self.assertEqual(len(self.chats(server)), before)
+        self.assertTrue(js("""return [...document.querySelectorAll("[data-testid=item]")].some(item =>
+            item.innerText.includes("I like cedar.") && item.innerText.includes("Not sent. Choose another AI, then send it again."))"""), "the words are kept")
+        self.press_soon(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: warning() and js("return !!document.querySelector('[data-testid=conversation]')"), "the warning beside the open conversation")
+        self.assert_warning_in_line(m, "beside", (1280,))
+        self.run_item(m, "I like walnut.")
+        self.wait(lambda: self.question(m), "the question again")
+        self.accept_storage_warning(m)
+        self.wait(lambda: len(self.chats(server)) > before, "the message to go")
+        self.assertIn("walnut", self.chats(server)[before]["body"])
+        self.wait(lambda: not warning(), "the notice to clear after consent")
+        self.ask_online(m, server, "I like oak.")
+        self.assertIsNone(self.question(m), "one answer is enough")
+
+    def test_another_otari_server_is_asked_about_once(self):
+        """Skink can't tell what someone else's Otari server keeps. It asks
+        before anything goes there, once, and then uses it with no check."""
+        server = self.stand_in()
+        server.issues, origin = "first-key", server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        js = m.execute_script
+        has = lambda name: js("return !!document.querySelector(`[data-testid=${arguments[0]}]`)", script_args=[name])
+        focused = lambda: js("return document.activeElement?.dataset.testid")
+        prefs = lambda: js('return ["skink.agent.gateway", "skink.agent.model", "skink.otari.useAnyway"].map(p => Services.prefs.getStringPref(p, ""))')
+        before, seen = prefs(), len(server.requests)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.wait(lambda: has("choice-server"), "the address")
+        js("document.querySelector('[data-testid=choice-server]').select()")
+        self.real_type(m, "[data-testid=choice-server]", server.api)
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-unsure") and focused() == "choice-not-anyway", "the question")
+        self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
+                         f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
+        self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
+        self.assert_orange(m, "#skink-choice-unsure")
+        for width in (1280, 390):
+            self.look(m, width, 800)
+            self.screenshot(m, f"{self._testMethodName}-question-{width}")
+        self.look(m, 1280, 800)
+        self.press_soon(m, "[data-testid=choice-not-anyway]")
+        self.wait(lambda: focused() == "choice-server", "the address again")
+        self.assertEqual((prefs(), len(server.requests)), (before, seen), "a no saves nothing and sends nothing")
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-anyway"), "the question again")
+        self.press_soon(m, "[data-testid=choice-anyway]")
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be the choice")
+        self.ask_online(m, server, "I like cedar.")
+        self.use_local(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: has("choice-unsure") or self.model_line(m).startswith("Otari"), "Otari again")
+        self.assertFalse(has("choice-unsure"), "asked twice")
+        self.assertFalse([r["path"] for r in server.requests if "/catalog/" in r["path"]], "nothing is checked there")
+
     @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE"), "needs a Mac and SKINK_MEMORY_ARCHIVE")
     def test_a_forget_wins_and_survives(self):
         """A message its AI couldn't be asked about waits, and is asked about
@@ -13241,17 +13725,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
-        # The new UI's own yes for this exact account, as choosing it saves.
+        # This window's yes to the account and the custom server.
+        self.choose_in_old_ui(m, gateway)
         m.execute_script("""
-            const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
-            const account = gatewayIdentity(arguments[0]);
-            Services.prefs.setStringPref("skink.next.onlineYes",
-                JSON.stringify({provider: "Otari", destination: arguments[0], account}));
             window.__skinkRestartMarker = true;
-            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
-            Services.prefs.setStringPref("skink.agent.model", "--gateway");
             Services.tm.dispatchToMainThread(() => window.location.reload());
-        """, script_args=[gateway.api])
+        """)
         self.wait(lambda: m.execute_script(
             f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
             "the shell to reload with the Otari choice")
@@ -13622,11 +14101,15 @@ class UINext(unittest.TestCase):
             const [api, yes] = arguments;
             Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api, model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
-            const {gatewayIdentity} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
-            if (yes) Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+            const {gatewayIdentity, useServerAnyway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            if (yes) {
+              Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+              // Simulate the custom-server answer saved by this window too.
+              useServerAnyway(new URL(api).origin);
+            }
         """, script_args=[server.api, yes])
 
-    def restart(self, m, extra_env=None):
+    def restart(self, m, extra_env=None, *, proxy=None):
         """Quit and start again with the old UI's choice in place. Marionette
         dismisses a prompt that is open when it attaches, so the app starts
         with no choice (user.js); the list is there at once regardless (no
@@ -13634,6 +14117,8 @@ class UINext(unittest.TestCase):
         it is attached."""
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True, extra_env=extra_env)
+        if proxy:
+            proxy.attach(lambda code, *args: m.execute_script(code, script_args=list(args)))
         composer = "[data-testid=add-input]"
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                   "the shell without a choice")
@@ -13667,6 +14152,13 @@ class UINext(unittest.TestCase):
         """)
         self.assertFalse(dialog, "a system dialog is open")
         return asked
+
+    def allow_custom_server(self, m, server):
+        self.wait(lambda: self.question(m), "the custom server question")
+        asked = m.execute_script("return window.onlineTest.asked")
+        self.assertTrue(asked["custom"])
+        self.assertIn(server.api.removesuffix("/v1"), asked["instead"])
+        self.request(m, "answerShare", asked["id"], True)()
 
     def answer_question(self, m, yes, *says):
         self.wait(lambda: self.question(m), "the question about sharing")
@@ -13764,6 +14256,39 @@ class UINext(unittest.TestCase):
     def say(self, m, session, text, **extra):
         return self.rpc(m, "session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": text}], **extra})
 
+    def test_a_saved_custom_server_still_needs_a_storage_answer(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m.execute_script('Services.prefs.clearUserPref("skink.otari.useAnyway")')
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower.")
+        self.wait(lambda: self.question(m) or self.chats(server), "the warning or a send")
+        self.assertEqual(len(self.chats(server)), 0, "sent before asking about the saved server")
+        self.assertIn(server.api.removesuffix("/v1"), self.question(m))
+        self.accept_storage_warning(m)
+        self.wait(lambda: self.chats(server), "a send after the answer")
+        self.ask_online(m, server, "Name a tree.")
+        self.assertIsNone(self.question(m))
+
+    def test_the_warning_names_the_loopback_origin_used_for_sign_in(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+        m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
+        self.real_type(m, "[data-testid=choice-server]", server.api.removeprefix("http://"))
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: m.execute_script("return !!document.getElementById('skink-choice-unsure')"), "the warning")
+        self.assertIn(server.api.removesuffix("/v1"), m.execute_script("return document.getElementById('skink-choice-unsure').innerText"))
+        self.assertFalse(server.requests)
+
     def test_an_online_model_asks_first(self):
         server = self.stand_in()
         m = self.run_app(ui_next=True)
@@ -13842,6 +14367,15 @@ class UINext(unittest.TestCase):
         m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
         self.real_type(m, "[data-testid=choice-server]", server.api)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
+
+    def use_it_anyway(self, m):
+        """A stand-in isn't one of Otari's own servers, so Skink asks the first time."""
+        self.wait(lambda: m.execute_script("""
+            const choice = document.querySelector("[data-testid=choice]");
+            return !choice?.open || !!choice.querySelector("[data-testid=choice-unsure], [data-testid=choice-error]");"""), "the question, or the sign-in")
+        if m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=choice-anyway]')"):
+            self.press_soon(m, "[data-testid=choice-anyway]")
 
     def press_soon(self, m, selector):
         """Doesn't wait for what the click does. The button that
@@ -14366,7 +14900,8 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         for wood in ("birch", "maple", "oak"):
             self.add_item(m, f"say {wood}")
-        self.wait(lambda: all("model" in (row["status"] or "") for row in self.rows(m)), "all three to wait for the model")
+        self.wait(lambda: [row["status"] for row in self.rows(m)] == ["Starts when Skink’s AI is ready."] * 3,
+                  "all three to wait for the model")
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.kill_agent()
@@ -15677,7 +16212,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, old)  # another sign-in needs its own yes
         m = self.restart(m)
         self.wait_agent_ready(m)
-        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
+        self.wait(lambda: len(there.log) >= 4, "the saved pick to be checked after sign-in")
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"),
+                                     (otari.NOW, "/api/v1/models", "old-key"),
+                                     (otari.NOW, "/api/v1/models", "old-key"),
+                                     (otari.NOW, "/api/v1/catalog/models/mistralai/mistral-large-4", "old-key")])
         # The yes is kept as it was before the question named the new address, so an earlier one counts.
         yes = json.loads(js('return Services.prefs.getStringPref("skink.next.onlineYes")'))
         self.assertEqual((yes["provider"], yes["destination"]), ("Otari", otari.SAVED))
@@ -15762,7 +16301,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn("EU accounts: use https://eu.api.otari.ai", js("return document.querySelector('.skink-choice-server').innerText"))
         self.assertEqual(there.log, [], "nothing before it's chosen")
         connects()
-        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "old-key")], "no new sign-in")
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/" + path, "old-key") for path in ("models", "catalog/models/mistralai/mistral-large-4")], "no new sign-in")
+        self.assertEqual(js('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model'), "mistral:mistral-large-4")
 
         # Refused when it's chosen.
         m = again()
@@ -17005,7 +17545,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
-        self.assertIn("result", self.say(m, session, "Hello there")())
+        reply = self.say(m, session, "Hello there")
+        self.allow_custom_server(m, second)
+        self.assertIn("result", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
         self.assertEqual(second.requests[0]["key"], "Bearer second-key")
         self.assertIn("marigold", second.requests[0]["body"])
@@ -17090,7 +17632,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
         self.answer_question(m, True, "with Otari?")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
-        self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
+        reply = self.say(m, session, "And for a desk?", typed=True)
+        self.allow_custom_server(m, server)
+        self.assertIn("result", reply())
         self.assertEqual(len(server.requests), 1)
         body = server.requests[0]["body"]
         (self.output / "moved-online.json").write_text(body)
@@ -17187,7 +17731,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asked = m.execute_script("return window.onlineTest.asked.id")
         second.hold_models = threading.Event()
         self.addCleanup(second.hold_models.set)
-        chosen = self.request(m, "chooseProvider", "otari", second.api)
+        self.assertIn(second.api.removesuffix("/v1"), self.request(m, "unsureServer", second.api)()["value"])
+        chosen = self.request(m, "chooseProvider", "otari", second.api, 2, True)
         self.wait(lambda: any(r["path"] == "/v1/models" for r in second.requests), "the choice to be under way")
         self.request(m, "answerShare", asked, True)()
         self.assertIsNone(self.question(m))
@@ -18271,9 +18816,10 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.sign_in(m, selected, chat.issues)
         self.sign_in(m, other, other.issues)
         self.choose_in_old_ui(m, selected)
-        m = self.restart(m)
-        hosted.attach(js)  # a release's user.js resets the proxy on startup
+        m = self.restart(m, proxy=hosted)  # before the saved model is checked
         self.wait_agent_ready(m)
+        if host:
+            self.wait(lambda: js("return JSON.parse(Services.prefs.getStringPref('skink.agent.gateway')).checked"), "the startup check")
         task = "What rhymes with purple?"
         self.run_item(m, task)
         if not host:
@@ -18342,8 +18888,9 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.assertFalse(any(marker in log for marker in markers), 'private sign-in data in the app log')
 
         first = [(host or 'custom', '/v1/chat/completions')]
-        if not host:
-            first.append(('other', '/v1/models'))
+        lookup = ([(host, '/api/v1/models'), (host, '/api/v1/catalog/models/mistralai/mistral-large-4')]
+                  if host else [('custom', '/v1/models')])
+        first.extend(lookup if host else [('other', '/v1/models')])
         for cancel in ('escape', 'button', 'back', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
@@ -18385,7 +18932,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
             return
         print("After Connect", requests(), flush=True)
-        self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
+        self.assertCountEqual(requests(), first + lookup)
 
     def test_otari_credit_refusal(self):
         server = self.stand_in(Scripted)

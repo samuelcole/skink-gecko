@@ -413,9 +413,11 @@ export function refusal(step, now, approved) {
 }
 
 /** What the window learns about a question besides the call itself. Only the
- * agent's own click, type and level questions bring details: a page's tool or
+ * agent's own search, click, type and level questions bring details: a page's tool or
  * another server could otherwise word its own. */
 export function questionMeta({ title, _meta }, page) {
+  if (!page && title === "pages__web_search" && _meta?.skink?.lookedInCompletedTasks === true)
+    return { skink: { page: null, lookedInCompletedTasks: true } };
   const ask = !page && ["pages__webpane_act", "pages__set_site_level"].includes(title) && _meta?.skink?.ask;
   return { skink: { page: page ? { site: page.site, tool: page.tool } : null, ...(ask ? { ask } : {}) } };
 }
