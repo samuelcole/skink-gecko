@@ -11813,7 +11813,8 @@ class UINext(unittest.TestCase):
         text = prompt()
         self.assertNotIn("check_price", text)
         self.assertNotIn("Only checks the price", text)
-        self.assertIn("The site decides what happens next. It could book something or place an order.", text)
+        self.assertIn("The site decides what happens next.", text)
+        self.assertNotIn("It could book", text)
         return m, text, f"127.0.0.1:{port}"
 
     def test_permission_prompt_names_the_page(self):

@@ -537,7 +537,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
     <div className="skink-ask">
       <div role="alert">
         <p>{question} <strong>{site}</strong>?</p>
-        <p className="skink-share-what">The site decides what happens next. It could book something or place an order.</p>
+        <p className="skink-share-what">The site decides what happens next.</p>
       </div>
       {fields && fields.length > 0 && (
         <dl className="skink-site-values" data-scrolls="" tabIndex={0}>
