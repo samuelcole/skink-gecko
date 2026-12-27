@@ -790,8 +790,22 @@ export class TaskList {
   closedPage(id: string): void {
     const retry = this.#unanswered.get(id) === HAND_BACK;
     const withdrawn = (words?: FollowUp) => words === HAND_BACK || (retry && words === AGAIN);
-    if (withdrawn(this.#tickets.get(id)?.text) ||
-        this.#modelWaitingEntries.some(entry => entry.id === id && withdrawn(entry.followUp))) this.stop(id);
+    // What they wrote to follow it isn't about the page: it keeps its place.
+    const next = this.#next.get(id);
+    this.#next.delete(id);
+    const at = this.#modelWaitingEntries.findIndex(entry => entry.id === id && withdrawn(entry.followUp));
+    if (at !== -1 && next) {
+      const { resolve } = this.#modelWaitingEntries[at]!;
+      this.#modelWaitingEntries[at] = { id, followUp: next.text, choice: next.choice, resolve: sent => {
+        if (!sent) this.returned?.(id, next.text, sent === false);
+      } };
+      resolve(null);
+      this.#set({ next: this.#line() });
+    } else {
+      if (at !== -1 || withdrawn(this.#tickets.get(id)?.text)) this.stop(id);
+      if (next) this.#next.set(id, next);
+      this.#set({ next: this.#line() });
+    }
     if (retry) this.#unanswered.delete(id);
     if (this.#activeHandBack === id) this.#activeHandBack = null;
     this.conversation(id)?.forgetHandBack();

@@ -607,17 +607,33 @@ export function connect(window) {
     const { item, want, close } = record;
     if (!item || record.busy || close?.timer || (!close && (want === undefined || want === record.saved))) return;
     if (!proc) return retryClose(record, close);
-    const id = "skink-page-" + Services.uuid.generateUUID();
     const page = close ? null : want;
     record.busy = true;
+    const id = "skink-page-" + Services.uuid.generateUUID();
     saving.set(id, { record, page, close });
-    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
-      params: { action: "update", id: item, page, ...(close?.byPerson && { closedPage: true }) } }) + "\n").catch(() => {
+    writeAddress(id, item, page, close).catch(() => {
       // It never got there, so it isn't refused either: the next agent gets it.
       if (!saving.delete(id)) return;
       record.busy = false;
       retryClose(record, record.close);
     });
+  }
+
+  function writeAddress(id, item, page, close) {
+    return proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
+      params: { action: "update", id: item, page, ...(close?.byPerson && { closedPage: true }) } }) + "\n");
+  }
+
+  // The window is going, so nothing can wait for an answer or another try. The
+  // agent takes them in order, and one it's told twice is harmless.
+  function saveClosesNow() {
+    if (!proc) return;
+    for (const { item, want, close } of addresses.values()) {
+      if (!item || !close) continue;
+      for (const page of typeof want === "string" ? [null, want] : [null]) {
+        writeAddress("skink-page-" + Services.uuid.generateUUID(), item, page, page === null && close).catch(() => {});
+      }
+    }
   }
 
   function addressSaved(reply) {
@@ -1644,6 +1660,12 @@ export function connect(window) {
           if (parsed.method === "_skink/task" && turn && parsed.params?.sessionId === turn.session) {
             turn.waiting = parsed.params.task?.waiting?.requestId; // the question it waits on now, if any
           }
+          // What's left now took the place of anything left before that close,
+          // so once it's saved it's only about the address.
+          if (parsed.params?.update?._meta?.skink?.handBack && parsed.params.sessionId === turn?.session && turn.unsaved &&
+              addresses.get(turn.session)?.close === turn.unsaved) {
+            turn.unsaved.own = turn.unsaved.byPerson = false;
+          }
           if (parsed.method !== undefined) {
             if (parsed.id != null) {
               const { method, params } = parsed;
@@ -1944,7 +1966,8 @@ export function connect(window) {
     // the running turn is never another turn's.
     if (turn) return refuse("Skink is still working on something else.");
     const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
-      hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion };
+      hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion,
+      unsaved: addresses.get(params.sessionId)?.close }; // a close from before it
     delete params.closeVersion; // local to this window, not an agent field
     tellHolder();
     const { choice } = params;
@@ -2546,6 +2569,7 @@ export function connect(window) {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
     Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
+    saveClosesNow();
     disconnectAgent();
     void cancelModel();
   }, { once: true });

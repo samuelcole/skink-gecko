@@ -369,7 +369,9 @@ MODEL_STEP = 120
 SCRIPTED_AGENT = """#!PYTHON -u
 import json, os, select, sys, threading, time, urllib.parse, urllib.request
 data = "DATA"
-def out(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def out(**m):
+    try: print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+    except BrokenPipeError: pass # as the real agent: it still does what it was sent
 def update(u):
     said.setdefault(sid, []).append(u)
     out(method="session/update", params={"sessionId": sid, "update": u})
@@ -485,6 +487,9 @@ while True:
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
         elif found:
+            if p.get("page") and os.path.exists(data + "/slow-save"):
+                os.remove(data + "/slow-save")
+                time.sleep(0.8)
             if p.get("closedPage"):
                 assert set(p) == {"id", "action", "page", "closedPage"} and p["page"] is None
                 with open(data + "/close-attempts", "a") as f: f.write("x")
@@ -516,7 +521,8 @@ while True:
         elif text.startswith("use "): use_tools(json.loads(text[4:]))
         if text.startswith("act "): act()
         if close_call or text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
-            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]},
+                    **({"_meta": {"skink": {"handBack": {"doing": "Opening the next one"}}}} if os.path.exists(data + "/offer") else {})})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
             task(status="idle", stopReason="end_turn")
@@ -7218,6 +7224,39 @@ class UINext(unittest.TestCase):
                   "This page may open again when you restart Skink.", "warning after last retry")
         self.assertEqual((self.data_root / "close-attempts").stat().st_size, 4)
 
+    def test_close_page_then_quit(self):
+        """Quitting while the address from before is still being saved keeps the close."""
+        m = self.start_close_page()
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page"), "original saved page")
+        slow = self.data_root / "slow-save"
+        slow.touch()
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '#another')")
+        self.wait(lambda: not slow.exists(), "the new address to be on its way", 5)
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 1)
+        self.assertFalse((self.data_root / "close-attempts").exists(), "too slow: it was told before the quit")
+        self.quit_app(m)
+        # The agent works through what it was sent after the window has gone.
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0]["page"] is None, "the close to be saved", 5)
+        self.assertTrue((self.data_root / "close-attempts").exists(), "told as the person's own")
+
+    def test_close_page_saved_late_keeps_a_newer_offer(self):
+        """What Skink left on the next page isn't withdrawn by a close from before it."""
+        m = self.close_with_save_errors(99)
+        attempts = self.data_root / "close-attempts"
+        saved = lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page")
+        old = saved()
+        (self.data_root / "offer").touch()
+        self.real_type(m, "[data-testid=composer-input]", "open " + old + "?next" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "the newer offer", 20)
+        (self.data_root / "fail-close").write_text("0")
+        told = attempts.stat().st_size
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '?later')")
+        self.wait(lambda: (saved() or "").endswith("?later"), "the next page to be saved", 5)
+        self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
+
     def test_close_page_key(self):
         m = self.start_close_page()
         self.real_type(m, "[data-testid=composer-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
@@ -7584,7 +7623,9 @@ class UINext(unittest.TestCase):
         idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
         offered = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
         showing = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
-        self.run_item(m, "Compare them." + call("hours", "slow"))
+        script = json.loads(call("hours", "slow").split("CALL ")[1])
+        script[-1]["answer"] = f"There's also [the next one]({base}/next.html)."
+        self.run_item(m, "Compare them. CALL " + json.dumps(script))
         self.wait(lambda: self.slow_requests, "the slow page to be asked for", timeout=30)
         m.execute_script("""
             const r = window.skinkPaneHost.selected().getBoundingClientRect();
@@ -7593,6 +7634,22 @@ class UINext(unittest.TestCase):
         self.wait(lambda: idle() and offered(), "the page to be offered back", timeout=30)
         self.real_click(m, "[data-testid=close-page]")
         self.wait(lambda: showing() is None and not offered(), "the page and the offer to go", 5)
+        # Before anything else is said there: a newer turn would hide the offer.
+        # It shows only beside a page, so the person opens one.
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item]:nth-child(1) [data-testid=item-open]")
+        self.wait(lambda: "Skink stopped before opening 127.0.0.1." in
+                  (m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText") or ""), "the conversation", 30)
+        self.assertIsNone(showing())
+        self.real_click(m, "[data-testid=turn-text] .skink-link")
+        self.wait(lambda: showing() == f"{base}/next.html", "the page they opened", timeout=30)
+        time.sleep(1)
+        self.assertTrue(idle())
+        self.assertFalse(offered(), "what was left on the closed page, straight after a restart")
         self.real_type(m, "[data-testid=composer-input]", "Another." + call("next") + Keys.ENTER)
         self.wait(lambda: idle() and showing() == f"{base}/next.html", "another page there", timeout=30)
         self.assertFalse(offered(), "what was left on the closed page")

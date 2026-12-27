@@ -619,6 +619,29 @@ test("closing the last page cancels a waiting hand-back but keeps an ordinary re
   await Promise.all([back, reply]);
 });
 
+for (const loading of [false, true]) {
+  test(`closing the last page keeps a follow-up behind a waiting hand-back${loading ? " while the model loads" : ""}`, async () => {
+    const { list, finish, prompts } = fakeAgent([{ text: "a", sessionId: "s1" }, { text: "b" }], loading ? "loading" : undefined);
+    await list.start();
+    const returned: string[] = [];
+    list.returned = (_id, text) => { returned.push(text); };
+    void list.run("i2");
+    await settle();
+    void list.handBack("i1");
+    list.sendNext("i1", "something else");
+    await settle();
+    list.closedPage("i1");
+    if (loading) list.setModelState("ready");
+    await settle();
+    finish("ok");
+    await settle();
+    assert.deepEqual([prompts(), returned], [["b", "something else"], []]);
+    finish("done");
+    await settle();
+    assert.deepEqual([list.getSnapshot().running, list.getSnapshot().next], [null, {}]);
+  });
+}
+
 test("a close reply retains its original page version while the local model loads", async () => {
   const { list, finish, sent } = fakeAgent([{ url: "https://example.org" }], "loading");
   await list.start();
