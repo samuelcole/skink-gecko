@@ -7472,6 +7472,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return innerWidth < 900 && window.skinkPaneHost.selected()?.currentURI.spec") == url, "the page above the list")
             self.columns_settled(m)
             self.screenshot(m, f"close-page-no-task-{key}")
+            m.execute_script("document.activeElement?.blur()")  # the address shows while the box is at rest
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add] .skink-address')?.getClientRects().length"), "the address in the box")
             at = m.execute_script("""
                 const button = document.querySelector('[data-testid=close-page]')?.getBoundingClientRect();
                 if (!button) return null;
