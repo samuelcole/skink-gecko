@@ -450,6 +450,18 @@ test("an open item needs the person unless Skink is on it, or it waits its turn"
   assert.equal(needsYou({ ...item!, state: "open", status: "waiting" }, asking), true, "a question for the person");
 });
 
+test("only a full disk gets the advice to free space when saving a task", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const message = "Unsupported or failed agent request";
+  for (const reason of [undefined, "no_space"]) {
+    failNext({ code: -32603, message, data: { reason } });
+    await list.finish("i1");
+    const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+    assert.equal(list.getSnapshot().error, reason ? `Skink couldn’t save that. Free up some space on ${device}, then try again.` : message);
+  }
+});
+
 test("an item that couldn't be finished stays on show, with the reason", async () => {
   const { list, items, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();

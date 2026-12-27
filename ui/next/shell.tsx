@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { itemOf, NO_MODEL, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
+import { itemOf, NO_MODEL, TOO_LONG, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { putBack, together, useUnsent } from "./unsent.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
@@ -119,7 +119,7 @@ const STARTING: Record<Place, string> = {
 /** What a task waiting for a model says. */
 function waitingNote({ asking, working, progress }: ChoiceState): string {
   if (working) return `${progress ?? STARTING[working]}. Starts when done.`.replace("….", "…");
-  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
+  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when Skink’s AI is ready.";
 }
 const WaitingNote = createContext("");
 /** What a task says that was sent before there was an AI, and then left: an AI
@@ -1096,6 +1096,8 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  // The oversized reply never reached the agent. Retry would send older words.
+  if (state.runErrors[id] === TOO_LONG) return null;
   // Its service said no, so the same thing again won't do.
   const refusal = state.refusals[id];
   if (refusal) {
