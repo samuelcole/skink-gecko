@@ -3155,6 +3155,10 @@ class UINext(unittest.TestCase):
           <script>onkeydown = e => { if (e.isTrusted && e.key === 'k') {
             e.preventDefault(); document.title = 'draft';
           }};</script>''')
+        (folder / 'delete.html').write_text('''<!doctype html><title>delete</title><body>word
+          <script>onkeydown = e => { if (e.isTrusted && e.ctrlKey && e.key === 'Backspace') {
+            e.preventDefault(); document.body.textContent = ''; document.title = 'draft';
+          }};</script>''')
         (folder / 'replace.html').write_text('''<!doctype html><title>old</title><body>
           <script>onload = () => setTimeout(() => {
             document.open(); document.write('<title>new</title><input>'); document.close();
@@ -3162,7 +3166,7 @@ class UINext(unittest.TestCase):
         site = self.pages_server(folder).rstrip('/')
         m = self.run_app(True, agent=SCRIPTED_AGENT)
         self.wait_agent_ready(m)
-        for name, title in [('keys', 'keys'), ('replace', 'new')]:
+        for name, title in [('keys', 'keys'), ('delete', 'delete'), ('replace', 'new')]:
             with self.subTest(editor=name):
                 url = f'{site}/{name}.html'
                 self.real_type(m, '[data-testid=add-input]', url + Keys.ENTER)
@@ -3173,7 +3177,7 @@ class UINext(unittest.TestCase):
                     window.skinkPaneHost.selected().browsingContext.currentWindowGlobal
                       .getActor('SkinkPage').sendQuery('Skink:Edited', {}).then(done);
                 ''')
-                if name == 'keys':
+                if name != 'replace':
                     self.assertIs(edited(), False)
                     m.execute_script('''
                         const b = window.skinkPaneHost.selected(); b.focus();
@@ -3185,9 +3189,13 @@ class UINext(unittest.TestCase):
                     m.execute_script('''
                         const tip = Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
                         if (!tip.beginInputTransactionForTests(window)) throw Error('no input transaction');
-                        const k = new KeyboardEvent('', {key:'k', code:'KeyK', keyCode:75});
+                        const ctrl = new KeyboardEvent('', {key:'Control', code:'ControlLeft'});
+                        const k = new KeyboardEvent('', arguments[0] ? {key:'Backspace', code:'Backspace', keyCode:8}
+                                                                   : {key:'k', code:'KeyK', keyCode:75});
+                        if (arguments[0]) tip.keydown(ctrl);
                         tip.keydown(k); tip.keyup(k);
-                    ''')
+                        if (arguments[0]) tip.keyup(ctrl);
+                    ''', script_args=[name == 'delete'])
                     self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'draft', 'keydown-only editor')
                     self.assertIs(edited(), True)
                 else:

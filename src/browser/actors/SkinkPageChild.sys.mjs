@@ -90,8 +90,9 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
     // A custom editor can consume keydown without ever firing input.
-    if (event.type === "keydown" && !event.ctrlKey && !event.metaKey &&
-        (event.key.length === 1 || ["Backspace", "Delete", "Enter", "Dead"].includes(event.key))) this.#noteEdit(event);
+    if (event.type === "keydown" &&
+        (["Backspace", "Delete", "Enter", "Dead"].includes(event.key) ||
+         (event.key.length === 1 && !event.ctrlKey && !event.metaKey))) this.#noteEdit(event);
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
