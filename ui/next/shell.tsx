@@ -18,6 +18,7 @@ import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
+import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { itemOf, NO_MODEL, NO_SPACE, TOO_LONG, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
@@ -202,6 +203,15 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setBoots(count => count + 1);
     }
   }, () => (listRef.current ?? closedRef.current)?.stayed()));
+  useEffect(() => {
+    const host = paneHost();
+    if (!host) return;
+    host.taskIdle = task => {
+      const list = listRef.current;
+      return !!list && !list.opening(task) && discardable(list.getSnapshot(), task, id => list.conversation(id)?.getSnapshot());
+    };
+    return () => { delete host.taskIdle; };
+  }, []);
   useEffect(() => choice.subscribe(() => {
     const { working } = choice.getSnapshot();
     if (working) listRef.current?.settingUp(working);
@@ -592,6 +602,7 @@ interface PaneHost {
   signingIn?(): boolean;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
+  taskIdle?: (task: string) => boolean;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
 
