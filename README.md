@@ -12,6 +12,8 @@ When a conversation gets too long for the AI, Skink can leave earlier messages o
 
 After a restart, an older task may have to wait for Skink to finish answering in another task. The conversation says it’s still opening until its messages appear.
 
+If a button changes before Skink can press it, Skink may look again and try again. When that works, open the steps under the answer to see the failed try. If the retry fails, the failure stays in view.
+
 The parts of this page that mention **Session History**, **Manage providers…** or **Settings → App** are about the old window, which had setup, chats and settings of its own. It opens when `skink.ui.next` is `false`. The new window doesn't show chats made there.
 
 On a Mac, Skink keeps running after you close its window. Click it in the Dock, or choose **File → New Window**, to open the window again. Pages in the **History** and **Bookmarks** menus open in Skink. Menu items that need Firefox’s own window, such as New Tab, aren’t shown.
