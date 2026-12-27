@@ -12669,19 +12669,30 @@ class UINext(unittest.TestCase):
                 if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
                     self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
                 # It fades in: having a height doesn't mean anyone can read it.
-                self.wait(lambda: m.execute_script("""
-                    const line = document.querySelector('[data-testid=memory-state]');
-                    const words = document.createRange();
-                    words.selectNodeContents(line);
-                    const box = words.getBoundingClientRect();
-                    if (!box.height) return false;
-                    for (let el = line; el; el = el.parentElement) {
-                      const style = getComputedStyle(el), edge = el.getBoundingClientRect();
-                      if (Number(style.opacity) < 1 || style.visibility !== "visible") return false;
-                      if (style.overflow !== "visible" && (box.left < edge.left - 1 || box.right > edge.right + 1 || box.top < edge.top - 1 || box.bottom > edge.bottom + 1)) return false;
-                    }
-                    return true;
-                """), f"the notice to be readable at {width}, dark {dark}")
+                hidden = []
+                def readable():
+                    hidden[:] = [m.execute_script("""
+                        const line = document.querySelector('[data-testid=memory-state]');
+                        const words = document.createRange();
+                        words.selectNodeContents(line);
+                        const lines = [...words.getClientRects()];
+                        if (!lines.length) return "no height";
+                        for (let el = line; el; el = el.parentElement) {
+                          const style = getComputedStyle(el);
+                          if (Number(style.opacity) < 1 || style.visibility !== "visible") return `${style.visibility}, opacity ${style.opacity}`;
+                        }
+                        // What's cut off or covered isn't what the pointer finds there.
+                        for (const {left, right, top, bottom} of lines)
+                          for (const x of [left + 2, right - 2])
+                            if (!line.contains(document.elementFromPoint(x, (top + bottom) / 2))) return `not on show at ${x}, ${(top + bottom) / 2}`;
+                        return "";
+                    """)]
+                    return hidden == [""]
+                try:
+                    self.wait(readable, f"the notice to be readable at {width}, dark {dark}")
+                except AssertionError as error:
+                    self.screenshot(m, f"{self._testMethodName}-{width}-hidden")
+                    raise AssertionError(f"{error}: {hidden}") from None
                 self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
         self.ask_scripted(m, "I like maple bowls.")
         self.wait(lambda: len(self.facts()) == 2, "the next one to be remembered")
