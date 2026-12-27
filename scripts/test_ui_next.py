@@ -3748,6 +3748,75 @@ class UINext(unittest.TestCase):
         time.sleep(0.6)
         check("add", "narrow-whats-next")
 
+    def test_the_boxs_hint_is_whole(self):
+        """All of "What's next?" shows in the empty box of a narrow window, with
+        double-size text too. What you type is as large as it was, its first
+        letter doesn't move the box, and more words grow it upward."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        measure = """
+            const input = document.querySelector("[data-testid=add-input]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            // The words of the hint Firefox draws, not of a copy.
+            const parts = InspectorUtils.getChildrenForNode(input, true, false).flatMap(root => [...root.childNodes]);
+            const hint = parts.find(el => el.textContent === input.placeholder)?.firstChild;
+            const range = document.createRange();
+            if (hint) range.selectNodeContents(hint);
+            const words = range.getBoundingClientRect(), room = {left: box.left, top: box.top, right: box.right, bottom: box.bottom}, style = getComputedStyle(input);
+            // Whatever cuts it: the text box, and anything around it that does.
+            for (let at = input; at.dataset.testid !== "add"; at = at.parentElement) {
+              if (getComputedStyle(at).overflowY === "visible") continue;
+              const r = at.getBoundingClientRect();
+              room.left = Math.max(room.left, r.left); room.top = Math.max(room.top, r.top);
+              room.right = Math.min(room.right, r.right); room.bottom = Math.min(room.bottom, r.bottom);
+            }
+            const go = document.querySelector("[data-testid=add] .skink-main");
+            return {words: [words.left, words.top, words.right, words.bottom], room: [room.left, room.top, room.right, room.bottom],
+                    size: parseFloat(getComputedStyle(input, "::placeholder").fontSize),
+                    typed: [parseFloat(style.fontSize), parseFloat(style.lineHeight)], top: box.top, bottom: box.bottom,
+                    go: !!go?.checkVisibility({visibilityProperty: true}) && go.getBoundingClientRect().left, typing: input.getBoundingClientRect().right};
+        """
+        problems = []
+        for width in (390, 320):
+            for zoom in (1, 2):
+                for dark in (False, True):
+                    self.look(m, width, 800, dark)
+                    m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                    time.sleep(0.8)
+                    where = f"{width}px, text x{zoom}, {'dark' if dark else 'light'}"
+                    name = f"{self._testMethodName}-{width}-x{zoom}-{'dark' if dark else 'light'}"
+                    empty = m.execute_script(measure)
+                    print(where, empty, flush=True)
+                    self.screenshot(m, name)
+                    self.assertGreater(empty["words"][2] - empty["words"][0], 50, "the hint's words weren't found")
+                    (left, top, right, bottom), room = empty["words"], empty["room"]
+                    if left < room[0] - 1 or right > room[2] + 1 or top < room[1] - 1 or bottom > room[3] + 1:
+                        problems.append(f"{where}: the hint is cut off: {empty['words']} in {room}")
+                    if empty["size"] != empty["typed"][0] or empty["go"]:
+                        problems.append(f"{where}: the hint is {empty['size']}px, typed words {empty['typed'][0]}px, and Go is {'on show' if empty['go'] else 'hidden'}")
+                    if empty["typed"] != [22 * zoom, 30 * zoom]:
+                        problems.append(f"{where}: typed words are {empty['typed']}")
+                    self.real_type(m, "[data-testid=add-input]", "N")
+                    time.sleep(0.5)
+                    one = m.execute_script(measure)
+                    self.real_type(m, "[data-testid=add-input]", "ame a tree that keeps its leaves")
+                    time.sleep(0.5)
+                    more = m.execute_script(measure)
+                    self.screenshot(m, name + "-typed")
+                    if not one["go"] or one["typing"] > one["go"]:
+                        problems.append(f"{where}: typed words can run under Go: {one['typing']}, and Go starts at {one['go']}")
+                    if (one["top"], one["bottom"]) != (empty["top"], empty["bottom"]):
+                        problems.append(f"{where}: the first letter moves the box")
+                    if more["bottom"] != empty["bottom"] or more["top"] > empty["top"] - 30 * zoom + 1:
+                        problems.append(f"{where}: the box doesn't grow upward: {more['top']} to {more['bottom']}, from {empty['top']}")
+                    m.execute_script("""
+                        const input = document.querySelector("[data-testid=add-input]");
+                        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "");
+                        input.dispatchEvent(new Event("input", {bubbles: true}));
+                    """)
+                    m.execute_script("window.browsingContext.textZoom = 1")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def cut_at_sizes(self, m: Marionette, state: str, parts: list) -> list:
         """What's cut off or covered among these parts, in three widths, with normal and double-size text."""
         problems = []
