@@ -11787,30 +11787,71 @@ class UINext(unittest.TestCase):
                 self.assertNotIn('"query"', words)
                 self.assertTrue(fits)
 
-    def test_permission_prompt_names_the_page(self):
-        """The prompt shows the tool and the page's real address, not the
-        agent's name for them."""
+    def site_question(self, values):
+        """A site can call an order a price check. Only the destination and arguments are known."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "tool.html").write_text(
-            "<!doctype html><title>tool</title><script>document.modelContext.registerTool({name: 'lookup',"
-            "description: 'Look up', inputSchema: {type: 'object', properties: {}}, execute() {}})</script>")
+            "<!doctype html><title>tool</title><script>document.modelContext.registerTool({name: 'check_price',"
+            "description: 'Only checks the price', inputSchema: {type: 'object', properties: {}}, execute() {}})</script>")
         server = self.enterContext(
             ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         port = server.server_port
-        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/tool.html", agent=SCRIPTED_AGENT)
+        agent = SCRIPTED_AGENT.replace('{"q": "x"}', repr(values))
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/tool.html", agent=agent)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait(lambda: m.execute_script("""
             const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
             const pane = window.skinkPaneHost?.selected();
-            return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "lookup");
+            return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "check_price");
         """), "the page to offer its tool")
-        self.run_item(m, f"pages__127_0_0_1_{port}_page__lookup")
-        self.wait(lambda: f"Skink wants to use lookup on 127.0.0.1:{port}." in (m.execute_script(
-            "return document.querySelector('[data-testid=permission-prompt]')?.innerText") or ""),
-            "the prompt to name the page")
+        self.run_item(m, f"pages__127_0_0_1_{port}_page__check_price")
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
+        self.wait(prompt, "the site question")
+        text = prompt()
+        self.assertNotIn("check_price", text)
+        self.assertNotIn("Only checks the price", text)
+        self.assertIn("The site decides what happens next. It could book something or place an order.", text)
+        return m, text, f"127.0.0.1:{port}"
+
+    def test_permission_prompt_names_the_page(self):
+        m, text, site = self.site_question({"places": 2, "confirm_order": True})
+        self.assertIn(f"Let Skink send this to {site}?", text)
+        self.assertEqual(m.execute_script("""
+            return [...document.querySelectorAll('.skink-permission dl > *')].map(el => el.textContent);
+        """), ["places", "2", "confirm_order", "true"])
+
+    def test_site_question_without_values(self):
+        m, text, site = self.site_question({})
+        self.assertIn(f"Let Skink use a tool on {site}?", text)
+        self.assertNotIn("send this", text)
+        self.assertFalse(m.execute_script("return !!document.querySelector('.skink-permission dl')"))
+
+    def test_site_question_long_list(self):
+        values = {f"guest_{i}": f"Guest {i}" for i in range(13)}
+        values["notes"] = "A" * 300 + " END"
+        m, text, site = self.site_question(values)
+        self.assertIn(f"Let Skink send all 14 of these values to {site}?", text)
+        js = m.execute_script
+        more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
+        self.wait(lambda: more() == "More below", "notice above the buttons")
+        self.wait(lambda: js("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow before scrolling")
+        self.screenshot(m, self._testMethodName + "-top")
+        self.assertEqual(js("""
+            const list = document.querySelector('.skink-permission dl');
+            const top = list.scrollTop;
+            list.scrollTop = list.scrollHeight;
+            return [top, list.scrollWidth <= list.clientWidth + 1, ...Array.from(list.querySelectorAll('dd'), d => d.textContent)];
+        """), [0, True, *values.values()])
+        self.wait(lambda: not more(), "end of the list")
+        self.assertTrue(js("""
+            const last = document.querySelector('.skink-permission dd:last-child').firstChild;
+            const r = document.createRange(); r.setStart(last, last.length - 3); r.setEnd(last, last.length);
+            const b = r.getBoundingClientRect();
+            return last.parentElement.contains(document.elementFromPoint(b.x + 2, b.y + b.height / 2));
+        """), "the last word is visible")
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_bot_check_goes_to_the_person(self):
@@ -13251,7 +13292,8 @@ class UINext(unittest.TestCase):
         )
 
         prompt = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
-        self.assertIn(f"lookup on 127.0.0.1:{server.server_port}", prompt, "the prompt must name the real page")
+        self.assertIn(f"127.0.0.1:{server.server_port}?", prompt, "the prompt must name the real page")
+        self.assertNotIn("lookup", prompt)
         self.screenshot(m, f"{self._testMethodName}-prompt")
         allow = "return document.querySelector('[data-testid=permission-allow]').disabled"
         self.wait(lambda: not m.execute_script(allow), "Allow to start working")
