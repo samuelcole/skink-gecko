@@ -350,7 +350,7 @@ test("words for a memory that changed elsewhere stay, and Cancel lets them go", 
   seen.all[0]!.shown = false;
   await memories.save(key(0), "Other words");
   assert.deepEqual([words(), state().rows[0]!.editing], [["Other words", "Memory 2", "Memory 3"], true]);
-  assert.match(state().rows[0]!.note, /had changed/);
+  assert.match(state().rows[0]!.note, /changed while you were editing/);
   memories.edit(key(0), false);
   assert.deepEqual(words(), ["Memory 2", "Memory 3"]);
 });
