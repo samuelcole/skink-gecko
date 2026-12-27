@@ -966,22 +966,27 @@ export function connect(window) {
     const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
-    const shown = visibleDocument(pane?.browser);
+    const turn = turns.get(session);
+    const browser = pane?.browser;
+    // A yes follows this task's document, never a replacement or a popup.
+    // The agent marks only the steps covered by that question, not a site's
+    // standing permission. A sensitive step still needs its own approval.
+    const page = webDocument(browser);
+    const finishAfterSwitch = several && order.finishAfterSwitch === true && !!page &&
+      turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser;
+    const shown = finishAfterSwitch ? page : visibleDocument(browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
     if (taken) return taken;
-    if (signal.aborted || turns.get(session)?.stopping) return { text: "Stopped", isError: true };
-    // With several at work, only on the page that's on show: the page looks
-    // again just before the step, as another task can be opened meanwhile.
-    if (several && window.skinkPaneHost?.selected() !== pane.browser) return result(false, "hidden");
+    if (signal.aborted || turn?.stopping) return { text: "Stopped", isError: true };
     // Its parts describe the page before this step.
     pane.outline = null;
     // Firefox takes what follows for the person's own doing. It's Skink's, so it
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
-    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, onShow: several }, signal);
+    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, finishAfterSwitch }, signal);
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
@@ -1993,6 +1998,8 @@ export function connect(window) {
       const turn = turns.get(asked.params?.sessionId);
       if (turn?.question?.id === msg.id) {
         if (stopHiddenQuestion(turn.session)) return;
+        turn.allowedOn = several && msg.result?.outcome?.optionId === "allow"
+          ? webDocument(turn.question.browser)?.global : null;
         turn.question = null;
       }
       pendingAgentRequests.delete(msg.id);

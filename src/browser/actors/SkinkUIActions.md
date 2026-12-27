@@ -94,6 +94,15 @@ as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
 record before opening a page again. On retries only, the host adds
 `_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
 its address or contents. Neither flag grants sharing or page permission.
+
+With `skink.tasks.several` on, the window asks for `_meta.skink.severalTasks`
+at `initialize`. The list runs a line per task only when the agent confirms it.
+A reply closing a question sets `_meta.skinkReply` so it goes ahead of waiting
+turns. The agent marks a page step the person said yes to with
+`_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
+on the same document and target. This does not set `approved`: a step needing a
+question of its own still needs one. A popup covering the page stops the step.
+
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

@@ -375,6 +375,16 @@ function landed(b, uri) {
 // to the new page. Beside the list, only the person opens pages.
 function show(browser) {
   if (browser.skinkTask !== null && !signInOf(browser) && signInOf(front.get(browser.skinkTask))) return render();
+  // Switching tasks leaves an approved step alone. Covering its page with
+  // another page in the same task (for example a popup) still stops it.
+  const previous = front.get(browser.skinkTask);
+  if (previous && previous !== browser) {
+    try {
+      previous.browsingContext?.currentWindowGlobal?.getActor("SkinkPage").sendAsyncMessage("Skink:ActStop", {});
+    } catch {
+      // The old document is gone.
+    }
+  }
   front.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
   const typing = typingIn(shown);
