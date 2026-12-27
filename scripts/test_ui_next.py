@@ -7147,7 +7147,8 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("""
             const button = document.querySelector('[data-testid=close-page]').getBoundingClientRect();
             const site = document.querySelector('.skink-bar-site').getBoundingClientRect();
-            return button.width >= 44 && button.height >= 44 && button.right <= site.left;
+            const open = document.querySelector('.skink-bar-open').getBoundingClientRect();
+            return button.width >= 44 && button.height >= 44 && button.right <= site.left && site.left - open.left >= 10;
         """))
         self.screenshot(m, "close-page-narrow")
         self.real_click(m, "[data-testid=close-page]")

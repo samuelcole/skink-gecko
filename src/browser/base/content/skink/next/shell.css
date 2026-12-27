@@ -3018,7 +3018,7 @@
 }
 
 [data-bar] :is(.skink-bar-site, .skink-bar-note) {
-  left: 48px;
+  left: 56px; /* 12px into the button that opens the bar, clear of its ring */
 }
 
 :root:not(#_) [data-bar="up"]:has(.skink-close-page) [data-testid="composer"] .skink-field {
