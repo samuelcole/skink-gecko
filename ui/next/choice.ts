@@ -7,7 +7,7 @@
 // state, not the component that shows it.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
-import { HOSTED_OTARI_ADDRESS, otariRequestApi } from "../src/skink/otari/otariAddress.ts";
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS, otariRequestApi, parseOtariAddress } from "../src/skink/otari/otariAddress.ts";
 
 export type Place = "local" | "otari" | "chatgpt";
 
@@ -42,7 +42,12 @@ export interface ChoiceState {
  * has now. The saved sign-in itself keeps the old address. */
 export function offeredServer(known: string[]): string {
   const last = known.at(-1);
-  return last ? new URL(otariRequestApi(last + "/api/v1")).origin : HOSTED_OTARI_ADDRESS;
+  if (!last) return HOSTED_OTARI_ADDRESS;
+  const parsed = parseOtariAddress(last);
+  if (!parsed.ok) return "";
+  const api = otariRequestApi(parsed.origin + (parsed.prefix ?? "/api/v1"));
+  const { origin } = new URL(api);
+  return !parsed.prefix || origin === HOSTED_OTARI_ADDRESS || origin === HOSTED_OTARI_EU_ADDRESS ? origin : api;
 }
 
 export class ModelChoice {

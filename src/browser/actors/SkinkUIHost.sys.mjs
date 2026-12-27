@@ -1843,16 +1843,20 @@ export function connect(window) {
 
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
-    const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const { otariServices, otariRequestApi, parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
     const otari = otariServices(async url => {
       closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
       job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
-    // The sign-in for this server, or one from before Otari's API moved here.
-    const find = apis => apis.find(api => new URL(api).host === hostOf(address)) ??
-      apis.find(api => new URL(otariRequestApi(api)).host === hostOf(address));
+    // An explicit API path names one sign-in. Only a bare server can
+    // resume a sign-in without knowing which prefix it used.
+    const parsed = parseOtariAddress(address);
+    const matches = api => parsed.ok && (parsed.prefix
+      ? api === parsed.origin + parsed.prefix
+      : new URL(api).host === hostOf(address));
+    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
     async function signIn() {
       try {
@@ -2150,7 +2154,12 @@ export function connect(window) {
         let problem = !!provider;
         try {
           const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
-          if (saved.destination) server = new URL(saved.destination).origin;
+          if (saved.destination) {
+            const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const url = new URL(saved.destination);
+            const parsed = parseOtariAddress(url.origin + url.pathname);
+            server = parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
+          }
           if (provider) online = await onlineRoute({ ...saved, provider });
           if (online) problem = false;
         } catch {
