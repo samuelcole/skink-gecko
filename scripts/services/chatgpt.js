@@ -4,7 +4,7 @@
 
 import { randomBytes, createHash, setTimeout } from "./gecko.js";
 import { pagePolicy, signInPage } from "../../ui/src/skink/signInPage.mjs";
-import { serveResponses } from "./responses.js";
+import { secondsToWait, serveResponses } from "./responses.js";
 
 const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
 const issuer = "https://auth.openai.com";
@@ -223,6 +223,7 @@ async function request(url, options, signal) {
   if (!res.ok) {
     const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
     const error = new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    if (res.status === 429) error.retryAfter = secondsToWait(res);
     error.status = res.status; // currentAccess reads this for a refused refresh
     throw error;
   }

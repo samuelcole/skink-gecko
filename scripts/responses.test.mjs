@@ -52,18 +52,19 @@ function service() {
     sent.push(one);
     return new Response(upstream);
   });
-  const ask = (body = { messages: [{ role: "user", content: "hi" }] }, key = made.gateway.key) => {
-    const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + key };
-    const out = [], answer = { status: 200, out };
-    let finish;
-    answer.finished = new Promise(resolve => { finish = resolve; });
-    handler(
-      { method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
-        bodyInputStream: new TextEncoder().encode(JSON.stringify(body)) },
-      { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });
-    return answer;
-  };
-  return { made, sent, ask };
+  return { made, sent, ask: (body, key) => askAt(made, body, key) };
+}
+/** What the agent sends to the service made last. */
+function askAt(made, body = { messages: [{ role: "user", content: "hi" }] }, key = made.gateway.key) {
+  const headers = { Host: "127.0.0.1:4100", Authorization: "Bearer " + key };
+  const out = [], answer = { status: 200, out };
+  let finish;
+  answer.finished = new Promise(resolve => { finish = resolve; });
+  handler(
+    { method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
+      bodyInputStream: new TextEncoder().encode(JSON.stringify(body)) },
+    { setStatusLine: (_, status) => { answer.status = status; }, processAsync() {}, setHeader() {}, finish, bodyOutputStream: out });
+  return answer;
 }
 const aborted = sent => sent.map(({ signal }) => signal.aborted);
 const done = one => {
@@ -108,6 +109,19 @@ test("signing out ends every request and each route's key, for good", async () =
   assert.equal(after.status, 200);
   done(sent[2]);
   await after.finished;
+});
+
+test("a refusal passes on how long ChatGPT asks to wait, and nothing else of its headers", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-27T12:00:00Z") });
+  for (const [header, wait] of [["7", 7], ["Sun, 27 Dec 2026 12:01:30 GMT", 90], ["999999", 86400], [null, undefined], ["0", undefined],
+    ["soon", undefined], ["-5", undefined], ["Sun, 27 Dec 2026 11:00:00 GMT", undefined]]) {
+    const made = serveResponses({ id: "one", model: "usual" }, async () =>
+      new Response("private words", { status: 429, headers: { "x-other": "private", ...(header && { "retry-after": header }) } }));
+    const answer = askAt(made);
+    await answer.finished;
+    const frame = JSON.parse(answer.out.join("").match(/^data: (.*)$/m)[1]);
+    assert.deepEqual(frame, { error: "ChatGPT unavailable", status: 429, ...(wait && { retryAfter: wait }) }, String(header));
+  }
 });
 
 test("only upstream data resets the wait, even past three minutes", async t => {

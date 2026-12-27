@@ -87,6 +87,14 @@ async function stream(response, write, resetIdle, fail) {
   }
 }
 
+/** Retry-After in whole seconds, a day at most: it's given as those or as a
+ * date. 0 if it isn't there, says nothing or is over. */
+export function secondsToWait(response) {
+  const given = response.headers.get("retry-after")?.trim() ?? "";
+  const seconds = /^\d+$/.test(given) ? Number(given) : /[a-z]/i.test(given) ? Math.ceil((Date.parse(given) - Date.now()) / 1000) : 0;
+  return seconds > 0 ? Math.min(seconds, 86400) : 0;
+}
+
 // The pinned agent speaks Chat Completions and keys history by endpoint.
 // Keep the port and opaque path per registration, rotate the local key every
 // launch, and never give the agent a ChatGPT credential.
@@ -144,21 +152,23 @@ export function serveResponses(account, send) {
     }, 1000);
     // A heartbeat may already have committed HTTP 200. Send just the
     // refusal status and the one recognized input error in the frame.
-    const fail = (status, tooLong = false) => {
+    // And how long to wait, if ChatGPT says so. Nothing else it says.
+    const fail = (status, tooLong = false, wait = 0) => {
       const frame = {error:"ChatGPT unavailable"};
       if (tooLong) frame.code = TOO_LONG;
       if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
+      if (wait) frame.retryAfter = wait;
       write("data: " + JSON.stringify(frame) + "\n\n");
     };
     send(asked, controller.signal, use.route).then(async response => {
       if (response.ok) return stream(response, write, resetIdle, fail);
       if (response.status === 400) return fail(400, await inputTooLong(response.body));
       response.body?.cancel().catch(() => {});
-      fail(response.status);
+      fail(response.status, false, secondsToWait(response));
     }).catch(error => {
       // Discovery can also be rate-limited. Its other errors say nothing
       // about this account: only the token exchange can refuse renewal.
-      fail(error?.status === 429 ? 429 : error?.refusalStatus);
+      fail(error?.status === 429 ? 429 : error?.refusalStatus, false, error?.retryAfter);
     })
       .finally(() => {
         clearTimeout(idle);
