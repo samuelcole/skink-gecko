@@ -79,6 +79,9 @@ function update(fn, signal) {
 }
 
 export const ChatGPT = {
+  // One entry for each sign-out under way, {account}, from any window. Nothing
+  // more is sent with that account.
+  leaving: new Set(),
   fetch: (url, options) => fetch(url, options),
   // `here` opens it in Skink's own window instead.
   open(url, here) {
@@ -149,6 +152,8 @@ export const ChatGPT = {
     return saved;
   },
   async signOut(id) {
+    const leaving = {account:id};
+    ChatGPT.leaving.add(leaving);
     return update(async data => {
       const account = data.accounts.find(a => a.id === id);
       requireValue(account?.tokens);
@@ -169,7 +174,7 @@ export const ChatGPT = {
       delete account.tokens;
       if (data.active === id) delete data.active;
       return revoked;
-    });
+    }).finally(() => ChatGPT.leaving.delete(leaving));
   },
   async models(account) {
     const {active} = await read();
@@ -184,11 +189,16 @@ export const ChatGPT = {
     const account = data.accounts.find(a => a.id === data.active);
     requireValue(account?.tokens);
     const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
-      const route = currentRoute();
-      requireValue(route?.provider === "ChatGPT" && route.account === account.id);
-      body.model = route.model;
+      const allowed = () => {
+        const route = currentRoute(account.id);
+        requireValue(route?.provider === "ChatGPT" && route.account === account.id &&
+          ![...ChatGPT.leaving].some(leaving => leaving.account === account.id));
+        return route;
+      };
+      allowed();
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
+      body.model = allowed().model; // signing out can have begun meanwhile
       const res = await ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
         headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
       // A late 401 must not undo a new sign-in. Even if saving fails,
