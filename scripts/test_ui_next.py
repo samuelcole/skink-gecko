@@ -13409,7 +13409,7 @@ class UINext(unittest.TestCase):
             }
         """, script_args=[server.api, yes])
 
-    def restart(self, m, extra_env=None):
+    def restart(self, m, extra_env=None, *, proxy=None):
         """Quit and start again with the old UI's choice in place. Marionette
         dismisses a prompt that is open when it attaches, so the app starts
         with no choice (user.js); the list is there at once regardless (no
@@ -13417,6 +13417,8 @@ class UINext(unittest.TestCase):
         it is attached."""
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True, extra_env=extra_env)
+        if proxy:
+            proxy.attach(lambda code, *args: m.execute_script(code, script_args=list(args)))
         composer = "[data-testid=add-input]"
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                   "the shell without a choice")
@@ -18107,9 +18109,10 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.sign_in(m, selected, chat.issues)
         self.sign_in(m, other, other.issues)
         self.choose_in_old_ui(m, selected)
-        m = self.restart(m)
-        hosted.attach(js)  # a release's user.js resets the proxy on startup
+        m = self.restart(m, proxy=hosted)  # before the saved model is checked
         self.wait_agent_ready(m)
+        if host:
+            self.wait(lambda: js("return JSON.parse(Services.prefs.getStringPref('skink.agent.gateway')).checked"), "the startup check")
         task = "What rhymes with purple?"
         self.run_item(m, task)
         if not host:
@@ -18152,8 +18155,9 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             return ([(host or 'custom', r['path']) for r in chat.requests] +
                     [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
         first = [(host or 'custom', '/v1/chat/completions')]
-        if not host:
-            first.append(('other', '/v1/models'))
+        lookup = ([(host, '/api/v1/models'), (host, '/api/v1/catalog/models/mistralai/mistral-large-4')]
+                  if host else [('custom', '/v1/models')])
+        first.extend(lookup if host else [('other', '/v1/models')])
         for cancel in ('escape', 'button', 'back', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
@@ -18183,7 +18187,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
         self.wait_agent_ready(m)
         print("After Connect", requests(), flush=True)
-        self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
+        self.assertCountEqual(requests(), first + lookup)
 
     def test_otari_credit_refusal(self):
         server = self.stand_in(Scripted)
