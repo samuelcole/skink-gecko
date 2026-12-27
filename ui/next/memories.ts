@@ -15,7 +15,8 @@ export interface MemoriesHost {
   /** null while Skink's AI, and its memory with it, isn't running. An edit
    * fails then. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
-  /** The new memory, or null when the old one had changed or gone. */
+  /** The new memory, also when an earlier try had saved these words and its
+   * answer was lost. Null when the old one had changed or gone. */
   edit(id: string, words: string): Promise<Memory | null>;
 }
 
@@ -25,7 +26,6 @@ export interface MemoryRow {
   memory: Memory;
   /** New words that aren't saved yet, shown in place of the old ones. */
   draft: string | null;
-  attemptedAt?: number;
   /** The memory changed or went elsewhere, so they can't be saved. */
   stale: boolean;
   editing: boolean;
@@ -197,7 +197,9 @@ export class Memories {
   /** What the service gave, with the kept rows where they belong. */
   #merge(memories: Memory[], unsaved: MemoryRow[]): MemoryRow[] {
     const kept = [...this.#kept(), ...unsaved];
-    const rows = this.#rows(memories).map(row => kept.find(one => one.memory.id === row.memory.id) ?? row);
+    // One that's still there keeps its key, and with it the keyboard.
+    const rows = this.#rows(memories).map(row => kept.find(one => one.memory.id === row.memory.id) ??
+      { ...row, key: this.#state.rows.find(one => one.memory.id === row.memory.id)?.key ?? row.key });
     for (const row of kept.filter(one => !rows.includes(one))) {
       const at = rows.findIndex(one => (one.memory.provenance?.at ?? "") <= (row.memory.provenance?.at ?? ""));
       rows.splice(at < 0 ? rows.length : at, 0, row);
@@ -234,15 +236,6 @@ export class Memories {
     }
   }
 
-  /** An edit can be saved though its answer never came. Then the old memory has
-   * left the list, and these words are in it, written there. */
-  async #written(old: Memory, words: string, since: number): Promise<Memory | undefined> {
-    if ((await this.#listed(old).catch(() => null)) !== false) return undefined;
-    const found = await this.#find(words, one => one.content === words && one.provenance?.chat_id === "settings" &&
-      Date.parse(one.provenance.at ?? "") >= since).catch(() => null);
-    return found && found !== "none" ? found : undefined;
-  }
-
   async more(): Promise<void> {
     const { more, adding, query } = this.#state;
     if (!more || adding || this.#reading) return;
@@ -259,12 +252,12 @@ export class Memories {
   /** `editing` false gives the old words back. */
   edit(key: number, editing = true): void {
     if (this.#state.rows.some(row => row.key === key && row.stale)) this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
-    else this.#change(key, { editing, draft: null, attemptedAt: undefined, note: "" });
+    else this.#change(key, { editing, draft: null, note: "" });
     if (!editing && this.#state.query.trim()) void this.#read();
   }
 
   type(key: number, draft: string): void {
-    this.#change(key, { draft, attemptedAt: undefined });
+    this.#change(key, { draft });
   }
 
   async save(key: number, words: string): Promise<void> {
@@ -272,15 +265,11 @@ export class Memories {
     if (!row) return;
     if (!words.trim() || words === row.memory.content) return this.edit(key, false);
     if (characters(words) > MEMORY_LIMIT) return this.#change(key, { draft: words, note: `That’s too long. ${MEMORY_LIMIT.toLocaleString()} characters is the most.` });
-    // A retry can find the first save if its reply and the immediate reread both failed.
-    const attemptedAt = row.draft === words && row.attemptedAt !== undefined ? row.attemptedAt : Date.now();
-    const saving = { ...row, busy: true, editing: false, note: "", draft: words, attemptedAt };
+    const saving = { ...row, busy: true, editing: false, note: "", draft: words };
     const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
     this.#change(key, saving);
     // undefined when it failed, null when the old one had changed or gone.
-    const answer = await this.#host.edit(row.memory.id, words).catch(() => undefined);
-    const memory = answer === null && row.attemptedAt === undefined ? null
-      : answer ?? (await this.#written(row.memory, words, attemptedAt)) ?? answer;
+    const memory = await this.#host.edit(row.memory.id, words).catch(() => undefined);
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
       if (memory !== undefined) return;
@@ -290,9 +279,12 @@ export class Memories {
     }
     if (memory === undefined) return this.#change(key, failed);
     if (memory) {
-      // A reading during the save may have found the new words already.
+      // A reading during the save may have found the new words already. With
+      // other words being typed there, that row stays and this one goes.
+      if (this.#state.rows.some(one => one.key !== key && one.memory.id === memory.id && (one.editing || one.busy)))
+        return this.#set({ rows: this.#state.rows.filter(one => one.key !== key) });
       this.#set({ rows: this.#state.rows.filter(one => one.key === key || one.memory.id !== memory.id) });
-      return this.#change(key, { memory, draft: null, attemptedAt: undefined, busy: false });
+      return this.#change(key, { memory, draft: null, busy: false });
     }
     // As when it was forgotten in a task.
     this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });

@@ -16393,6 +16393,67 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: shown() == "" and "Errand number 5" in words(), "the list, with nothing pressed")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_settings_a_correction_whose_answer_was_lost(self):
+        """Saved though Skink never heard so: the row says it's saved, at once
+        or with the next try. Another memory in the same words is left alone,
+        with what's being typed in it. Forgotten since, the words typed stay."""
+        said = lambda n, words: {"id": f"m{n}", "content": words, "checked": True, "provenance": {
+            "source": "user_turn", "chat_id": "a", "at": f"2026-11-0{n + 1}T12:00:00Z", "site": None}}
+        kept = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={
+            kept: [said(0, "Likes oak."), said(1, "Likes elm."), said(2, "Likes cedar.")]})
+        self.wait_agent_ready(m)
+        stored = lambda: json.loads((self.data_root / kept).read_text())
+        beside = next(self.data_root.rglob("python3.12")).with_name
+        rows = lambda: m.execute_script("""
+            return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
+              row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, !!row.querySelector("textarea"),
+              row.querySelector("[role=alert]").innerText]);""")
+        row = lambda n, part: f"[data-testid=memory]:nth-child({n}) {part}"
+
+        def reword(n, words):
+            self.real_click(m, row(n, "button:first-of-type"))
+            self.wait(lambda: rows()[n - 1][1], "the words to open")
+            m.execute_script("document.querySelector(arguments[0]).select()", script_args=[row(n, "textarea")])
+            self.real_type(m, row(n, "textarea"), words)
+
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "memories")[2], "what Skink remembers to be counted", timeout=60)
+        self.real_click(m, "[data-testid=settings-memories] button")
+        self.wait(lambda: len(rows()) == 3, "the memories")
+
+        beside("unsaid").touch()
+        reword(3, "Likes ash." + Keys.ENTER)
+        self.wait(lambda: len(stored()) == 4, "it to be saved")
+        self.wait(lambda: rows()[2] == ["Likes ash.", False, ""], "the row to say so")
+
+        # Nothing can be asked just then. Meanwhile the first row, which has the
+        # same words, is being changed.
+        beside("unsaid").write_text("refuse")
+        reword(2, "Likes cedar." + Keys.ENTER)
+        self.wait(lambda: rows()[1][2] == "Skink couldn’t save this. Try again.", "that nothing is known")
+        self.assertEqual(len(stored()), 5)
+        beside("refuse").unlink()
+        reword(1, "Likes cedar and pine")
+        self.real_type(m, row(2, "textarea"), "x" + Keys.BACKSPACE + Keys.ENTER)
+        self.wait(lambda: rows()[1] == ["Likes cedar.", False, ""], "the next try to find it saved")
+        self.assertEqual(rows()[0], ["Likes cedar and pine", True, ""])
+        self.assertEqual(len(stored()), 5, "it was saved twice")
+        self.screenshot(m, self._testMethodName)
+        self.real_type(m, row(1, "textarea"), Keys.ESCAPE)
+
+        beside("unsaid").write_text("refuse")
+        reword(3, "Likes birch." + Keys.ENTER)
+        self.wait(lambda: rows()[2][2] == "Skink couldn’t save this. Try again.", "that nothing is known")
+        beside("gone").touch()
+        beside("refuse").unlink()
+        self.real_type(m, row(3, "textarea"), Keys.ENTER)
+        self.wait(lambda: any("had changed since" in one[2] for one in rows()), "why it can't be saved")
+        [late] = [one for one in rows() if one[2]]
+        self.assertEqual(late[:2], ["Likes birch.", True], "what was typed is still there")
+        self.assertEqual(len(stored()), 6)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_settings_memories_an_online_ai_isnt_given(self):
         """With Otari in use, the list says which memories it isn't given. The
         AI on this computer has them all, so there's nothing to say."""

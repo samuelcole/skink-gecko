@@ -2549,7 +2549,20 @@ export function connect(window) {
         const provenance = { source: "user_turn", chat_id: "settings", at: new Date().toISOString(), site: null, fragment: null };
         const answer = callMemoryList("memory_edit", { id, content }, { "skink/provenance": provenance });
         check(answer);
-        return (await answer).memory;
+        let failure = null;
+        try {
+          const { memory } = await answer;
+          if (memory) return memory;
+        } catch (error) {
+          failure = error;
+        }
+        // This try, or one before it, can have been saved though its answer was
+        // lost. What replaced this very memory tells: other memories can have
+        // the same words. Only the host looks this up.
+        const now = (await callMemoryList("memory_list", { current_of: id, limit: 1 })?.catch(() => null))?.memories?.[0];
+        if (now && now.id !== id) return now.content === content ? now : null;
+        if (failure) throw failure;
+        return null;
       }
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);

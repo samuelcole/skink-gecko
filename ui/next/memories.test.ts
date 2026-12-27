@@ -209,6 +209,19 @@ test("cancelling an edit removes a row kept only for the draft", async () => {
   assert.deepEqual(words(), ["Memory 4"]);
 });
 
+test("cancel keeps the same Edit button when the search still matches", async () => {
+  const { memories, key } = setup();
+  memories.open();
+  await settled();
+  memories.search("Memory 2");
+  await settled();
+  const row = key(0);
+  memories.edit(row);
+  memories.edit(row, false);
+  await settled();
+  assert.equal(key(0), row);
+});
+
 test("a retry tick does not discard a slow successful retry", async () => {
   const { memories, host, state } = setup();
   const list = host.list;
@@ -313,34 +326,45 @@ test("words for a memory that changed elsewhere stay, and Cancel lets them go", 
   assert.deepEqual(words(), ["Memory 2", "Memory 3"]);
 });
 
-test("words that were saved though the answer was lost aren't called unsaved", async () => {
-  const written = (memory: Memory) => { memory.provenance = { ...memory.provenance!, chat_id: "settings", at: new Date().toISOString() }; return memory; };
-  // Found at once, or, when the list can't be read just then, with the next try.
-  for (const down of [false, true]) {
-    let lost = true;
-    const { memories, host, words, key, state } = setup();
-    const { edit, list } = host;
-    host.edit = async (id, text) => {
-      const memory = await edit(id, text);
-      if (!lost) return memory;
-      written(memory!);
-      if (down) host.list = async () => { throw new Error("starting"); };
-      throw new Error("the service ended");
-    };
-    memories.open();
-    await settled();
-    memories.edit(key(1));
-    await memories.save(key(1), "Other words");
-    if (down) {
-      assert.equal(state().rows[1]!.note, "Skink couldn’t save this. Try again.");
-      host.list = list;
-      lost = false;
-      await memories.save(key(1), "Other words");
-    }
-    const row = state().rows.find(one => one.memory.content === "Other words")!;
-    assert.deepEqual([row.memory.id, row.draft, row.editing, row.note], ["new-1", null, false, ""]);
-    assert.equal(words().filter(one => one === "Other words").length, 1);
-  }
+test("words that were saved though the answer was lost are there with the next try", async () => {
+  let lost = true;
+  const { memories, host, words, key, state } = setup();
+  const { edit } = host;
+  let saved: Memory | null = null;
+  host.edit = async (id, text) => {
+    if (!lost) return saved; // the host finds what replaced it
+    saved = await edit(id, text);
+    throw new Error("the service ended");
+  };
+  memories.open();
+  await settled();
+  const row = key(1);
+  memories.edit(row);
+  await memories.save(row, "Other words");
+  assert.equal(state().rows[1]!.note, "Skink couldn’t save this. Try again.");
+  // Typing on and back again changes nothing.
+  memories.type(row, "Other words!");
+  memories.type(row, "Other words");
+  memories.search("Other");
+  await settled();
+  assert.equal(words().length, 2, "the saved one, and the row that's still open");
+  lost = false;
+  await memories.save(row, "Other words");
+  const [only] = state().rows;
+  assert.deepEqual([words(), only!.key, only!.memory.id, only!.draft, only!.editing, only!.note], [["Other words"], row, "new-1", null, false, ""]);
+});
+
+test("a save that turns out to be another row's memory leaves the words being typed there", async () => {
+  const { memories, host, seen, state, key } = setup();
+  memories.open();
+  await settled();
+  const [first, second] = [key(0), key(1)];
+  memories.edit(first);
+  memories.type(first, "half a correction");
+  host.edit = async () => seen.all[0]!.memory;
+  await memories.save(second, "Memory 1");
+  assert.ok(!state().rows.some(row => row.key === second));
+  assert.equal(state().rows.find(row => row.key === first)!.draft, "half a correction");
 });
 
 test("the same words that were said in a task aren't taken for the saved ones", async () => {
@@ -363,6 +387,29 @@ test("a save that failed isn't taken for another memory with the same words", as
   memories.edit(key(1));
   await memories.save(key(1), "Other words");
   assert.deepEqual([state().rows[1]!.memory.id, state().rows[1]!.note], ["2", "Skink couldn’t save this. Try again."]);
+});
+
+test("a failed retry cannot take a later correction or its draft", async () => {
+  let lost = true;
+  const { memories, seen, state, key } = setup({ edit: async () => {
+    if (lost) throw new Error("no answer");
+    return null;
+  } });
+  memories.open();
+  await settled();
+  const row = key(1);
+  memories.edit(row);
+  await memories.save(row, "cedar");
+  const other = seen.all[0]!.memory;
+  other.content = "cedar";
+  other.provenance = { ...other.provenance!, chat_id: "settings", at: new Date().toISOString() };
+  memories.edit(key(0));
+  memories.type(key(0), "a second correction");
+  seen.all[1]!.shown = false;
+  lost = false;
+  await memories.save(row, "cedar");
+  assert.ok(state().rows.some(one => one.stale));
+  assert.ok(state().rows.some(one => one.draft === "a second correction"));
 });
 
 test("a stale save cannot take a different row with the same words", async () => {

@@ -31,6 +31,17 @@ def view(memory):
 
 def person_list(name, args, meta):
     shown = lambda memory: not any(memory.get(why) for why in ("forgotten", "replaced", "request"))
+    gone = Path(__file__).with_name("gone")
+    if gone.exists():  # the newest was forgotten in a task just now
+        gone.unlink()
+        memories[-1]["forgotten"] = True
+    if name == "memory_list" and "current_of" in args:
+        # What replaced it, however often. For the host alone.
+        now = next((m for m in memories if m["id"] == args["current_of"]), None)
+        while now and now.get("replaced"):
+            now = next((m for m in memories if m["id"] == now["replaced"]), None)
+        found = [view(now)] if now and shown(now) else []
+        return {"memories": found, "total": len(found), "more": False}
     if name == "memory_list":
         newest = memories[::-1]
         start = next((i + 1 for i, m in enumerate(newest) if m["id"] == args["after"]), len(newest)) if "after" in args else 0
@@ -44,8 +55,8 @@ def person_list(name, args, meta):
         return {"memory": None}
     if args["content"] == memory["content"]:
         return {"memory": view(memory)}
-    memory["replaced"] = True
-    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], "edited": True})
+    memory["replaced"] = f"m{len(memories)}"
+    memories.append({"id": memory["replaced"], "content": args["content"], "provenance": meta["skink/provenance"], "edited": True})
     save()
     return {"memory": view(memories[-1])}
 
@@ -90,6 +101,13 @@ for line in lines():
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)
             continue
         result = {"content": [], "structuredContent": person_list(params["name"], params["arguments"], params.get("_meta", {}))}
+        # Saved, but its answer is lost. With "refuse" in it, so is what follows.
+        unsaid = Path(__file__).with_name("unsaid")
+        if params["name"] == "memory_edit" and unsaid.exists():
+            if unsaid.read_text() == "refuse":
+                Path(__file__).with_name("refuse").touch()
+            unsaid.unlink()
+            result = {"isError": True, "content": []}
     elif method == "tools/call":
         if params["name"] == "retain":
             # Keeps the message's turn going, for checks of what waits for it.
