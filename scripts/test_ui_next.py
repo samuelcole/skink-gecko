@@ -16409,6 +16409,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
               row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, !!row.querySelector("textarea"),
               row.querySelector("[role=alert]").innerText]);""")
+        # Not while it still says it's being saved.
+        settled = lambda n: m.execute_script("return document.querySelector(arguments[0])?.innerText ?? ''",
+            script_args=[f"[data-testid=memory]:nth-child({n}) div > span"]).startswith("You wrote this on ")
         row = lambda n, part: f"[data-testid=memory]:nth-child({n}) {part}"
 
         def reword(n, words):
@@ -16425,7 +16428,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         beside("unsaid").touch()
         reword(3, "Likes ash." + Keys.ENTER)
         self.wait(lambda: len(stored()) == 4, "it to be saved")
-        self.wait(lambda: rows()[2] == ["Likes ash.", False, ""], "the row to say so")
+        self.wait(lambda: settled(3) and rows()[2] == ["Likes ash.", False, ""], "the row to say so")
 
         # Nothing can be asked just then. Meanwhile the first row, which has the
         # same words, is being changed.
@@ -16436,7 +16439,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         beside("refuse").unlink()
         reword(1, "Likes cedar and pine")
         self.real_type(m, row(2, "textarea"), "x" + Keys.BACK_SPACE + Keys.ENTER)
-        self.wait(lambda: rows()[1] == ["Likes cedar.", False, ""], "the next try to find it saved")
+        self.wait(lambda: settled(2) and rows()[1] == ["Likes cedar.", False, ""], "the next try to find it saved")
         self.assertEqual(rows()[0], ["Likes cedar and pine", True, ""])
         self.assertEqual(len(stored()), 5, "it was saved twice")
         self.screenshot(m, self._testMethodName)
