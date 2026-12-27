@@ -18,12 +18,10 @@ pnpm install --frozen-lockfile
 pnpm --filter @aaif/goose-acp-client run build
 cd desktop
 pnpm run i18n:compile
-node ../../../scripts/services/build.mjs "$ff/browser/actors/SkinkServices.sys.mjs"
 node ../../../scripts/renderer/build.mjs "$out"
 
-# The new UI's own bundle (behind skink.ui.next), entirely separate
-# from the goose-derived build above: ui/vite.config.ts resolves nothing
-# from ./goose, so this never touches it.
+# The services and new window use ui/'s locked dependencies. Only the
+# old window's linked-site apps need a template from the pinned checkout.
 cd "$repo/ui"
 # Reinstall when package.json or the lockfile changed since the last
 # successful install (a content stamp, not file times: a failed npm ci
@@ -33,5 +31,7 @@ if [ "$(cat node_modules/.skink-install 2>/dev/null)" != "$stamp" ]; then
   npm ci
   echo "$stamp" > node_modules/.skink-install
 fi
+node ../scripts/services/build.mjs "$ff/browser/actors/SkinkServices.sys.mjs" \
+  "$repo/goose/crates/goose/src/acp/templates/mcp_app_proxy.html"
 # Its own folder, emptied by each build; shell.xhtml sits beside it.
 npm run build -- --outDir "$next_out/bundle"
