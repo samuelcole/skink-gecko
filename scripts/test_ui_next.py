@@ -6261,6 +6261,21 @@ class UINext(unittest.TestCase):
         self.assertEqual([(urlsplit(r["path"]).path, r["key"] == "Bearer first-key")
                           for r in server.requests], [("/v1/models", True)])
 
+    def test_replacing_an_expired_sign_in_keeps_the_chosen_scheme(self):
+        server = self.stand_in()
+        server.issues = "replacement"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, SimpleNamespace(api=server.api.replace("http:", "https:")), "other-key")
+        self.sign_in(m, server, "expired", use="chat")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
+        self.wait(lambda: paths().count("/v1/models") == 2 or m.execute_script(
+            "return !!document.querySelector('[data-testid=choice-error]')"), "replacement or refusal")
+        self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke", "/v1/oauth/apps/authorize",
+                                   "/v1/oauth/apps/token", "/v1/models"])
+
     def test_startup_otari_addresses(self):
         m = self.run_app(ui_next=True)
         self.wait_agent_ready(m)

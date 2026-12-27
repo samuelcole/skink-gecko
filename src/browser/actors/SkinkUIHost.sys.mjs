@@ -1882,7 +1882,7 @@ export function connect(window) {
         const had = find(apis);
         // Keep the warning for a sign-in under the other scheme, but only
         // when there's no exact match. Never try that sign-in instead.
-        if (!had && explicit) {
+        if (!again && !had && explicit) {
           const other = apis.map(api => new URL(api)).find(url => url.host === hostOf(chosenOrigin) && url.pathname === explicit);
           if (other) checkOrigin(other.origin);
         }
