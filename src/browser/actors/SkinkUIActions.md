@@ -46,9 +46,22 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `chooseProvider`, `cancelModel`, `chatModel`,
+`pane.place`, `pane.close`, `pane.point`, `chooseProvider`, `cancelModel`, `chatModel`,
 `otari.chatServers`, `permissions.load` and `permissions.save`; every other action
 still rejects with `"<action>" is not available in the new UI yet`.
+Here `pane.point` is a click on a passage under an answer, and its `target` is
+`{text, url?, site?}`. The agent supplies `_meta.skink.passage` for an exact
+match to the words it asked to mark. It drops fragments and omits the entire
+URL when there's a query. A pop-up in front prevents the click from navigating
+the page behind it. If the task's page is the passage's (the same address
+without "?" and "#", or the same site when it has no `url`), the words are marked
+there. Otherwise `url` is opened in the task's own pane first. It answers
+`"notFound"` if the words aren't all there, `"many"` if they're there more than
+once, and `"cantOpen"` if there's no `url` to open, the page doesn't open or it
+leads to another site. Then nothing new is marked, and the last mark stays.
+A later quotation click in the task, or leaving the task, ends one
+that's still loading with `"stale"`. The person asked for it, so it needs no
+agent and no question, and the page is theirs afterwards, as after any click in it.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
 short-lived `--setup` process — never through this host's own, much smaller
@@ -317,7 +330,7 @@ All but `relay.active` (see below) take `session` as their first argument.
 | `pane.prepare` | `origin`, `ref`, `batchId` | `boolean` | Highlights the next queued action's target. |
 | `pane.act` | `origin`, `step`, `batchId` | `{ok:true} \| {ok:false, reason}` | `step` must match the prepared action exactly. |
 | `pane.navigation` | — | `{url, text}` | |
-| `pane.point` | `target` (`{ref} \| {text}`), `origin` | `{ok:true} \| {ok:false, reason}` | |
+| `pane.point` | `target` (`{ref} \| {text}`; the new UI's is above), `origin` | `{ok:true} \| {ok:false, reason}` | |
 | `pane.callTool` | `binding`, `id`, `name`, `input` | `{text, isError?}` | Requires a current permissions check; `binding` must match the page's current tool binding. |
 
 `PageInfo` is `{url, title, canGoBack, status?, shown?}`.

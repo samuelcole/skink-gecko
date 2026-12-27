@@ -14,7 +14,7 @@
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Component, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
-import { SkinkWireClient, type ShareAsked } from "../src/wire/client.ts";
+import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
@@ -32,14 +32,14 @@ import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
-import type { AcpClient, Item, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
+import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
 import type { TaskView, TurnView } from "../src/agent/task.ts";
-import { initialTaskView, takingUp } from "../src/agent/task.ts";
+import { initialTaskView, takingUp, turnPassages } from "../src/agent/task.ts";
 
 // Plain, short, for someone who isn't a developer, and never "agent".
 // "unavailable" shows CANT_START only when boot.ts passed no message of its
@@ -351,7 +351,52 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
-function Turn({ turn, doing, waitingOn, onLink }: { turn: TurnView; doing?: string; waitingOn?: string; onLink: (url: string) => void }) {
+/** What a click on a passage came to, when it can't be shown. */
+const NOT_SHOWN = {
+  notFound: "No longer on the page",
+  many: "On the page more than once",
+  cantOpen: "Couldn’t open the page",
+};
+
+/** The page's own words, and a way back to them. A click can always be tried
+ * again, so it's never disabled. */
+function Quote({ passage, onPoint }: { passage: Passage; onPoint: (passage: Passage) => Promise<PointOutcome> }) {
+  const [problem, setProblem] = useState<keyof typeof NOT_SHOWN | null>(null);
+  // Emptied by the click, so the same words said twice are heard twice.
+  const [said, setSaid] = useState("");
+  const latest = useRef(0);
+  const line = problem ? NOT_SHOWN[problem] : passage.site ?? "";
+
+  function click() {
+    const mine = ++latest.current;
+    setSaid("");
+    const land = (next: keyof typeof NOT_SHOWN | null) => {
+      if (latest.current !== mine) return;
+      setProblem(next);
+      setSaid(next ? NOT_SHOWN[next] : "");
+    };
+    // "stale": the person has moved on, which is no problem with the passage.
+    onPoint(passage).then(done => land(done.ok || done.reason === "stale" ? null : done.reason), () => land("cantOpen"));
+  }
+
+  return (
+    <>
+      <button type="button" data-testid="quote" className="skink-quote" onClick={click}>
+        <span data-testid="quote-words">“{passage.text}”</span>
+        <span data-testid="quote-site" className="skink-quote-site">{line}</span>
+      </button>
+      <span className="skink-visually-hidden" aria-live="polite">{said}</span>
+    </>
+  );
+}
+
+function Turn({ turn, doing, waitingOn, onLink, onPoint }: {
+  turn: TurnView;
+  doing?: string;
+  waitingOn?: string;
+  onLink: (url: string) => void;
+  onPoint: (passage: Passage) => Promise<PointOutcome>;
+}) {
   // Asked to open an address, an answer that only repeats it says nothing.
   const asked = onlyAddress(turn.question ?? "");
   const repeats = asked !== null && onlyAddress(turn.text ?? "") === asked;
@@ -363,6 +408,7 @@ function Turn({ turn, doing, waitingOn, onLink }: { turn: TurnView; doing?: stri
           <Markdown text={turn.text} onLink={onLink} />
         </div>
       )}
+      {turnPassages(turn).map(passage => <Quote key={JSON.stringify([passage.text, passage.site, passage.url])} passage={passage} onPoint={onPoint} />)}
       {(doing || turn.toolCalls.length > 0) && <Steps calls={turn.toolCalls} doing={doing} asking={waitingOn} />}
     </li>
   );
@@ -381,6 +427,7 @@ function Transcript({
   doing,
   onTakeBack,
   onLink,
+  onPoint,
 }: {
   view: TaskView;
   /** What you asked, until Skink has it. */
@@ -393,6 +440,7 @@ function Transcript({
   doing: string | undefined;
   onTakeBack: () => void;
   onLink: (url: string) => void;
+  onPoint: (passage: Passage) => Promise<PointOutcome>;
 }) {
   return (
     <div data-testid="transcript" className="skink-transcript">
@@ -405,7 +453,7 @@ function Transcript({
         {view.turns.map((turn, index) => (
           // Turns have no id of their own on the wire; position is stable
           // for a view that only ever appends or edits its own last turn.
-          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} />
+          <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} onPoint={onPoint} />
         ))}
         {asking && (
           <li data-testid="turn">
@@ -1639,10 +1687,17 @@ function Conversation({
     reading.current = { up: bar ? up : null, earlier, news };
   }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const pages = pagesOf(item);
   const openLink = useCallback((url: string) => {
     setUp(false);
     void wire.links.open(url).catch(() => {});
   }, [wire]);
+  // In a narrow window the page comes up only if there's something to see on it.
+  const goTo = useCallback(async (passage: Passage) => {
+    const done = await wire.panes.point(pages, { ...passage }, "");
+    if (done.ok) setUp(false);
+    return done;
+  }, [wire, pages]);
   const putAway = useCallback(() => {
     setUp(false);
     setEarlier(false);
@@ -1782,7 +1837,7 @@ function Conversation({
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
-          }} onLink={openLink} />
+          }} onLink={openLink} onPoint={goTo} />
           <div className="skink-item-head">
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={countsUp(id, state, notStarted) ? "off" : "polite"}>
               {/* The last step already says it, and a question speaks for itself. */}

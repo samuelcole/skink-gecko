@@ -7,6 +7,7 @@ parity.py runs these too. Each uses local pages and a stand-in search service.
 
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -103,6 +104,20 @@ class Journeys(UINext):
             self.assertEqual(self.page(m), url, f"Walden must stay open: {steps}")
             self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1, steps)
 
+        # The agent only keeps an exact quotation. Record the argument as well
+        # as the actual selection so a missing button can be diagnosed.
+        m.execute_script("""
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage');
+            const send = actor.sendQuery;
+            window.points = [];
+            actor.sendQuery = function(name, data) {
+                const result = send.call(this, name, data);
+                if (name === 'Skink:Point' && !data.requireWhole) {
+                    result.then(r => { if (r?.ok) window.points.push(data.quote); }, () => {});
+                }
+                return result;
+            };
+        """)
         answer, steps = self.ask(m, "What does Thoreau mean by sucking out all the marrow of life?")
         self.screenshot(m, f"{self._testMethodName}-passage")
         with self.subTest("answered from the open page"):
@@ -117,7 +132,21 @@ class Journeys(UINext):
                 self.wait(marked, "the passage, highlighted and in view")
             except AssertionError as error:
                 self.fail(f"{error}: {self.highlight(m, '#woods')} after {answer!r}")
-            print("highlighted:", self.highlight(m, "#woods")["words"])
+            print("asked to mark:", m.execute_script('return window.points'),
+                  "highlighted:", self.highlight(m, "#woods")["words"])
+
+        with self.subTest("return to the passage from the answer"):
+            quotes = self.passages(m)
+            matches = [i for i, (words, _) in enumerate(quotes) if "marrow" in words.lower()]
+            self.assertTrue(matches, quotes)
+            tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+            time.sleep(0.6)  # Let the initial scroll settle before moving away.
+            self.ui_in_pane(m, tab, "scrollTo(0, 0)")
+            self.wait(lambda: not self.highlight(m, "#woods")["inView"], "the passage out of view")
+            self.click_passage(m, matches[0])
+            self.wait(marked, "the quotation to bring the highlighted passage back")
+            still_reading(steps)
+            self.screenshot(m, f"{self._testMethodName}-returned")
 
         answer, steps = self.ask(m, "Is he saying we should do more things, or fewer?")
         with self.subTest("follow-up"):
