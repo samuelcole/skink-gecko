@@ -213,6 +213,7 @@ export async function startAgent(model, gateway, options = {}) {
       // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own
       // startup and memory notice are untouched by this option.
       ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteGuides", false) ? { SKINK_SITE_GUIDES: "1" } : {}),
     },
   });
   onSpawn?.(proc);
