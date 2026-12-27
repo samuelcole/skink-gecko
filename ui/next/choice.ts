@@ -22,8 +22,10 @@ export interface SignIn {
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean | "cancelled">;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean | "cancelled">;
   cancel(place: Place): void;
+  /** What to ask before anything goes to this Otari server, if anything. */
+  unsure?(address: string): Promise<string | null>;
   /** There's a model to use from here on: the choice with this number. */
   ready?(number: number): void;
   /** There won't be another model after all. */
@@ -58,6 +60,7 @@ export class ModelChoice {
   #answer: PromiseWithResolvers<boolean> | null = null;
   #forTasks = false;
   #at: SignIn | null = null;
+  #unmarked: string | null = null;
   // Changes with each attempt, so a cancelled one can't report back.
   #attempt = 0;
 
@@ -110,6 +113,12 @@ export class ModelChoice {
     return this.#at;
   }
 
+  /** Otari's server, when the last try found no AI there that's marked as
+   * storing nothing; `error` says so. A yes is `choose` with `anyway`. */
+  get unmarked(): string | null {
+    return this.#unmarked;
+  }
+
   /** Asks because the person wants to change it, not because a task needs
    * it. A download that failed says why here. */
   change(at: SignIn | null = null): void {
@@ -118,11 +127,23 @@ export class ModelChoice {
     this.#set({ asking: true });
   }
 
-  /** `address` is Otari's server. */
-  async choose(place: Place, address?: string): Promise<void> {
+  /** Connects to an Otari server, unless it's one to ask about first. Then
+   * it returns what to ask, and nothing has gone there. */
+  async connect(address: string): Promise<string | null> {
+    const attempt = this.#attempt;
+    const question = (await this.#host.unsure?.(address).catch(() => null)) ?? null;
+    if (attempt !== this.#attempt) return null; // closed meanwhile
+    if (question) this.#set({ error: null });
+    else void this.choose("otari", address);
+    return question;
+  }
+
+  /** `address` is Otari's server. `anyway` is a yes to one asked about. */
+  async choose(place: Place, address?: string, anyway?: true): Promise<void> {
     if (this.#state.working) return;
     const attempt = ++this.#attempt;
     this.#at = null;
+    this.#unmarked = null;
     this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
     // a page in this window, so for those the question goes. ChatGPT's goes when
@@ -130,14 +151,17 @@ export class ModelChoice {
     this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
     let result: boolean | "cancelled" = false;
     let error: string | null = null;
+    let unmarked = false;
     try {
       result = await this.#host.choose(place, progress => {
         if (attempt === this.#attempt && this.#state.working) this.#set({ progress, asking: false });
-      }, address, attempt);
+      }, address, attempt, anyway);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
+      unmarked = (caught as { unmarked?: unknown } | null)?.unmarked === true;
     }
     if (attempt !== this.#attempt) return;
+    this.#unmarked = unmarked && address !== undefined ? address : null;
     // A failed sign-in asks again. Closing its last page counts as Cancel.
     const ready = result === true;
     this.#set({ asking: result === false && place !== "local", working: null, progress: null, error });
@@ -145,11 +169,18 @@ export class ModelChoice {
     if (!this.#state.asking) this.#settle(ready);
   }
 
+  /** Back to every place, after `unmarked`. */
+  another(): void {
+    this.#unmarked = null;
+    this.#set({ error: null });
+  }
+
   /** Closes the question and stops whatever it started. */
   cancel(): void {
     const { working } = this.#state;
     this.#attempt++;
     this.#at = null;
+    this.#unmarked = null;
     this.#set({ asking: false, working: null, progress: null, error: null });
     if (working) this.#host.cancel(working);
     this.#settle(false);
