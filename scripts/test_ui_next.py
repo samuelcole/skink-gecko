@@ -3771,7 +3771,7 @@ class UINext(unittest.TestCase):
               room.right = Math.min(room.right, r.right); room.bottom = Math.min(room.bottom, r.bottom);
             }
             const go = document.querySelector("[data-testid=add] .skink-main");
-            return {words: [words.left, words.top, words.right, words.bottom], room: [room.left, room.top, room.right, room.bottom],
+            return {hint: hint?.data, words: [words.left, words.top, words.right, words.bottom], room: [room.left, room.top, room.right, room.bottom],
                     size: parseFloat(getComputedStyle(input, "::placeholder").fontSize),
                     typed: [parseFloat(style.fontSize), parseFloat(style.lineHeight)], top: box.top, bottom: box.bottom,
                     go: !!go?.checkVisibility({visibilityProperty: true}) && go.getBoundingClientRect().left, typing: input.getBoundingClientRect().right};
@@ -3788,14 +3788,13 @@ class UINext(unittest.TestCase):
                     empty = m.execute_script(measure)
                     print(where, empty, flush=True)
                     self.screenshot(m, name)
+                    self.assertEqual(empty["hint"], "What’s next?")
                     self.assertGreater(empty["words"][2] - empty["words"][0], 50, "the hint's words weren't found")
                     (left, top, right, bottom), room = empty["words"], empty["room"]
                     if left < room[0] - 1 or right > room[2] + 1 or top < room[1] - 1 or bottom > room[3] + 1:
                         problems.append(f"{where}: the hint is cut off: {empty['words']} in {room}")
                     if empty["size"] != empty["typed"][0] or empty["go"]:
                         problems.append(f"{where}: the hint is {empty['size']}px, typed words {empty['typed'][0]}px, and Go is {'on show' if empty['go'] else 'hidden'}")
-                    if empty["typed"] != [22 * zoom, 30 * zoom]:
-                        problems.append(f"{where}: typed words are {empty['typed']}")
                     self.real_type(m, "[data-testid=add-input]", "N")
                     time.sleep(0.5)
                     one = m.execute_script(measure)
@@ -3803,6 +3802,9 @@ class UINext(unittest.TestCase):
                     time.sleep(0.5)
                     more = m.execute_script(measure)
                     self.screenshot(m, name + "-typed")
+                    for typed in (empty["typed"], one["typed"], more["typed"]):
+                        if typed != [22 * zoom, 30 * zoom]:
+                            problems.append(f"{where}: typed words are {typed}")
                     if not one["go"] or one["typing"] > one["go"]:
                         problems.append(f"{where}: typed words can run under Go: {one['typing']}, and Go starts at {one['go']}")
                     if (one["top"], one["bottom"]) != (empty["top"], empty["bottom"]):
