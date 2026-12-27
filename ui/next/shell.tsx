@@ -19,7 +19,7 @@ import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
-import { itemOf, NO_MODEL, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
+import { itemOf, NO_MODEL, NO_SPACE, TOO_LONG, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { putBack, together, useUnsent } from "./unsent.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
@@ -119,7 +119,7 @@ const STARTING: Record<Place, string> = {
 /** What a task waiting for a model says. */
 function waitingNote({ asking, working, progress }: ChoiceState): string {
   if (working) return `${progress ?? STARTING[working]}. Starts when done.`.replace("….", "…");
-  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when the model has loaded.";
+  return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when Skink’s AI is ready.";
 }
 const WaitingNote = createContext("");
 /** What a task says that was sent before there was an AI, and then left: an AI
@@ -1108,7 +1108,7 @@ function completedNote({ finished_at, match }: Item): string {
 }
 
 /** What a row says about its run. Nothing for an item nobody has run. */
-function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView): string {
+function rowStatus(item: Item, state: ListState, waiting: string, notStarted: string, view: TaskView, inConversation = false): string {
   const id = item.identifier;
   if (state.removing.includes(id)) return state.running ? "Will be deleted once Skink stops." : "Deleting…";
   if (state.modelWaiting.includes(id)) return waiting;
@@ -1117,7 +1117,11 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   if (item.status === "waiting") return "Needs your answer";
   if (state.running === id) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
-  if (state.runErrors[id]) return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
+  // Undo restores an oversized draft, so keep its warning but don't display
+  // it in place of the completed task's status.
+  if (state.runErrors[id] && (inConversation || item.state === "open" || state.runErrors[id] !== TOO_LONG)) {
+    return state.runErrors[id] === NO_MODEL ? notStarted : state.runErrors[id];
+  }
   if (item.state === "done") return "Completed";
   if (item.state === "archived") return completedNote(item);
   if (item.status === "failed") return "This didn't work.";
@@ -1144,6 +1148,8 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
     );
   }
   if (item.state !== "open" || (item.result && item.status === "idle")) return null;
+  // The oversized reply never reached the agent. Retry would send older words.
+  if (state.runErrors[id] === TOO_LONG) return null;
   // Its service said no, so the same thing again won't do.
   const refusal = state.refusals[id];
   if (refusal) {
@@ -1296,7 +1302,7 @@ function Row({
   const status = rowStatus(item, state, useContext(WaitingNote), notStarted, view);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
-  const fullStatus = !!state.runErrors[id];
+  const fullStatus = !!state.runErrors[id] && (item.state === "open" || state.runErrors[id] !== TOO_LONG);
   // Something to look at: it asked you, or it's ready. The open one is
   // already in front of you.
   const news = state.open === id || item.state !== "open" ? null : item.status === "waiting" ? "Needs you" : state.unseen.includes(id) ? "Ready" : null;
@@ -1637,7 +1643,8 @@ function Conversation({
   };
   const narrow = useNarrow();
   // The list says what's wrong, but in a narrow window it's out of sight.
-  const status = trouble ? (narrow ? trouble : "") : disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view) || taskStatusMessage(view.status);
+  const banner = trouble || (state.error === NO_SPACE ? state.error : "");
+  const status = narrow && banner ? banner : trouble || disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view, true) || taskStatusMessage(view.status);
 
   useEffect(() => {
     if (permissionRequest?.sessionId === item.sessionId && view.waiting?.requestId !== permissionRequest?.requestId) {
@@ -1671,6 +1678,11 @@ function Conversation({
   const hadPageRef = useRef(false);
   if (onPage) hadPageRef.current = true;
   const away = bar && !up;
+  // Closing a task from its page can fail while both the list and the
+  // conversation are hidden. Reveal the warning once, then allow Back.
+  useEffect(() => {
+    if (bar && state.error === NO_SPACE) setUp(true);
+  }, [bar, state.error]);
   useLayoutEffect(() => {
     reading.current = { up: bar ? up : null, earlier, news };
   }, [reading, bar, up, earlier, news]);

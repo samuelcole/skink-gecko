@@ -450,6 +450,43 @@ test("an open item needs the person unless Skink is on it, or it waits its turn"
   assert.equal(needsYou({ ...item!, state: "open", status: "waiting" }, asking), true, "a question for the person");
 });
 
+test("only a full disk gets the advice to free space when saving a task", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const message = "Unsupported or failed agent request";
+  for (const reason of [undefined, "no_space"]) {
+    failNext({ code: -32603, message, data: { reason } });
+    await list.finish("i1");
+    const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+    assert.equal(list.getSnapshot().error, reason ? `Skink couldn’t save that. Free up some space on ${device}, then try again.` : message);
+  }
+});
+
+test("a full disk during removal says what couldn't be removed", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  assert.equal(await list.remove("i1"), false);
+  assert.match(list.getSnapshot().error!, /^Skink couldn’t remove that\. Free up some space/);
+  assert.equal(await list.remove("i1"), true);
+});
+
+test("a failed completion doesn't turn an oversized reply into a retry", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a", sessionId: "s9" }]);
+  await list.start();
+  await list.show("i1");
+  assert.equal(await list.run("i1", "x".repeat(4097)), null);
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  await list.finish("i1");
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
+  assert.match(list.getSnapshot().error!, /Free up some space/);
+  await list.run("i1", "x".repeat(4097));
+  assert.equal(list.getSnapshot().error, null, "the earlier save failure mustn't hide a new warning");
+  await list.finish("i1");
+  await list.tick("i1", false);
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.", "undo restores the draft too");
+});
+
 test("an item that couldn't be finished stays on show, with the reason", async () => {
   const { list, items, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
