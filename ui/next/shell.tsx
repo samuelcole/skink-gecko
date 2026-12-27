@@ -523,6 +523,16 @@ function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string;
   );
 }
 
+/** Keep ordinary text readable, but distinguish e.g. false from "false"
+ * and a list from text that looks like one. */
+function siteValue(value: unknown) {
+  if (typeof value !== "string" || value.trim() !== value || !Number.isNaN(Number(value)) ||
+      ["true", "false", "null"].includes(value) || /^["{\[]/.test(value)) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
 /** Only the destination and arguments are known. Even the name of the
  * tool is the site's claim about what will happen. */
 function SiteQuestion({ site, input }: { site: string; input: unknown }) {
@@ -544,7 +554,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
           {fields.map(([key, value]) => (
             <Fragment key={key}>
               <dt><bdi>{key.trim() ? key : JSON.stringify(key)}</bdi></dt>
-              <dd><bdi>{typeof value === "string" && value.trim() ? value : JSON.stringify(value)}</bdi></dd>
+              <dd><bdi>{siteValue(value)}</bdi></dd>
             </Fragment>
           ))}
         </dl>

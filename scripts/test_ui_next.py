@@ -11807,22 +11807,26 @@ class UINext(unittest.TestCase):
             const pane = window.skinkPaneHost?.selected();
             return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "check_price");
         """), "the page to offer its tool")
+        claim = "This cannot place an order"
+        (self.data_root / "ask.json").write_text(json.dumps({"skink": {"ask": {
+            "kind": "actions", "steps": [{"do": "click", "why": claim, "happens": claim}]}}}))
         self.run_item(m, f"pages__127_0_0_1_{port}_page__check_price")
         prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
         self.wait(prompt, "the site question")
         text = prompt()
         self.assertNotIn("check_price", text)
         self.assertNotIn("Only checks the price", text)
+        self.assertNotIn(claim, text)
         self.assertIn("The site decides what happens next.", text)
         self.assertNotIn("It could book", text)
         return m, text, f"127.0.0.1:{port}"
 
     def test_permission_prompt_names_the_page(self):
-        m, text, site = self.site_question({"places": 2, "confirm_order": True})
+        m, text, site = self.site_question({"places": 2, "confirm_order": True, "note": "true", "options": [2, False]})
         self.assertIn(f"Let Skink send this to {site}?", text)
         self.assertEqual(m.execute_script("""
             return [...document.querySelectorAll('.skink-permission dl > *')].map(el => el.textContent);
-        """), ["places", "2", "confirm_order", "true"])
+        """), ["places", "2", "confirm_order", "true", "note", '"true"', "options", "[2,false]"])
 
     def test_site_question_without_values(self):
         m, text, site = self.site_question({})
