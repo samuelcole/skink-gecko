@@ -480,23 +480,44 @@ function askClose(warn, current, signal) {
   });
 }
 
+// Says that a page was closed, wherever the person is: the list and the
+// conversation can each be out of sight. And gives the keyboard somewhere to
+// be, but never takes it from a box: Skink can be what closes the page.
+const closed = html("div");
+closed.className = "skink-visually-hidden";
+closed.dataset.testid = "page-closed";
+closed.setAttribute("role", "status");
+document.documentElement.append(closed);
+let closedTimer;
+function sayClosed() {
+  closed.textContent = "Page closed";
+  clearTimeout(closedTimer);
+  closedTimer = setTimeout(() => { closed.textContent = ""; }, 5000);
+  requestAnimationFrame(() => {
+    if (document.activeElement?.matches("textarea, input")) return;
+    const boxes = ["composer-input", "add-input"].map(id => document.querySelector(`[data-testid="${id}"]`));
+    boxes.find(box => box?.getClientRects().length)?.focus();
+  });
+}
+
 let closing = false;
 async function closePage(request) {
   const browser = shown;
   const version = pageVersion;
   const global = browser?.browsingContext?.currentWindowGlobal;
-  if (closing || !global || browser.skinkCovered || signInOf(browser) || document.querySelector("dialog:modal")) return false;
+  if (closing || !global || signInOf(browser) || document.querySelector("dialog:modal")) return false;
   // Skink's request is for the page as it was. The person's own is for the page
   // that's open, whatever they or it did since.
   const current = () => shown === browser && browser.isConnected &&
-    !browser.skinkCovered && global === browser.browsingContext?.currentWindowGlobal &&
-    (!request || (version === pageVersion && request.session === browser.skinkTask &&
+    global === browser.browsingContext?.currentWindowGlobal &&
+    (!request || (!browser.skinkCovered && version === pageVersion && request.session === browser.skinkTask &&
       !request.signal?.aborted && request.active()));
   if (!current()) return false;
   closing = true;
   try {
     // Used or edited meanwhile, a frame's answer may be from before.
-    const clean = await cleanPage(browser) && version === pageVersion;
+    // Before a pane's first page has come, there's nothing in it to lose.
+    const clean = isBlank(browser) && browser.skinkCovered || await cleanPage(browser) && version === pageVersion;
     if (!current()) return false;
     if (!clean || (request && request.version !== version)) {
       const answer = await askClose(!clean, current, request?.signal);
@@ -510,6 +531,7 @@ async function closePage(request) {
     host.onPageClose?.(task, browser, !!request);
     host.close(String(browser.browserId), { closedBy: request ? "skink" : "person" });
     window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: !lastOf(task) } }));
+    sayClosed();
     return "closed";
   } finally {
     closing = false;

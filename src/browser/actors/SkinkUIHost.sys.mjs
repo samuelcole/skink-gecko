@@ -612,7 +612,10 @@ export function connect(window) {
     saving.set(id, { record, page, close });
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
       params: { action: "update", id: item, page, ...(close?.byPerson && { closedPage: true }) } }) + "\n").catch(() => {
-      if (saving.has(id)) addressSaved({ id, error: true });
+      // It never got there, so it isn't refused either: the next agent gets it.
+      if (!saving.delete(id)) return;
+      record.busy = false;
+      retryClose(record, record.close);
     });
   }
 
@@ -814,8 +817,7 @@ export function connect(window) {
       passageClicks.get(session)?.abort();
       if (byTool || turn?.session !== session) return;
       // A question that isn't about the page is still theirs to answer.
-      const other = !turn.question && [...pendingAgentRequests.values()].some(asked =>
-        asked.method === "session/request_permission" && asked.params?.sessionId === session);
+      const other = turn.waiting && turn.waiting !== turn.question?.id;
       if (!other && (turn.question || turn.hasPage || turn.reading || panes.get(session).onUse)) {
         void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
       }
@@ -1636,6 +1638,9 @@ export function connect(window) {
             procRef.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: parsed.id,
               result: { outcome: { outcome: "selected", optionId: "allow" } } }) + "\n").catch(() => {});
             return;
+          }
+          if (parsed.method === "_skink/task" && turn && parsed.params?.sessionId === turn.session) {
+            turn.waiting = parsed.params.task?.waiting?.requestId; // the question it waits on now, if any
           }
           if (parsed.method !== undefined) {
             if (parsed.id != null) {

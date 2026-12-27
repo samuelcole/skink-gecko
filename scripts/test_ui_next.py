@@ -467,6 +467,8 @@ while True:
     m = json.loads(line)
     method = m.get("method")
     p = m.get("params") or {}
+    if method == "session/cancel":
+        with open(data + "/cancels", "a") as f: f.write("x")
     if method == "initialize": out(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": {}})
     elif method == "session/new":
         sessions += 1; pages[f"s{sessions}"] = p["mcpServers"][0]; out(id=m["id"], result={"sessionId": f"s{sessions}"})
@@ -7261,6 +7263,59 @@ class UINext(unittest.TestCase):
         self.wait(lambda: status() in ("idle", "cancelled"), "the turn to end")
         self.assertEqual(status(), "idle")
 
+    def test_close_page_after_an_old_question(self):
+        """One that was stopped, never answered, isn't waiting any more."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "share " + url)
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        self.wait(lambda: status() == "waiting", "the question")
+        session = json.loads((self.data_root / "items.json").read_text())[0]["sessionId"]
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: status() == "cancelled", "it to stop")
+        cancels = self.data_root / "cancels"
+        self.assertEqual(len(cancels.read_text()), 1, session)
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_open", {"url": url}], ["turn", "held"]]) + Keys.ENTER)
+        held = self.data_root / "turn"
+        self.wait(held.exists, "more work on the page")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+        held.unlink()
+        self.wait(lambda: len(cancels.read_text()) == 2, "the work on the page to be called off", 5)
+
+    def test_close_page_leaves_the_keyboard_in_another_box(self):
+        """Skink closes it while the person is writing a new task."""
+        m = self.start_close_page()
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["turn", "held"], ["webpane_close", {}]]) + Keys.ENTER)
+        held = self.data_root / "turn"
+        self.wait(held.exists, "the turn to be under way")
+        self.real_click(m, "[data-testid=new-task]")
+        self.real_type(m, "[data-testid=add-input]", "buy ")
+        held.unlink()
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=confirm-close-page]')"), "the question", 5)
+        self.real_click(m, "[data-testid=confirm-close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=page-closed]')?.textContent") == "Page closed", "it to be said")
+        time.sleep(0.3)
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input")
+
+    def test_close_page_while_it_is_still_on_its_way(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "slow.html").write_text("<!doctype html><title>slow</title>")
+        url = self.pages_server(folder).rstrip("/") + "/slow.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + url)
+        self.wait(lambda: self.slow_requests and m.execute_script("return !!document.querySelector('[data-testid=close-page]')"), "a page on its way")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length || document.documentElement.hasAttribute('pages')"), "its place to close", 5)
+        self.slow.set()
+        time.sleep(1)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 0, "it came after all")
+
     def test_close_page_when_the_person_stays(self):
         """Firefox's own question about leaving counts as keeping it open."""
         m = self.start_close_page()
@@ -7291,11 +7346,24 @@ class UINext(unittest.TestCase):
             """)
             self.assertIsNotNone(at, "no way to close it")
             self.assertTrue(at[0] >= 44 and at[1] >= 44 and at[3] <= at[2], at)
+            if not key:
+                # With words in the box, Go is Go.
+                self.real_type(m, "[data-testid=add-input]", "say hi")
+                apart = m.execute_script("""
+                    const go = document.querySelector('[data-testid=add] .skink-main').getBoundingClientRect();
+                    const x = document.querySelector('[data-testid=close-page]').getBoundingClientRect();
+                    return [go.width, go.right <= x.left];
+                """)
+                self.assertTrue(apart[0] >= 44 and apart[1], apart)
+                self.screenshot(m, "close-page-no-task-draft")
+                self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 6)
             if key:
                 self.real_type(m, "[data-testid=add-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
             else:
                 self.real_click(m, "[data-testid=close-page]")
             self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+            self.wait(lambda: m.execute_script("return [document.activeElement?.dataset.testid, document.querySelector('[data-testid=page-closed]')?.textContent]") ==
+                      ["add-input", "Page closed"], "the keyboard in the box, and a word about it", 5)
             self.quit_app(m)
 
     def test_close_page_edit_during_the_check(self):

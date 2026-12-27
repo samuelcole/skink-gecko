@@ -1714,18 +1714,11 @@ function Conversation({
     reading.current = { up: bar ? up : null, earlier, news };
   }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
-  const [pageClosed, setPageClosed] = useState(false);
-  useEffect(() => {
-    if (page) setPageClosed(false);
-  }, [page]);
   const pages = pagesOf(item);
   useEffect(() => {
     const closed = (event: Event) => {
       const { task, last } = (event as CustomEvent<{ task: string; last: boolean }>).detail;
-      if (task !== pages) return;
-      setPageClosed(true);
-      if (last) list.closedPage(id);
-      requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>('[data-testid="composer-input"]')?.focus());
+      if (task === pages && last) list.closedPage(id);
     };
     window.addEventListener("skink-page-closed", closed);
     return () => window.removeEventListener("skink-page-closed", closed);
@@ -1855,7 +1848,6 @@ function Conversation({
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
-      <span role="status" className="skink-visually-hidden">{pageClosed ? "Page closed" : ""}</span>
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (

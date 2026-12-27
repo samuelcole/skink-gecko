@@ -2525,6 +2525,10 @@
       height: 44px;
     }
 
+    & [data-testid="add"]:has(.skink-close-page) {
+      padding-inline-end: 54px;
+    }
+
     & [data-testid="add"]:has(.skink-close-page) .skink-address {
       right: 54px;
     }
