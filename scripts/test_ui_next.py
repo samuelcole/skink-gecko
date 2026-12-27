@@ -18102,6 +18102,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         if unknown or sibling:
             self.assertTrue(js("return window.routeParsed"))
         if removed:
+            chat.issues = 'replacement-key'
             js("""
                 const pref = 'skink.otari.providers';
                 const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref)));
@@ -18124,6 +18125,16 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         def requests():
             return ([(host or 'custom', r['path']) for r in chat.requests] +
                     [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
+        def check_private():
+            markers = ['fixture-user', 'fixture-password', 'fixture-query', 'fixture-fragment',
+                       'fixture-key', 'another-key', 'sibling-key', 'replacement-key']
+            self.assertFalse(js("""
+                const text = document.documentElement.textContent;
+                return arguments[0].some(marker => text.includes(marker));
+            """, markers), 'private sign-in data in the window')
+            log = (self.output / f'{self._testMethodName}.log').read_text(errors='replace')
+            self.assertFalse(any(marker in log for marker in markers), 'private sign-in data in the app log')
+
         first = [(host or 'custom', '/v1/chat/completions')]
         if not host:
             first.append(('other', '/v1/models'))
@@ -18138,6 +18149,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.assertTrue(unchanged(), "opening the chooser changed the saved choice")
             self.assertEqual(requests(), first)
             self.assertTrue(matches)
+            check_private()
             if cancel:
                 if cancel == 'escape':
                     self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
@@ -18157,11 +18169,15 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             request = chat.requests[1]
             self.assertEqual(urlsplit(request['path']).path, '/v1/oauth/apps/authorize')
             self.assertTrue(request['key'] is None)
-            self.wait(lambda: any(r['path'] == '/v1/models' for r in chat.requests), 'the replacement sign-in')
-            self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
-            return
         self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
         self.wait_agent_ready(m)
+        check_private()
+        if removed:
+            lookups = [r for r in chat.requests if r['path'] == '/v1/models']
+            self.assertEqual(len(lookups), 1)
+            self.assertTrue(lookups[0]['key'] == 'Bearer ' + chat.issues)
+            self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
+            return
         print("After Connect", requests(), flush=True)
         self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
 
