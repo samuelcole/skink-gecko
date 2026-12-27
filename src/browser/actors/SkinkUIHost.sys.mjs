@@ -1846,17 +1846,26 @@ export function connect(window) {
 
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
-    const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const { otariServices, otariRequestApi, parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
     const otari = otariServices(async url => {
       closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
       job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
-    // The sign-in for this server, or one from before Otari's API moved here.
-    const find = apis => apis.find(api => new URL(api).host === hostOf(address)) ??
-      apis.find(api => new URL(otariRequestApi(api)).host === hostOf(address));
+    // An explicit API path names one sign-in. Only a bare server can
+    // resume a sign-in without knowing which prefix it used.
+    const parsed = parseOtariAddress(address);
+    const explicit = parsed.ok && parsed.prefix;
+    const chosenOrigin = explicit ? parsed.origin : originOf(address);
+    const matches = api => parsed.ok && (explicit
+      ? api === chosenOrigin + explicit
+      : new URL(api).host === hostOf(address));
+    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
+    function checkOrigin(origin) {
+      if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+    }
     async function signIn() {
       try {
         // One that was refused is replaced under its own address, because the
@@ -1872,7 +1881,14 @@ export function connect(window) {
     for (let again = false; !models; again = true) {
       api = saved();
       if (!api) {
-        const had = find([...savedGateways().keys()]);
+        const apis = [...savedGateways().keys()];
+        const had = find(apis);
+        // Keep the warning for a sign-in under the other scheme, but only
+        // when there's no exact match. Never try that sign-in instead.
+        if (!again && !had && explicit) {
+          const other = apis.map(api => new URL(api)).find(url => url.host === hostOf(chosenOrigin) && url.pathname === explicit);
+          if (other) checkOrigin(other.origin);
+        }
         const result = await signIn();
         api = saved();
         // Stopped just as it was saved: its key is revoked, and it goes. If that
@@ -1888,7 +1904,7 @@ export function connect(window) {
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
       if (job.cancelled) return false;
       const { origin } = new URL(otariRequestApi(api));
-      if (origin !== originOf(address)) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+      checkOrigin(origin);
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -2156,7 +2172,12 @@ export function connect(window) {
         let problem = !!provider;
         try {
           const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
-          if (saved.destination) server = new URL(saved.destination).origin;
+          if (saved.destination) {
+            const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const url = new URL(saved.destination);
+            const parsed = ["https:", "http:"].includes(url.protocol) && parseOtariAddress(url.origin + url.pathname);
+            server = parsed && parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
+          }
           if (provider) online = await onlineRoute({ ...saved, provider });
           if (online) problem = false;
         } catch {
