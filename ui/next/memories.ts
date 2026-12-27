@@ -25,6 +25,7 @@ export interface MemoryRow {
   memory: Memory;
   /** New words that aren't saved yet, shown in place of the old ones. */
   draft: string | null;
+  attemptedAt?: number;
   /** The memory changed or went elsewhere, so they can't be saved. */
   stale: boolean;
   editing: boolean;
@@ -147,7 +148,7 @@ export class Memories {
 
   /** Read again after "away" or "failed". */
   retry(): void {
-    if (this.#state.open && this.#state.status !== "ready") void this.#read();
+    if (!this.#reading && this.#state.open && this.#state.status !== "ready") void this.#read();
   }
 
   search(query: string): void {
@@ -235,9 +236,10 @@ export class Memories {
 
   /** An edit can be saved though its answer never came. Then the old memory has
    * left the list, and these words are in it, written there. */
-  async #written(old: Memory, words: string): Promise<Memory | undefined> {
+  async #written(old: Memory, words: string, since: number): Promise<Memory | undefined> {
     if ((await this.#listed(old).catch(() => null)) !== false) return undefined;
-    const found = await this.#find(words, one => one.content === words && one.provenance?.chat_id === "settings").catch(() => null);
+    const found = await this.#find(words, one => one.content === words && one.provenance?.chat_id === "settings" &&
+      Date.parse(one.provenance.at ?? "") >= since).catch(() => null);
     return found && found !== "none" ? found : undefined;
   }
 
@@ -257,11 +259,12 @@ export class Memories {
   /** `editing` false gives the old words back. */
   edit(key: number, editing = true): void {
     if (this.#state.rows.some(row => row.key === key && row.stale)) this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
-    else this.#change(key, { editing, draft: null, note: "" });
+    else this.#change(key, { editing, draft: null, attemptedAt: undefined, note: "" });
+    if (!editing && this.#state.query.trim()) void this.#read();
   }
 
   type(key: number, draft: string): void {
-    this.#change(key, { draft });
+    this.#change(key, { draft, attemptedAt: undefined });
   }
 
   async save(key: number, words: string): Promise<void> {
@@ -269,12 +272,15 @@ export class Memories {
     if (!row) return;
     if (!words.trim() || words === row.memory.content) return this.edit(key, false);
     if (characters(words) > MEMORY_LIMIT) return this.#change(key, { draft: words, note: `That’s too long. ${MEMORY_LIMIT.toLocaleString()} characters is the most.` });
-    const saving = { ...row, busy: true, editing: false, note: "", draft: words };
+    // A retry can find the first save if its reply and the immediate reread both failed.
+    const attemptedAt = row.draft === words && row.attemptedAt !== undefined ? row.attemptedAt : Date.now();
+    const saving = { ...row, busy: true, editing: false, note: "", draft: words, attemptedAt };
     const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
     this.#change(key, saving);
     // undefined when it failed, null when the old one had changed or gone.
     const answer = await this.#host.edit(row.memory.id, words).catch(() => undefined);
-    const memory = answer ?? (await this.#written(row.memory, words)) ?? answer;
+    const memory = answer === null && row.attemptedAt === undefined ? null
+      : answer ?? (await this.#written(row.memory, words, attemptedAt)) ?? answer;
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
       if (memory !== undefined) return;
@@ -286,7 +292,7 @@ export class Memories {
     if (memory) {
       // A reading during the save may have found the new words already.
       this.#set({ rows: this.#state.rows.filter(one => one.key === key || one.memory.id !== memory.id) });
-      return this.#change(key, { memory, draft: null, busy: false });
+      return this.#change(key, { memory, draft: null, attemptedAt: undefined, busy: false });
     }
     // As when it was forgotten in a task.
     this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
