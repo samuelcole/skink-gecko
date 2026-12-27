@@ -1713,7 +1713,7 @@ function Conversation({
       const { task, last } = (event as CustomEvent<{ task: string; last: boolean }>).detail;
       if (task !== pages) return;
       setPageClosed(true);
-      if (last) list.conversation(id)?.forgetHandBack();
+      if (last) list.closedPage(id);
       requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>('[data-testid="composer-input"]')?.focus());
     };
     window.addEventListener("skink-page-closed", closed);

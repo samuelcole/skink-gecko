@@ -786,6 +786,12 @@ export class TaskList {
     return this.run(id, HAND_BACK);
   }
 
+  closedPage(id: string): void {
+    if (this.#tickets.get(id)?.text === HAND_BACK ||
+        this.#modelWaitingEntries.some(entry => entry.id === id && entry.followUp === HAND_BACK)) this.stop(id);
+    this.conversation(id)?.forgetHandBack();
+  }
+
   /** Carries on with an answer that was cut short. */
   goOn(id: string): Promise<Sent> {
     return this.run(id, GO_ON);

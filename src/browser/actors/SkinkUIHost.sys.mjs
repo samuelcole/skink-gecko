@@ -480,27 +480,51 @@ export function connect(window) {
   // One write at a time for each item, so a page that keeps changing its
   // address can't pile them up. The last one always gets its turn, with the
   // next agent if this one is gone.
+  // Keep an explicit close ahead of any later navigation. Never retry a
+  // write still awaiting a reply, or let its reply retire a newer close.
+  function retryClose(record, close) {
+    if (!close || close !== record.close || close.timer) return;
+    const wait = [250, 750, 1500][close.retries++];
+    if (wait === undefined) {
+      delete record.close;
+      if (record.want === null) window.skinkPaneHost?.closeNotSaved(close.session);
+      else saveAddress(record);
+      return;
+    }
+    close.timer = setTimeout(() => {
+      close.timer = null;
+      if (record.close === close && addresses.get(close.session) === record) saveAddress(record);
+    }, wait);
+  }
+
   function saveAddress(record) {
-    const { item, want } = record;
-    if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
+    const { item, want, close } = record;
+    if (!item || record.busy || close?.timer || (!close && (want === undefined || want === record.saved))) return;
+    if (!proc) return retryClose(record, close);
     const id = "skink-page-" + Services.uuid.generateUUID();
+    const page = close ? null : want;
     record.busy = true;
-    saving.set(id, { record, page: want });
+    saving.set(id, { record, page, close });
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
-      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {});
+      params: { action: "update", id: item, page, ...(close && { closedPage: true }) } }) + "\n").catch(() => {
+      if (saving.has(id)) addressSaved({ id, error: true });
+    });
   }
 
   function addressSaved(reply) {
-    const { record, page } = saving.get(reply.id);
+    const { record, page, close } = saving.get(reply.id);
     saving.delete(reply.id);
     record.busy = false;
+    if (close && record.close === close) {
+      if (reply.error) return retryClose(record, close);
+      delete record.close;
+    }
     if (!reply.error) record.saved = page;
-    // Refused: asking again would only be refused again.
-    else if (record.want === page) record.want = undefined;
+    else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
   }
 
-  function onFront(session, uri) {
+  function onFront(session, uri, explicit = false) {
     if (session === leaving) return;
     if (!uri && session === failing) {
       // Nobody closed a page here, so the one from before can still come back.
@@ -509,8 +533,9 @@ export function connect(window) {
     }
     if (uri && !["http", "https"].includes(uri.scheme)) return;
     // Closed: only a page that was open here, not one that never came back yet.
-    if (!uri && !addresses.get(session)?.opened) return;
+    if (!uri && !explicit && !addresses.get(session)?.opened) return;
     const record = addressOf(session);
+    if (explicit) record.close = { session, retries: 0 };
     record.opened = !!uri;
     // A page that went to a local address by itself isn't where the task was.
     const page = panes.get(session)?.browser;
@@ -1381,7 +1406,10 @@ export function connect(window) {
     proc = null;
     channel = null;
     pendingAgentRequests.clear();
-    for (const { record } of saving.values()) record.busy = false;
+    for (const { record } of saving.values()) {
+      record.busy = false;
+      retryClose(record, record.close);
+    }
     saving.clear();
     removals.clear();
     fresh.clear(); // an unanswered first message may have been seen

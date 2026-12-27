@@ -248,6 +248,13 @@ travels from the reply to the host and is stripped before `session/prompt`
 reaches the agent. This is distinct from `pane.close`, which removes the
 browsers of a task leaving the list but keeps its saved address.
 
+Keep open returns success with `structuredContent.skink: "page_kept"`.
+Only an explicit close of the last page sends `closedPage: true` beside
+`page: null` in the window's `skink/items` update. This withdraws any
+hand-back offer, without sending the address or any page content. After a
+failed save the window retries three times, then warns that the page may
+open again at restart.
+
 The registry also offers
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an

@@ -591,6 +591,21 @@ test("removing an item waits for another one's run instead of failing", async ()
   assert.deepEqual(items.map(item => item.text), ["a"]);
 });
 
+test("closing the last page cancels a waiting hand-back but keeps an ordinary reply", async () => {
+  const { list, finish, prompts } = fakeAgent([{ text: "a" }, { text: "b" }], "loading");
+  await list.start();
+  const back = list.handBack("i1");
+  const reply = list.run("i2", "another question");
+  list.closedPage("i1");
+  list.closedPage("i2");
+  assert.deepEqual(list.getSnapshot().modelWaiting, ["i2"]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(prompts(), ["another question"]);
+  finish("done");
+  await Promise.all([back, reply]);
+});
+
 test("a close reply retains its original page version while the local model loads", async () => {
   const { list, finish, sent } = fakeAgent([{ url: "https://example.org" }], "loading");
   await list.start();

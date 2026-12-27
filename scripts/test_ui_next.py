@@ -482,7 +482,14 @@ while True:
             found = [{"identifier": f"i{item_seq}", "created_at": "", "updated_at": "", "state": "open", "text": p["text"]}]
             items += found
         elif p.get("action") == "remove": items.remove(found[0])
-        elif found: found[0].update({k: v for k, v in p.items() if k not in ("action", "id")})
+        elif found:
+            if p.get("closedPage"):
+                assert set(p) == {"id", "action", "page", "closedPage"} and p["page"] is None
+                with open(data + "/close-attempts", "a") as f: f.write("x")
+                if os.path.exists(data + "/fail-close") and os.stat(data + "/close-attempts").st_size <= int(open(data + "/fail-close").read()):
+                    out(id=m["id"], error={"code": -32603, "message": "save failed"})
+                    continue
+            found[0].update({k: v for k, v in p.items() if k not in ("action", "id", "closedPage")})
         if "action" in p:
             with open(data + "/items.new", "w") as f: json.dump(items, f)
             os.replace(data + "/items.new", data + "/items.json")
@@ -6840,6 +6847,27 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "reply after restart")
         self.check_page_closed(m)
+
+    def close_with_save_errors(self, failures):
+        m = self.start_close_page()
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page"), "original saved page")
+        (self.data_root / "fail-close").write_text(str(failures))
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "closed despite save error")
+        attempts = self.data_root / "close-attempts"
+        self.wait(lambda: attempts.exists() and attempts.stat().st_size == min(failures + 1, 4), "close save retries", 8)
+        return m
+
+    def test_close_page_save_retry(self):
+        m = self.close_with_save_errors(2)
+        self.check_page_closed(m)
+        self.assertFalse(m.execute_script("return !!document.querySelector('#notices .notice')"))
+
+    def test_close_page_save_failed(self):
+        m = self.close_with_save_errors(8)
+        self.wait(lambda: m.execute_script("return document.querySelector('#notices .notice span')?.textContent.trim()") ==
+                  "This page may open again when you restart Skink.", "warning after last retry")
+        self.assertEqual((self.data_root / "close-attempts").stat().st_size, 4)
 
     def test_close_page_key(self):
         m = self.start_close_page()

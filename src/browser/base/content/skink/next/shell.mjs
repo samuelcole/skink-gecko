@@ -374,9 +374,9 @@ const now = task => host.nowAt?.(task) ?? task;
 // Tells SkinkUIHost which page a task is on, so it can be brought back after a
 // restart: its address, or null when the one before has closed and nothing
 // that has loaded took its place.
-function frontChanged(task, closed = false) {
+function frontChanged(task, closed = false, explicit = false) {
   const address = front.get(task)?.skinkAddress ?? null;
-  if (task !== null && (address || closed)) host.onFront?.(task, address);
+  if (task !== null && (address || closed)) host.onFront?.(task, address, explicit && !lastOf(task));
 }
 
 function landed(b, uri) {
@@ -500,7 +500,7 @@ async function closePage(request) {
     if (!browser.permitUnload().permitUnload || !current()) return false;
     const task = browser.skinkTask;
     host.onPageClose?.(task, !!request);
-    host.close(String(browser.browserId));
+    host.close(String(browser.browserId), { explicit: true });
     window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: !lastOf(task) } }));
     return "closed";
   } finally {
@@ -508,8 +508,12 @@ async function closePage(request) {
   }
 }
 
+const CLOSE_NOT_SAVED = "This page may open again when you restart Skink.";
 const host = {
   closePage,
+  closeNotSaved(task) {
+    notices.add({ task, name: CLOSE_NOT_SAVED, text: "", failed: true });
+  },
   // Invalidate both a queued instruction and any frame answers already in
   // flight. The user can resume using a page without replacing its document.
   pageUsed(browser) {
@@ -718,7 +722,7 @@ const host = {
   },
   // `failed`: nothing was there, and Skink may try another. Anyone else who
   // closes a task's last page closes its place too.
-  close(id, { failed = false } = {}) {
+  close(id, { failed = false, explicit = false } = {}) {
     const b = host.find(id);
     if (b.skinkChat) {
       b.skinkChat.stop();
@@ -735,7 +739,7 @@ const host = {
       else front.delete(b.skinkTask);
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
-    if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true);
+    if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true, explicit);
     if (shown === b) shown = front.get(viewing) ?? null;
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
