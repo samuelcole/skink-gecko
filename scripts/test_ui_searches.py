@@ -7,8 +7,9 @@ https server on this machine, under made-up names:
 - test_a_search_by_hand_is_learned: a real search leaves its address and none of
   its words with the agent, in its files or in a log. Forms that aren't a
   search, a page that searches by itself, a page that fails and a site on a home
-  network leave nothing. The first-run screen says the notes never include what
-  the person types, and this is what holds it to that.
+  network leave nothing.
+- test_a_search_skink_makes_teaches_the_same: typed and sent by Skink. Words in
+  two boxes teach nothing.
 - test_a_private_window_teaches_nothing
 - test_off_it_watches_nothing: with the setting off.
 - test_turned_off_it_stops_on_open_pages_too
