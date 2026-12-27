@@ -19,7 +19,7 @@ Object.assign(globalThis, {
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
+const { chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, saveGateway, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
@@ -181,6 +181,27 @@ test("a pick whose mark still holds is looked at on its own, and kept", async ()
   assert.equal(await pickAgain(globalThis), null);
   assert.equal(saved, PINNED);
   assert.deepEqual(asked.map(a => a.url), [API + "/models", API + "/catalog/models/" + LARGE]);
+});
+
+test("answering for a previous model doesn't cancel a check of this one", async () => {
+  saved = JSON.stringify({ ...JSON.parse(PINNED), warnings: [[API, FIRST]] });
+  const earlier = { provider: "Otari", destination: API, model: FIRST };
+  server({ [LARGE]: [offering("mistral:mistral-large-4", false)] }, () => useModelAnyway(earlier));
+  await pickAgain(globalThis);
+  assert.equal(mayKeep(earlier), false);
+  assert.equal(mayKeep({ ...earlier, model: "mistral:mistral-large-4" }), true);
+});
+
+test("saving an unchecked choice isn't an answer to a previous warning", () => {
+  saved = JSON.stringify({ api: API, model: FIRST, unmarked: true });
+  saveGateway({ api: API, model: FIRST });
+  assert.equal(mayKeep({ provider: "Otari", destination: API, model: FIRST }), true);
+});
+
+test("a new choice can replace an unreadable one", () => {
+  saved = "{";
+  saveGateway(JSON.parse(PINNED));
+  assert.deepEqual(JSON.parse(saved), JSON.parse(PINNED));
 });
 
 test("a lost mark holds an explicit conversation during and after a replacement search", async () => {
