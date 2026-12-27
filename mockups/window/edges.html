@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Closing a page and moving its edges</title>
+<link rel="stylesheet" href="window.css">
+<!-- #walden, then -hover, -keys, -edge, -drag, -hidden, -closed or -narrow. Add -dark last. -->
+<style>
+body { --left:216px; --right:288px }
+.sheet,.box { left:var(--left); width:calc(100% - var(--left) - var(--right)) }
+.box.address .words { color:var(--ink) }
+.words span { color:var(--quiet) }
+.side .on { margin-right:-10px; border-radius:7px 0 0 7px }
+.new-task { position:absolute; left:98px; top:15px }
+.close { position:absolute; right:var(--right); top:8px; z-index:3; width:32px; height:32px;
+  display:grid; place-items:center; color:var(--quiet); border-radius:8px; padding:0 }
+.close svg { width:10px; height:10px; stroke:currentColor; stroke-width:1.5; stroke-linecap:round }
+.close:hover,.hover .close { background:var(--press); color:var(--ink) }
+.keys .close,.close:focus-visible { outline:2px solid var(--focus); outline-offset:2px }
+/* Only the short mark is visible. The target runs along the page, not over it. */
+.grip { position:absolute; top:56px; bottom:0; width:12px; cursor:col-resize; display:grid; place-items:center }
+.left { left:calc(var(--left) - 12px) }
+.right { right:calc(var(--right) - 12px) }
+.grip:after { content:""; width:3px; height:36px; background:var(--quiet); border-radius:3px; opacity:0 }
+.grip:hover:after,.edge .right:after,.hidden .left:after { opacity:.65 }
+.drag .right { transform:translateX(-108px); background:var(--mat); border-radius:8px; top:calc(50% + 2px); height:52px }
+.drag .right:after { opacity:1; background:var(--focus) }
+.drag .right:before { content:""; position:absolute; top:calc(54px - 50vh); height:calc(100vh - 56px); width:1px;
+  background:var(--focus); box-shadow:0 0 0 1px var(--mat); z-index:-1 }
+.hidden { --left:12px }
+.hidden :is(.side,.ai,.new-task) { display:none }
+.hidden .box { left:94px; width:calc(100% - 94px - var(--right)) }
+.spiral { display:grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--press); color:var(--ink) }
+.spiral svg { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round }
+.composer { min-height:58px; display:flex; padding:10px 12px; align-items:center; justify-content:space-between; font:15px/21px var(--serif); color:var(--ink) }
+.complete { margin:6px 0 0 6px; align-self:start }
+.closed :is(.close,.grip,.sheet),.bar { display:none }
+.closed .side { width:480px }
+.closed .side .on { margin-right:0; border-radius:7px }
+.closed .talk,.closed .box { left:560px; width:800px }
+.closed .box.address .words { color:var(--quiet) }
+.closed .spiral { background:none }
+.narrow { width:390px; height:844px }
+.narrow :is(.lights,.side,.talk,.box,.ai,.new-task,.grip) { display:none }
+.narrow .sheet { inset:0 0 62px; width:100%; height:auto; border-radius:0 }
+.narrow .bar { position:absolute; bottom:0; width:100%; height:62px; padding:0 12px 0 56px;
+  display:flex; align-items:center; justify-content:space-between; color:var(--ink); font-size:16px }
+.narrow .close { left:4px; top:auto; bottom:9px; width:44px; height:44px }
+.narrow .spiral { width:44px; height:44px }
+</style>
+<body>
+<div class="lights"><i></i><i></i><i></i></div><div class="new-task">New task</div>
+<div class="side"></div><div class="ai"></div><div class="sheet" hidden><iframe title="Page"></iframe></div>
+<div class="notices"></div><div class="talk" hidden></div><div class="under"></div>
+<div class="box"><div class="words"></div></div>
+<button class="close" aria-label="Close page" title="Close page"></button>
+<div class="left grip"></div><div class="right grip"></div><div class="bar">gutenberg.org</div>
+<script>if (!location.hash) history.replaceState(null, '', '#walden');</script>
+<script src="screens.js"></script>
+<script>
+for (const state of flags) document.body.classList.add(state);
+$('.close').innerHTML = X;
+$('.close').onclick = () => location.hash = 'walden-closed' + (flags.includes('dark') ? '-dark' : '');
+$('.words').innerHTML = 'gutenberg.org<span>/files/205/205-h/205-h.htm</span>';
+$('.side .second:not(:empty)').textContent = 'Searching the web';
+$('.ai').textContent = 'On this Mac';
+const spiral = `<div class="spiral"><svg viewBox="0 0 24 24"><path d="M12 12c0-3 5-2 5 1 0 6-10 6-11-1C5 2 20 1 21 12c1 12-18 13-19 0C2 6 6 2 11 2"/></svg></div>`;
+$('.composer').innerHTML = 'What did he take with him?' + spiral;
+$('.composer').insertAdjacentHTML('afterend', '<button class="complete">Complete</button>');
+$('.bar').insertAdjacentHTML('beforeend', spiral);
+if (flags.includes('closed')) {
+  document.body.classList.add('openchat');
+  $('.words').textContent = 'What’s next?';
+  for (const note of document.querySelectorAll('.note')) note.onclick = () => location.hash = flags.includes('dark') ? 'walden-dark' : 'walden';
+}
+</script></body></html>
