@@ -12577,6 +12577,41 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "start", 30)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_message_lost_to_memory_is_said(self):
+        """The memory service can't store one message. The window says so, in
+        words that hold nothing of it, and goes on saying it."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed")
+        self.ask_scripted(m, "I like birch spoons.")
+        self.wait(lambda: len(self.facts()) == 1, "the first one to be remembered")
+        self.assertEqual(self.memory_line(m), ["installed", ""])
+        self.ask_scripted(m, "Forget the full disk.")
+        self.wait_memory(m, "saveFailed")
+        words = "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget."
+        for dark in (False, True):
+            for width in (1280, 390, 320):
+                self.look(m, width, 800, dark)
+                # It fades in: having a height doesn't mean anyone can read it.
+                self.wait(lambda: m.execute_script("""
+                    const line = document.querySelector('[data-testid=memory-state]');
+                    const words = document.createRange();
+                    words.selectNodeContents(line);
+                    const box = words.getBoundingClientRect();
+                    if (!box.height) return false;
+                    for (let el = line; el; el = el.parentElement) {
+                      const style = getComputedStyle(el), edge = el.getBoundingClientRect();
+                      if (Number(style.opacity) < 1 || style.visibility !== "visible") return false;
+                      if (style.overflow !== "visible" && (box.left < edge.left - 1 || box.right > edge.right + 1 || box.top < edge.top - 1 || box.bottom > edge.bottom + 1)) return false;
+                    }
+                    return true;
+                """), f"the notice to be readable at {width}, dark {dark}")
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        self.ask_scripted(m, "I like maple bowls.")
+        self.wait(lambda: len(self.facts()) == 2, "the next one to be remembered")
+        self.assertEqual(self.memory_line(m), ["saveFailed", words])
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):
         """The service can take a minute to start. Meanwhile messages are
         answered and items removed, and what was said is remembered after."""
