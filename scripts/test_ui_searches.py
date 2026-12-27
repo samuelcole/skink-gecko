@@ -29,7 +29,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
-from test_ui_next import executable, take_option
+from test_ui_next import Keys, executable, take_option
 from test_ui_pages import UIPages
 
 WORDS = "Quillfeather lanterns"
@@ -50,6 +50,8 @@ SITES = {
     "script": (form() + """<script>document.forms[0].onsubmit = e => { e.preventDefault();
         history.pushState(null, "", "/find?q=" + encodeURIComponent(document.forms[0].q.value)); document.title = "answer"; }</script>""",
         "/find?q={words}"),
+    # With words in both boxes there's no telling which was the search.
+    "two": (form(more="<input id=town name=town>"), "/search?q={words}"),
     # A shop that sells cards isn't asking for one.
     "cards": (form("cards", "/search"), "/search?cards={words}"),
     "account": (form("q", "/ana-lee/search"), None),
@@ -286,6 +288,59 @@ class UISearches(UIPages):
             "ordinary": {"isPrivate": False, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
             "private": {"isPrivate": True, "searches": []},
         })
+
+    def test_a_search_skink_makes_teaches_the_same(self):
+        """Skink types into the box and presses the button, or Return."""
+        m = self.open_shops()
+        # Skink's own clicks open nothing on this computer, where these made-up
+        # names lead. So its look-up answers as it would for a public shop.
+        m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.resolvesHere = async () => false;""")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
+        asked = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+
+        def send(words, name, **arguments):
+            before = turns()
+            text = f"{words} CALL " + json.dumps([dict(name="pages__" + name, arguments=arguments)])
+            if before:
+                self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            else:
+                self.run_item(m, text)
+            self.wait(lambda: asked() or (turns() > before and idle()), "a question or the end", timeout=30)
+            for _ in range(5):
+                if not asked():
+                    break
+                self.real_click(m, "[data-testid=permission-allow]")
+                time.sleep(1)
+                self.wait(lambda: asked() or idle(), "the next question or the end", timeout=30)
+            self.assertTrue(idle())
+
+        def boxes():
+            outline = m.execute_async_script("""
+                const done = arguments[0];
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
+            """)["outline"]
+            return re.findall(r"textbox.*\[ref=(e\d+)\]", outline), re.search(r'button "Go".*\[ref=(e\d+)\]', outline)[1]
+
+        step = lambda ref, do, **more: dict(ref=ref, do=do, why="You asked for it", happens="It searches", effect="none", **more)
+        for name in ("get", "enter", "two"):
+            with self.subTest(name):
+                send("Open it.", "webpane_open", url=f"https://{name}.example/")
+                self.wait(lambda: self.title(m) == "front" and m.execute_script("return window.skinkPaneHost.selected().currentURI.host") == f"{name}.example", f"{name}'s page")
+                typed, go = boxes()
+                last = step(typed[0], "press", key="Enter") if name == "enter" else step(go, "click")
+                send("Search it.", "webpane_act", actions=[*(step(ref, "type", text=WORDS) for ref in typed), last])
+                self.screenshot(m, f"{self._testMethodName}-{name}")
+                self.wait(lambda: self.title(m) == "answer", f"the answer from {name}")
+                if name == "two":
+                    time.sleep(1.5)
+                    self.assertNotIn(name, self.guides())
+                else:
+                    self.wait(lambda: name in self.guides(), f"{name}'s search to be kept")
+                    self.assertEqual(self.guides()[name], [SITES[name][1]])
+        self.check_notes() if "get" in self.guides() else self.fail("nothing was kept")
 
     def test_off_it_watches_nothing(self):
         m = self.open_shops(on=False)
