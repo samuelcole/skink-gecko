@@ -1,0 +1,181 @@
+"""Rendered check for reading the guide a site publishes (skink.ui.siteLearning).
+
+Same app, helpers and arguments as test_ui_searches.py. Needs
+SKINK_SCRIPTED_AGENT, skink-agent's memory-agent test build, from a commit that
+asks for "skink/site_file". The sites are one https server on this machine,
+under made-up names:
+
+- test_a_sites_own_guide_reaches_the_ai: the words arrive, and the request has
+  no cookie and no referrer. A redirect, an app's HTML answer, a missing file,
+  one over 1 MB, one that never ends and one from a private network give nothing.
+- test_a_private_window_asks_for_nothing
+- test_off_it_asks_for_nothing
+"""
+
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ui_next import executable, take_option  # noqa: E402
+from test_ui_pages import UIPages  # noqa: E402
+
+GUIDE = "# Lantern library\n\nOpening hours are on the page called Quillfeather.\n\n- [Hours](/hours.md)\n"
+WORD = "Quillfeather"
+SITES = ("plain", "moved", "page", "missing", "big", "slow", "home")
+
+
+class Sites(BaseHTTPRequestHandler):
+    asked = []
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, body="", kind="text/plain; charset=utf-8", **headers):
+        body = body.encode()
+        self.send_response(status)
+        for name, value in {"Content-Type": kind, "Content-Length": len(body), **headers}.items():
+            self.send_header(name, str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        name = self.headers["Host"].split(".")[0]
+        self.asked.append((name, self.path, {k.lower(): v for k, v in self.headers.items()}))
+        if self.path == "/":
+            return self.answer(200, f"<!doctype html><title>front</title><p>Welcome to {name}.", "text/html",
+                               **{"Set-Cookie": "visitor=seen; Secure; Path=/"})
+        if self.path == "/real.txt":
+            return self.answer(200, GUIDE)
+        if self.path != "/llms.txt" or name == "missing":
+            return self.answer(404, GUIDE)
+        if name == "moved":
+            return self.answer(302, GUIDE, Location="/real.txt")
+        if name == "page":
+            return self.answer(200, "<!doctype html>" + GUIDE, "text/html")
+        if name == "big":
+            return self.answer(200, GUIDE + "x" * (1024 * 1024))
+        if name == "slow":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                for _ in range(40):
+                    self.wfile.write(GUIDE.encode())
+                    self.wfile.flush()
+                    time.sleep(0.5)
+            except OSError:
+                pass  # the window gave up, as it should
+            self.close_connection = True
+            return None
+        return self.answer(200, GUIDE)
+
+
+class UISiteFiles(UIPages):
+    def start(self, on=True):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plain.example",
+                        "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Sites))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(scratch / "cert", scratch / "key")
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.internet = f"127.0.0.1:{server.server_port}"
+        Sites.asked = []
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={
+            "skink.ui.siteLearning": on,
+            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
+            "network.socket.forcePort": f"443={server.server_port}",
+            "network.lna.address_space.public.override": self.internet,
+        })
+        self.addCleanup(lambda: self.screenshot(m, self._testMethodName))
+        # Skink's own opening goes nowhere on this computer, where these made-up
+        # names lead. So its look-up answers as it would for a public site.
+        m.execute_script("""
+            Cc["@mozilla.org/security/certoverride;1"].getService(Ci.nsICertOverrideService)
+              .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true);
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            SkinkAgent.localAddresses.resolvesHere = async ({URI}) => URI.host === "home.example";""")
+        self.wait_agent_ready(m)
+        return m
+
+    def open_site(self, m, name):
+        """What the AI is given when it opens the site: its last tool result."""
+        url = f"https://{name}.example/"
+        before = m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
+        self.run_item(m, f"TELL me about {url} CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))]))
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=task-status]')?.dataset.status === "idle" &&
+              document.querySelector('[data-testid=conversation]')?.innerText.includes("Welcome to " + arguments[0])
+        """, script_args=[name]), f"the answer about {name} (after {before} turns)", timeout=30)
+        return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
+
+    def files(self, name):
+        return [(path, headers) for site, path, headers in Sites.asked if site == name and path not in ("/", "/favicon.ico")]
+
+    def test_a_sites_own_guide_reaches_the_ai(self):
+        m = self.start()
+        for name in SITES:
+            with self.subTest(name):
+                if name == "home":
+                    m.execute_script("Services.prefs.clearUserPref('network.lna.address_space.public.override')")
+                    m.execute_script("Services.obs.notifyObservers(null, 'net:prune-all-connections')")
+                began = time.monotonic()
+                told = self.open_site(m, name)
+                self.screenshot(m, f"{self._testMethodName}-{name}")
+                asked = self.files(name)
+                print(name, [path for path, _ in asked], f"{time.monotonic() - began:.1f} s", WORD in told)
+                self.assertEqual([path for path, _ in asked], ["/llms.txt"], "asked once, and nowhere else")
+                self.assertEqual(WORD in told, name == "plain", told)
+                headers = asked[0][1]
+                self.assertFalse({"cookie", "referer", "authorization", "origin"} & headers.keys(), headers)
+        # The control: this site does get its cookie back from the page itself.
+        m.execute_script("window.skinkPaneHost.open('https://plain.example/', {window: true})")
+        self.wait(lambda: any(site == "plain" and path == "/" and "visitor=seen" in headers.get("cookie", "")
+                              for site, path, headers in Sites.asked), "the cookie on an ordinary visit")
+
+    def test_a_private_window_asks_for_nothing(self):
+        m = self.start()
+        before = set(m.chrome_window_handles)
+        m.execute_script("""Services.ww.openWindow(null, document.documentURI, "_blank",
+            "chrome,remote,fission,private,width=1200,height=800", null)""")
+        self.wait(lambda: set(m.chrome_window_handles) - before, "a private window")
+        m.switch_to_window(next(iter(set(m.chrome_window_handles) - before)))
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "its task box")
+        self.assertIs(m.execute_script("return window.browsingContext.usePrivateBrowsing"), True)
+        self.wait_agent_ready(m)
+        self.assertNotIn(WORD, self.open_site(m, "plain"))
+        self.assertEqual(self.files("plain"), [])
+
+    def test_off_it_asks_for_nothing(self):
+        m = self.start(on=False)
+        self.assertNotIn(WORD, self.open_site(m, "plain"))
+        self.assertEqual(self.files("plain"), [])
+
+
+def load_tests(loader, tests, pattern):
+    """Only this file's own checks, not the ones UIPages brings along."""
+    return unittest.TestSuite(UISiteFiles(name) for name in loader.getTestCaseNames(UISiteFiles) if name in UISiteFiles.__dict__)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    UISiteFiles.app_src = Path(sys.argv[1])
+    if not executable(UISiteFiles.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+    output, rest = take_option(sys.argv[2:], "--output")
+    UISiteFiles.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    UISiteFiles.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_ui_site_files", *rest], verbosity=2)

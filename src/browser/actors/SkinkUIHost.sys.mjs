@@ -370,6 +370,66 @@ function watchPressure(window, candidates) {
   }, { once: true });
 }
 
+const SITE_FILE_BYTES = 1024 * 1024, SITE_FILE_MS = 4000;
+
+// Text a site offers to anyone, or null. No cookies, sign-in or referrer go
+// with it, a redirect ends it, and nothing is cached.
+function readSiteFile(principal, origin, path) {
+  let uri;
+  try {
+    if (typeof path !== "string" || !path.startsWith("/") || path.length > 2000) return null;
+    uri = Services.io.newURI(origin + path);
+    if (uri.prePath !== origin) return null;
+  } catch {
+    return null;
+  }
+  const channel = Services.io.newChannelFromURI(uri, null, principal, null,
+    Ci.nsILoadInfo.SEC_REQUIRE_SAME_ORIGIN_DATA_IS_BLOCKED | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
+    Ci.nsIContentPolicy.TYPE_OTHER).QueryInterface(Ci.nsIHttpChannel);
+  channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.INHIBIT_CACHING | Ci.nsIRequest.LOAD_BYPASS_CACHE |
+    Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+  channel.redirectionLimit = 0;
+  channel.setRequestHeader("Accept", "text/markdown, text/plain", false);
+  return new Promise(resolve => {
+    const chunks = [];
+    let size = 0;
+    const timer = setTimeout(() => channel.cancel(Cr.NS_ERROR_NET_TIMEOUT), SITE_FILE_MS);
+    channel.asyncOpen({
+      QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"]),
+      onStartRequest() {
+        // A site without the file usually answers with its app's HTML. And the
+        // site's name can lead to this computer or network by now.
+        let ours = false;
+        try {
+          ours = channel.responseStatus === 200 && /^text\/(plain|markdown|x-markdown)$/i.test(channel.contentType) &&
+            ![Ci.nsILoadInfo.Local, Ci.nsILoadInfo.Private].includes(channel.loadInfo.ipAddressSpace);
+        } catch {
+          // No answer.
+        }
+        if (!ours) channel.cancel(Cr.NS_BINDING_ABORTED);
+      },
+      onDataAvailable(_request, stream, _offset, count) {
+        const input = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+        input.setInputStream(stream);
+        chunks.push(new Uint8Array(input.readByteArray(count)));
+        size += count;
+        if (size > SITE_FILE_BYTES) channel.cancel(Cr.NS_ERROR_FILE_TOO_BIG);
+      },
+      onStopRequest(_request, status) {
+        clearTimeout(timer);
+        if (!Components.isSuccessCode(status)) return resolve(null);
+        const all = new Uint8Array(size);
+        let at = 0;
+        for (const chunk of chunks) {
+          all.set(chunk, at);
+          at += chunk.length;
+        }
+        return resolve(new TextDecoder().decode(all));
+      },
+    });
+  });
+}
+
 /**
  * @param {Window} window - the chrome window calling in; must be the new
  *   UI's shell document itself, with the system principal.
@@ -1359,6 +1419,19 @@ export function connect(window) {
   // and all, until the page sets its own, so they come out of it too, written
   // as they are in the address or decoded.
   // A page opened beside the list belongs to no chat yet.
+  const isPrivate = () => window.browsingContext?.usePrivateBrowsing !== false;
+
+  // The open site's /llms.txt, or a page it links to: see readSiteFile().
+  async function siteFile(session, path) {
+    if (!Services.prefs.getBoolPref("skink.ui.siteLearning", false) || isPrivate() || !session) return null;
+    const browser = panes.get(session)?.browser;
+    const shown = webDocument(browser);
+    if (!shown || shown.uri.scheme !== "https") return null;
+    const origin = shown.uri.prePath;
+    const text = await readSiteFile(shown.global.documentPrincipal, origin, path);
+    return text !== null && webDocument(browser)?.uri.prePath === origin ? { origin, text } : null;
+  }
+
   function openPage(session) {
     if (!session) return null;
     try {
@@ -1461,7 +1534,7 @@ export function connect(window) {
     }
     const record = { sessionId: null };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
-      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
+      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null, path => siteFile(record.sessionId, path));
     tokens.add(created.token);
     created.update([...BASE_TOOLS]);
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
@@ -1667,7 +1740,9 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      const meta = { skinkTyped: params.typed === true };
+      // Only this window can say it, never the bundle. Anything but false counts
+      // as private, and a private window neither uses nor teaches a site's guide.
+      const meta = { skinkTyped: params.typed === true, privateBrowsing: isPrivate() };
       if (params.handBack === true) meta.skinkHandBack = true;
       else if (params.look === true) meta.skinkLook = true;
       else if (params.retry === true) meta.skinkRetry = true;
