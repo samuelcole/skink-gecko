@@ -1707,16 +1707,18 @@ function Conversation({
   useEffect(() => {
     if (page) setPageClosed(false);
   }, [page]);
+  const pages = pagesOf(item);
   useEffect(() => {
-    const closed = () => {
+    const closed = (event: Event) => {
+      const { task, last } = (event as CustomEvent<{ task: string; last: boolean }>).detail;
+      if (task !== pages) return;
       setPageClosed(true);
-      list.conversation(id)?.forgetHandBack();
+      if (last) list.conversation(id)?.forgetHandBack();
       requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>('[data-testid="composer-input"]')?.focus());
     };
     window.addEventListener("skink-page-closed", closed);
     return () => window.removeEventListener("skink-page-closed", closed);
-  }, [list, id]);
-  const pages = pagesOf(item);
+  }, [list, id, pages]);
   const openLink = useCallback((url: string) => {
     setUp(false);
     void wire.links.open(url).catch(() => {});

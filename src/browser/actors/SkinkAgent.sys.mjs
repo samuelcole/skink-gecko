@@ -325,6 +325,7 @@ export const SkinkAgent = {
       const at = Date.now();
       const pressed = input === "scroll" ? this.uses.get(browser.skinkTask)?.pressed : at;
       this.uses.set(browser.skinkTask, { at, input, url: url.slice(0, 200), pressed });
+      browser.documentGlobal.skinkPaneHost?.pageUsed?.(browser);
       browser.documentGlobal.skinkPaneHost?.tellHolder?.();
     }
     if (input && browser.skinkChat) {

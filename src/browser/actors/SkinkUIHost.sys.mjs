@@ -1007,6 +1007,7 @@ export function connect(window) {
   function endTurn() {
     if (turn) showAsked(turn.session); // a question nobody answered in time
     turn = null;
+    window.skinkPaneHost?.checkClose?.();
     window.skinkPaneHost?.noneComing();
     tellHolder();
   }
@@ -1501,12 +1502,13 @@ export function connect(window) {
               toolCall._meta.skink.share = { to: route ? route.provider : "this AI", known };
             }
             const steps = toolCall._meta.skink.ask?.steps;
+            const session = parsed.params.sessionId;
+            if (turn?.session === session && (page || toolCall.title === "pages__set_site_level" ||
+                (Array.isArray(steps) && toolCall.title === "pages__webpane_act"))) {
+              turn.question = { id: parsed.id, browser: panes.get(session)?.browser };
+              if (viewing === session && stopHiddenQuestion(session)) return;
+            }
             if (Array.isArray(steps)) {
-              const session = parsed.params.sessionId;
-              if (turn?.session === session && toolCall.title === "pages__webpane_act") {
-                turn.question = { id: parsed.id, browser: panes.get(session)?.browser };
-                if (viewing === session && stopHiddenQuestion(session)) return;
-              }
               showAsked(session, steps.map(step => step?.page?.ref).filter(ref => typeof ref === "string"));
             }
             text = JSON.stringify(parsed);

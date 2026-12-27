@@ -155,7 +155,10 @@ function create({ openWindowInfo, name, remoteType, task = viewing, signIn = nul
         cover(b);
         if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
       }
-      if (webProgress.isTopLevel && b === shown) tellAddress();
+      if (webProgress.isTopLevel && b === shown) {
+        if (flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) pageVersion++;
+        tellAddress();
+      }
     },
   };
   b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
@@ -221,6 +224,7 @@ window.browserDOMWindow = {
   openURI(uri, openWindowInfo, where, flags, triggeringPrincipal) {
     const opener = openWindowInfo?.parent?.top.embedderElement;
     const b = create({ task: taskOf(openWindowInfo), signIn: signInOf(opener) });
+    b.skinkPopup = true;
     SkinkAgent.localAddresses.popup(b, opener, openWindowInfo);
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
     show(b);
@@ -240,6 +244,7 @@ window.browserDOMWindow = {
     const opener = params.openerBrowser ?? params.openWindowInfo?.parent?.top.embedderElement;
     const b = create({ openWindowInfo: params.openWindowInfo, name, remoteType: params.openerBrowser?.remoteType,
       task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo), signIn: signInOf(opener) });
+    b.skinkPopup = true;
     SkinkAgent.localAddresses.popup(b, opener, params.openWindowInfo);
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
       show(b);
@@ -277,7 +282,7 @@ window.addEventListener("DOMWindowClose", e => {
    address of what's coming. */
 function address() {
   // Covered comes first: a pane is blank for a moment as it changes process.
-  const empty = !shown || (shown.skinkCovered ? !shown.skinkPicture : isBlank(shown));
+  const empty = !shown || (shown.skinkCovered ? !shown.skinkPicture : !shown.skinkPopup && isBlank(shown));
   const uri = empty ? coming.get(viewing) : shown.skinkCovered ? shown.skinkPictureOf : shown.currentURI;
   if (!uri) return null;
   const safe = Services.io.createExposableURI(uri);
@@ -493,9 +498,10 @@ async function closePage(request) {
       if (answer !== "confirm-close-page") return "kept";
     }
     if (!browser.permitUnload().permitUnload || !current()) return false;
-    host.onPageClose?.(browser.skinkTask, !!request);
+    const task = browser.skinkTask;
+    host.onPageClose?.(task, !!request);
     host.close(String(browser.browserId));
-    window.dispatchEvent(new CustomEvent("skink-page-closed"));
+    window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: !lastOf(task) } }));
     return "closed";
   } finally {
     closing = false;
@@ -504,6 +510,15 @@ async function closePage(request) {
 
 const host = {
   closePage,
+  // Invalidate both a queued instruction and any frame answers already in
+  // flight. The user can resume using a page without replacing its document.
+  pageUsed(browser) {
+    if (browser === shown) {
+      pageVersion++;
+      if (closing) tellAddress();
+    }
+  },
+  checkClose() { if (closing) tellAddress(); },
   pageVersion: () => shown && !shown.skinkCovered && !signInOf(shown) ? pageVersion : undefined,
   detached(session) {
     return [...panes.children].find(b => b.offlineSession === session);

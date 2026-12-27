@@ -6836,6 +6836,16 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=keep-page]")
         self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1)
 
+    def test_close_page_same_document_navigation(self):
+        m = self.start_close_page()
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.real_type(m, "[data-testid=composer-input]", "explain the words close this page" + Keys.ENTER)
+        asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=keep-page]')")
+        self.wait(asking, "ask before closing", 5)
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '#another')")
+        self.wait(lambda: not asking(), "dismiss the stale close question", 5)
+        self.assertEqual(m.execute_script("return String(window.skinkPaneHost.selected().browserId)"), tab)
+
     def test_close_page_quote(self):
         page = self.pages_server(self.woods()) + "/woods.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
