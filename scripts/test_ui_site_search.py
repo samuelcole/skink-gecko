@@ -8,6 +8,7 @@ made up and served from this computer.
 - test_the_page_on_show_is_searched_as_it_is: it isn't opened a second time.
 - test_a_site_that_moved: only the site that was asked about gets the words.
 - test_the_rule_ends_with_the_search: after it, pages go where they like again.
+- test_a_link_in_results_still_loading: the person goes on from them undisturbed.
 - test_off: as it ships, nothing of this is there.
 - test_left_alone: anything else is opened as it is, and gets no words.
 - test_nothing_is_typed: the page's own scripts see no typing, click or submit.
@@ -159,7 +160,7 @@ class UISiteSearch(UINext):
                 self.end_headers()
                 if url.path == "/halfway":
                     # On show, and never done loading. All of it is a link.
-                    self.wfile.write(b"<!doctype html><title>half</title><a href='http://other.example.org/' style='position:fixed;inset:0'>Elsewhere</a>" + b" " * 4096)
+                    self.wfile.write(b"<!doctype html><title>half</title><a href='http://other.example.org/' style='position:fixed;inset:0'>Elsewhere</a><script>new PerformanceObserver(() => fetch('/saw/drawn')).observe({type: 'paint', buffered: true})</script>" + b" " * 4096)
                     self.wfile.flush()
                     held.wait(40)
                     return
@@ -300,24 +301,6 @@ class UISiteSearch(UINext):
             self.assertTrue(opened["failed"], opened)
             self.assertNotIn("the user is using", opened["text"])
             self.assertNotEqual(self.showing(m), "http://other.example.org/")
-        with self.subTest("the person follows a link in results that are still loading"):
-            (self.data_root / "used").unlink(missing_ok=True)
-            self.asked.clear()
-            self.run_item(m, "use " + json.dumps([self.look("halfway")]))
-            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "half", "the results to show")
-            self.assertTrue(ruled())
-            m.execute_script("""
-                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
-                for (const type of ["mousedown", "mouseup"])
-                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
-            self.wait(lambda: self.showing(m) == "http://other.example.org/", "the page they chose", timeout=5)
-            seen = []
-            self.wait(lambda: seen.append(self.showing(m)) or (self.data_root / "used").exists() or seen[-1] != "http://other.example.org/", "the call to end", timeout=30)
-            self.assertEqual(set(seen), {"http://other.example.org/"}, "they were taken back")
-            told = json.loads((self.data_root / "used").read_text())
-            time.sleep(1)
-            self.assertEqual(self.showing(m), "http://other.example.org/", "they were taken back")
-            self.assertIn("the user is using the page themselves", told["text"])
         with self.subTest("Stop"):
             (self.data_root / "used").unlink(missing_ok=True)
             self.asked.clear()
@@ -352,6 +335,31 @@ class UISiteSearch(UINext):
                   return got;
                 })().then(done, e => done(String(e)));"""),
                 dict(thrown="no", afterError=False, olderEnds=True, newerEnds=False, scroll=True, address=False, opens=False))
+
+    def test_a_link_in_results_still_loading(self):
+        """Following it is the person's doing: they aren't taken back, and the
+        model is told the page is theirs."""
+        m = self.open_sites()
+        (self.data_root / "used").unlink(missing_ok=True)
+        self.asked.clear()
+        self.run_item(m, "use " + json.dumps([self.look("halfway")]))
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "half", "the results to show")
+        # Until it's drawn, a picture of the page before is in its place, and
+        # a press on that reaches no page.
+        self.wait(lambda: ["GET", "halfway", "/saw/drawn", []] in self.asked and m.execute_script(
+            "return !window.skinkPaneHost.selected().skinkCovered"), "the results to be on show")
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: self.showing(m) == "http://other.example.org/", "the page they chose", timeout=5)
+        seen = []
+        self.wait(lambda: seen.append(self.showing(m)) or (self.data_root / "used").exists() or seen[-1] != "http://other.example.org/", "the call to end", timeout=30)
+        self.assertEqual(set(seen), {"http://other.example.org/"}, "they were taken back")
+        told = json.loads((self.data_root / "used").read_text())
+        time.sleep(1)
+        self.assertEqual(self.showing(m), "http://other.example.org/", "they were taken back")
+        self.assertIn("the user is using the page themselves", told["text"])
 
     def test_off(self):
         """As it ships: no words are offered to the model, or used if it gives some."""
