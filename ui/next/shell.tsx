@@ -553,7 +553,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
         <dl className="skink-site-values" data-scrolls="" tabIndex={0}>
           {fields.map(([key, value]) => (
             <Fragment key={key}>
-              <dt><bdi>{key.trim() ? key : JSON.stringify(key)}</bdi></dt>
+              <dt><bdi>{siteValue(key)}</bdi></dt>
               <dd><bdi>{siteValue(value)}</bdi></dd>
             </Fragment>
           ))}

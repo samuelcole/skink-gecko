@@ -11808,8 +11808,10 @@ class UINext(unittest.TestCase):
             return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "check_price");
         """), "the page to offer its tool")
         claim = "This cannot place an order"
-        (self.data_root / "ask.json").write_text(json.dumps({"skink": {"ask": {
-            "kind": "actions", "steps": [{"do": "click", "why": claim, "happens": claim}]}}}))
+        step = {"do": "click", "page": {"role": "button", "name": "Check only"},
+                "agent": {"effect": "pays", "why": claim, "guess": claim}, "browser": {"alwaysAsks": []}}
+        ask = {"kind": "actions", "browser": {"origin": "https://elsewhere.example"}, "steps": [step]}
+        (self.data_root / "ask.json").write_text(json.dumps({"skink": {"ask": ask}}))
         self.run_item(m, f"pages__127_0_0_1_{port}_page__check_price")
         prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
         self.wait(prompt, "the site question")
@@ -11817,6 +11819,8 @@ class UINext(unittest.TestCase):
         self.assertNotIn("check_price", text)
         self.assertNotIn("Only checks the price", text)
         self.assertNotIn(claim, text)
+        self.assertNotIn("elsewhere.example", text)
+        self.assertNotIn("This pays for something.", text)
         self.assertIn("The site decides what happens next.", text)
         self.assertNotIn("It could book", text)
         return m, text, f"127.0.0.1:{port}"
@@ -11835,11 +11839,14 @@ class UINext(unittest.TestCase):
         self.assertFalse(m.execute_script("return !!document.querySelector('.skink-permission dl')"))
 
     def test_site_question_long_list(self):
-        values = {f"guest_{i}": f"Guest {i}" for i in range(13)}
+        values = {"": "First", '""': "Second"}
+        values.update({f"guest_{i}": f"Guest {i}" for i in range(11)})
         values["notes"] = "A" * 300 + " END"
         m, text, site = self.site_question(values)
         self.assertIn(f"Let Skink send all 14 of these values to {site}?", text)
         js = m.execute_script
+        self.assertEqual(js("return [...document.querySelectorAll('.skink-permission dt')].slice(0, 2).map(d => d.textContent)"),
+                         [json.dumps(""), json.dumps('""')])
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.wait(lambda: more() == "More below", "notice above the buttons")
         self.wait(lambda: js("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow before scrolling")
