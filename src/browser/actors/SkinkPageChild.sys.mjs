@@ -41,9 +41,17 @@ export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
-  // Unknown until we have watched this document from its creation. A submit
-  // is not evidence that the site saved the edit. Never send field contents.
-  #edited = null;
+
+  // A submit doesn't mean the words were saved. Keep only the fact of an
+  // edit, never the words. document.open() removes the listeners without
+  // replacing this actor: only report clean while our listener is still there.
+  #changed = false;
+  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  get #edited() {
+    if (this.#changed) return true;
+    return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
+      listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
+  }
 
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
@@ -75,16 +83,15 @@ export class SkinkPageChild extends JSWindowActorChild {
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
-      this.#edited ??= false;
-      const edited = e => { if (e.isTrusted) this.#edited = true; };
-      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart"]) {
-        this.contentWindow.addEventListener(type, edited, { capture: true, mozSystemGroup: true });
+      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart", "submit"]) {
+        this.contentWindow.addEventListener(type, this.#noteEdit, { capture: true, mozSystemGroup: true });
       }
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
-    if (event.isTrusted && event.type === "keydown" && !event.metaKey && !event.ctrlKey &&
-        (event.key.length === 1 || ["Backspace", "Delete"].includes(event.key))) this.#edited = true;
+    // A custom editor can consume keydown without ever firing input.
+    if (event.type === "keydown" && !event.ctrlKey && !event.metaKey &&
+        (event.key.length === 1 || ["Backspace", "Delete", "Enter", "Dead"].includes(event.key))) this.#noteEdit(event);
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
