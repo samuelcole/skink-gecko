@@ -12401,7 +12401,20 @@ class UINext(unittest.TestCase):
         self.ask_scripted(m, "Forget Karl.")
         self.wait_memory(m, "saveFailed")
         self.assertEqual(self.memory_line(m)[1], "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.")
-        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=memory-state]').getBoundingClientRect().height > 0"))
+        # It fades in: having a height doesn't mean anyone can read it.
+        self.wait(lambda: m.execute_script("""
+            const line = document.querySelector('[data-testid=memory-state]');
+            const words = document.createRange();
+            words.selectNodeContents(line);
+            const box = words.getBoundingClientRect();
+            if (!box.height) return false;
+            for (let el = line; el; el = el.parentElement) {
+              const style = getComputedStyle(el), edge = el.getBoundingClientRect();
+              if (Number(style.opacity) < 1 || style.visibility !== "visible") return false;
+              if (style.overflow !== "visible" && (box.left < edge.left - 1 || box.right > edge.right + 1 || box.top < edge.top - 1 || box.bottom > edge.bottom + 1)) return false;
+            }
+            return true;
+        """), "the notice to be readable")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):
