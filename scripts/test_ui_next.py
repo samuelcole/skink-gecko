@@ -17155,6 +17155,47 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(self.page_on_show(m), f"{server.site}/ann.html")
         self.only_its_own(server)
 
+    def test_several_tasks_ask_about_storage(self):
+        """Three tasks each wait for an answer about an AI that may store what
+        it's sent. Each answer is that task's own, and a no ends only its turn."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        """)
+        names = lambda: [name for name in ("ann", "bob", "cat") if any(f"say {name}" in r["body"] for r in server.requests)]
+        asks = lambda: "This AI may store" in (self.question(m) or "")
+        for i, name in enumerate(("ann", "bob", "cat")):
+            (self.add_item if i else self.run_item)(m, f"say {name}")
+            self.wait(lambda: self.row(m, name)["status"] == "Needs your answer", f"{name} to ask")
+        self.assertEqual(names(), [], "nothing goes before an answer")
+        self.screenshot(m, f"{self._testMethodName}-three-ask")
+
+        self.conversation(m, "bob")
+        self.wait(asks, "bob's question")
+        self.real_click(m, "[data-testid=share-no]")
+        self.wait(lambda: "Not sent" in (self.row(m, "bob")["status"] or ""), "bob's no")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice of another AI")
+        self.press_soon(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to close")
+        self.assertEqual([self.row(m, name)["status"] for name in ("ann", "cat")], ["Needs your answer"] * 2)
+
+        self.conversation(m, "ann")
+        self.wait(asks, "ann's question")
+        self.accept_storage_warning(m)
+        self.wait(lambda: "For ann: done." in self.conversation(m, "ann"), "ann's answer", 30)
+        self.assertEqual(names(), ["ann"], "a yes in ann's task sent another's words")
+        self.assertEqual(self.row(m, "cat")["status"], "Needs your answer")
+        self.conversation(m, "cat")
+        self.wait(asks, "cat's question")
+        self.accept_storage_warning(m)
+        self.wait(lambda: "For cat: done." in self.conversation(m, "cat"), "cat's answer", 30)
+        self.assertEqual(names(), ["ann", "cat"])
+        # What was answered for this AI holds for the next message.
+        self.add_item(m, "say dan")
+        self.wait(lambda: any("say dan" in r["body"] for r in server.requests), "dan to go without a question", 30)
+
     def test_a_press_as_another_task_is_opened(self):
         """After Allow, opening another task must neither cancel the press
         nor send it to the newly opened page."""
