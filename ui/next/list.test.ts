@@ -591,6 +591,17 @@ test("removing an item waits for another one's run instead of failing", async ()
   assert.deepEqual(items.map(item => item.text), ["a"]);
 });
 
+test("a close reply retains its original page version while the local model loads", async () => {
+  const { list, finish, sent } = fakeAgent([{ url: "https://example.org" }], "loading");
+  await list.start();
+  const reply = list.run("i1", "close this page", undefined, 42);
+  list.setModelState("ready");
+  await settle();
+  assert.equal(sent.find(m => m.method === "session/prompt")!.params.closeVersion, 42);
+  finish("closed");
+  await reply;
+});
+
 test("a run while the model is loading waits, says so, and starts by itself once the model is ready, in order", async () => {
   const { list, finish, prompts } = fakeAgent([{ text: "a" }, { text: "b" }], "loading");
   await list.start();

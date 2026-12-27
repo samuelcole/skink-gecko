@@ -41,6 +41,9 @@ export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
+  // Unknown until we have watched this document from its creation. A submit
+  // is not evidence that the site saved the edit. Never send field contents.
+  #edited = null;
 
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
@@ -72,11 +75,16 @@ export class SkinkPageChild extends JSWindowActorChild {
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
-      // PageActionsChild installs the page's WebMCP host; this actor no
-      // longer has anything to do at window creation.
+      this.#edited ??= false;
+      const edited = e => { if (e.isTrusted) this.#edited = true; };
+      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart"]) {
+        this.contentWindow.addEventListener(type, edited, { capture: true, mozSystemGroup: true });
+      }
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    if (event.isTrusted && event.type === "keydown" && !event.metaKey && !event.ctrlKey &&
+        (event.key.length === 1 || ["Backspace", "Delete"].includes(event.key))) this.#edited = true;
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
@@ -259,7 +267,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   async receiveMessage({ name, data }) {
-    // Embedded documents report takeover only. Inspection and input stay
+    if (name === "Skink:Edited") return this.#edited;
+    // Embedded documents report takeover and the edit flag only. Inspection and input stay
     // on the top-level HTTP(S) page.
     if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;

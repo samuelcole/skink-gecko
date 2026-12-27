@@ -9,7 +9,7 @@ import { eachStep, oneLook, sortSteps, summary } from "./steps.ts";
 function Step({ call }: { call: ToolCallView }) {
   return (
     <li data-testid="tool-call" data-tool={call.title} data-status={call.status} data-worded={!!call.step} data-permission={call.permission ?? ""}>
-      {call.step || call.title}
+      {call.step || (call.title === "pages__webpane_close" && call.status === "pending" ? "Closing the page" : call.title)}
     </li>
   );
 }

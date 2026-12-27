@@ -77,6 +77,8 @@ export interface PromptParams {
   retry?: boolean;
   sessionId: string;
   prompt: TextContent[];
+  /** Window-local document version when the person submitted this reply. */
+  closeVersion?: number;
   /** True only if the person typed all of it here. Memory is looked up and
    * saved only for these; anything else may carry a page's words. */
   typed?: boolean;

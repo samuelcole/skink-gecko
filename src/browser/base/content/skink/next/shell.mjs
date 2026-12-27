@@ -295,7 +295,19 @@ function address() {
     rest: safe.pathQueryRef.slice(2000),
   };
 }
-const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
+// A queued reply must not authorize closing a different page, even after a
+// switch away and back. This number stays in chrome, never in the prompt.
+let pageVersion = 0;
+let lastBrowser, lastGlobal;
+const tellAddress = () => {
+  const global = shown?.browsingContext?.currentWindowGlobal;
+  if (shown !== lastBrowser || global !== lastGlobal) {
+    pageVersion++;
+    lastBrowser = shown;
+    lastGlobal = global;
+  }
+  window.dispatchEvent(new CustomEvent("skink-address", { detail: address() }));
+};
 
 /* Who has the page on show, Skink or the person, and since when. Null without
    a page, beside no task, or on a sign-in. SkinkUIHost decides (holderOf). */
@@ -402,7 +414,97 @@ function lastOf(task) {
   return its.findLast(signInOf) ?? its.at(-1) ?? null;
 }
 
+// A missing actor or a frame that cannot answer isn't a clean bill of health.
+async function cleanPage(browser) {
+  const frames = () => browser.browsingContext.getAllBrowsingContextsInSubtree()
+    .map(context => context.currentWindowGlobal);
+  let timeout;
+  try {
+    const before = frames();
+    const edits = await Promise.race([
+      Promise.all(before.map(frame => frame.getActor("SkinkPage").sendQuery("Skink:Edited"))),
+      new Promise(resolve => { timeout = setTimeout(() => resolve(null), 1500); }),
+    ]);
+    const after = frames();
+    return !!edits?.length && before.length === after.length &&
+      before.every((frame, i) => frame === after[i] && edits[i] === false);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function askClose(warn, current, signal) {
+  const dialog = html("dialog");
+  dialog.className = "skink-close-question";
+  dialog.setAttribute("aria-labelledby", "close-heading");
+  const heading = html("h2");
+  heading.id = "close-heading";
+  heading.textContent = "Close this page?";
+  dialog.append(heading);
+  if (warn) {
+    const warning = html("p");
+    warning.id = "close-warning";
+    warning.textContent = "You may lose changes you made on this page.";
+    dialog.setAttribute("aria-describedby", warning.id);
+    dialog.append(warning);
+  }
+  for (const [id, label] of [["keep-page", "Keep open"], ["confirm-close-page", "Close page"]]) {
+    const button = html("button");
+    button.dataset.testid = id;
+    button.textContent = label;
+    button.addEventListener("click", () => dialog.close(id));
+    dialog.append(button);
+  }
+  document.documentElement.append(dialog);
+  const cancel = () => dialog.close();
+  const check = () => { if (!current()) cancel(); };
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      window.removeEventListener("skink-address", check);
+      signal?.removeEventListener("abort", cancel);
+      dialog.remove();
+      resolve(dialog.returnValue);
+    }, { once: true });
+    window.addEventListener("skink-address", check);
+    signal?.addEventListener("abort", cancel);
+    dialog.showModal();
+  });
+}
+
+let closing = false;
+async function closePage(request) {
+  const browser = shown;
+  const version = pageVersion;
+  const global = browser?.browsingContext?.currentWindowGlobal;
+  if (closing || !global || browser.skinkCovered || signInOf(browser) || document.querySelector("dialog:modal")) return false;
+  const current = () => version === pageVersion && shown === browser && browser.isConnected &&
+    !browser.skinkCovered && global === browser.browsingContext?.currentWindowGlobal &&
+    (!request || (request.session === browser.skinkTask && !request.signal?.aborted && request.active()));
+  if (!current()) return false;
+  closing = true;
+  try {
+    const clean = await cleanPage(browser);
+    if (!current()) return false;
+    if (!clean || (request && request.version !== version)) {
+      const answer = await askClose(!clean, current, request?.signal);
+      if (!current()) return false;
+      if (answer !== "confirm-close-page") return "kept";
+    }
+    if (!browser.permitUnload().permitUnload || !current()) return false;
+    host.onPageClose?.(browser.skinkTask, !!request);
+    host.close(String(browser.browserId));
+    window.dispatchEvent(new CustomEvent("skink-page-closed"));
+    return "closed";
+  } finally {
+    closing = false;
+  }
+}
+
 const host = {
+  closePage,
+  pageVersion: () => shown && !shown.skinkCovered && !signInOf(shown) ? pageVersion : undefined,
   detached(session) {
     return [...panes.children].find(b => b.offlineSession === session);
   },

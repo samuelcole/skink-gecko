@@ -235,7 +235,15 @@ uses. The drift check reads that file too.
 ### The new UI's pages registry (in-process, per window)
 
 Behind the same agent socket, `SkinkUIHost` binds one `SkinkPagesServer`
-registry per session (`session/new`/`session/load` above), offering only
+registry per session (`session/new`/`session/load` above). `webpane_close`
+takes no arguments and can close only the visible page of the running session.
+The window asks first unless a fresh, exact close request was submitted for
+that same page and all frames report no edits. The window’s `closeVersion`
+travels from the reply to the host and is stripped before `session/prompt`
+reaches the agent. This is distinct from `pane.close`, which removes the
+browsers of a task leaving the list but keeps its saved address.
+
+The registry also offers
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an
 HTTP 4xx/5xx response is an error, not a success, and so is a local address

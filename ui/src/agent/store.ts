@@ -38,6 +38,8 @@ export interface TaskStore {
    * nothing instead of folding onto state left over from before the
    * disconnect — or just call `load()` below, which does both. */
   reset(): void;
+  /** A newly opened page cannot resume work left on a closed one. */
+  forgetHandBack(): void;
   /** `reset()` followed by `client.loadSession`, as one call: the reset
    * can't be forgotten, because there's no separate step to forget. */
   load(params: Omit<LoadSessionParams, "sessionId">): Promise<unknown>;
@@ -100,6 +102,12 @@ export function createTaskStore(sessionId: string, client: AcpClient): TaskStore
     },
     getSnapshot() {
       return view;
+    },
+    forgetHandBack() {
+      const last = view.turns.at(-1);
+      if (!last?.handBack) return;
+      view = { ...view, turns: [...view.turns.slice(0, -1), { ...last, handBack: undefined }] };
+      notify();
     },
     reset() {
       doReset();

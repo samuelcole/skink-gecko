@@ -497,10 +497,11 @@ while True:
             open(data + "/held", "w").close()
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
-        if text in ("close this page", "explain the words close this page"): use_tools([["webpane_close", {}]])
+        close_call = text in ("close this page", "explain the words close this page")
+        if close_call: use_tools([["webpane_close", {}]])
         elif text.startswith("use "): use_tools(json.loads(text[4:]))
         if text.startswith("act "): act()
-        if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
+        if close_call or text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
             for i in items:
                 if i.get("sessionId") == sid: i["result"] = text[4:]
@@ -6775,6 +6776,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=close-page]")
         self.check_page_closed(m)
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "still here")
+        self.columns_settled(m)
         self.screenshot(m, "close-page-after")
         self.quit_app(m)
         m = self.run_app(ui_next=True, again=True)
@@ -6793,6 +6795,13 @@ class UINext(unittest.TestCase):
         m = self.start_close_page()
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth < 900"), "narrow")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-bar] .skink-close-page')"), "bar button")
+        self.columns_settled(m)
+        self.assertTrue(m.execute_script("""
+            const button = document.querySelector('[data-testid=close-page]').getBoundingClientRect();
+            const site = document.querySelector('.skink-bar-site').getBoundingClientRect();
+            return button.width >= 44 && button.height >= 44 && button.right <= site.left;
+        """))
         self.screenshot(m, "close-page-narrow")
         self.real_click(m, "[data-testid=close-page]")
         self.check_page_closed(m)
@@ -6821,6 +6830,40 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=keep-page]')"), "ask before closing", 5)
         self.real_click(m, "[data-testid=keep-page]")
         self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1)
+
+    def test_close_page_quote(self):
+        page = self.pages_server(self.woods()) + "/woods.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page}], ["webpane_point", {"text": self.WOODS}]], same_task=False)
+        self.real_click(m, "[data-testid=close-page]")
+        self.check_page_closed(m)
+        self.columns_settled(m)
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == self.WOODS, "the passage reopened and highlighted")
+
+    def test_local_model_closes_the_page(self):
+        self.require_model()
+        url = self.two_pages() + "/a.html"
+        m = self.run_app(ui_next=True, model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, "the page")
+        self.real_type(m, "[data-testid=composer-input]", "close this page" + Keys.ENTER)
+        def result():
+            return m.execute_script("""
+                if (document.querySelector('[data-testid=keep-page]')) return 'unexpected question';
+                if (document.querySelector('[data-testid=tool-call][data-status=failed]')) return 'tool failed';
+                return !window.skinkPaneHost.list().length ? 'closed' : null;
+            """)
+        self.wait(result, "the local model to close it", 130)
+        self.assertEqual(result(), "closed")
+        self.assertEqual([row["open"] for row in self.rows(m)], [True])
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=tool-call]')?.textContent") == "Closed the page",
+                  "close step in the conversation")
+        self.columns_settled(m)
 
     def test_an_items_page_comes_back(self):
         asked = []

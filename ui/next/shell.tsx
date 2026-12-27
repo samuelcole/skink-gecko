@@ -588,6 +588,8 @@ interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
+  closePage?(): Promise<"closed" | "kept" | false>;
+  pageVersion?(): number | undefined;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
 }
@@ -672,6 +674,18 @@ function usePageShown(): boolean {
       return () => window.removeEventListener("skink-address", changed);
     },
     () => document.documentElement.hasAttribute("pages"),
+  );
+}
+
+function ClosePage() {
+  return (
+    <button type="button" className="skink-close-page" data-testid="close-page" aria-label="Close page"
+      title={navigator.platform.startsWith("Mac") ? "Close page (⌃⌘W)" : "Close page (Ctrl+Alt+W)"}
+      onClick={() => void paneHost()?.closePage?.()}>
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10">
+        <path d="M1 1l8 8M9 1L1 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    </button>
   );
 }
 
@@ -810,6 +824,7 @@ function Composer({
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
+  const narrow = useNarrow();
   // The bar's hint can wrap at large text sizes. Size the field for it just like a draft,
   // but not under a question: its buttons need the room.
   const barHint = bar ? "Reply to Skink" : "";
@@ -929,6 +944,7 @@ function Composer({
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
+      {((bar && narrow) || (address && !over && !narrow)) && !paneHost()?.signingIn?.() && <ClosePage />}
       {bar && (
         <>
           <span className="skink-bar-site">
@@ -1687,6 +1703,19 @@ function Conversation({
     reading.current = { up: bar ? up : null, earlier, news };
   }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const [pageClosed, setPageClosed] = useState(false);
+  useEffect(() => {
+    if (page) setPageClosed(false);
+  }, [page]);
+  useEffect(() => {
+    const closed = () => {
+      setPageClosed(true);
+      list.conversation(id)?.forgetHandBack();
+      requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>('[data-testid="composer-input"]')?.focus());
+    };
+    window.addEventListener("skink-page-closed", closed);
+    return () => window.removeEventListener("skink-page-closed", closed);
+  }, [list, id]);
   const pages = pagesOf(item);
   const openLink = useCallback((url: string) => {
     setUp(false);
@@ -1813,6 +1842,7 @@ function Conversation({
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
+      <span role="status" className="skink-visually-hidden">{pageClosed ? "Page closed" : ""}</span>
       <div className="skink-panel" inert={away}>
         <div className="skink-panel-in">
           {narrow && (
@@ -1875,7 +1905,7 @@ function Conversation({
         draft={draft}
         setDraft={setDraft}
         onSend={text => {
-          const sent = list.run(id, text);
+          const sent = list.run(id, text, undefined, paneHost()?.pageVersion?.());
           replyInstead();
           return sent;
         }}

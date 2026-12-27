@@ -72,6 +72,7 @@ type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
 export interface ModelWaitingEntry {
   id: string;
+  closeVersion?: number;
   followUp: FollowUp | undefined;
   choice: number;
   resolve(sent: Sent): void;
@@ -372,7 +373,7 @@ export class TaskList {
     // Entered in order, so the chain below (which itself serializes) runs
     // them in the order they were asked to start.
     for (const entry of waiting) {
-      void this.#enqueue(entry.id, entry.followUp, entry.choice).then(entry.resolve);
+      void this.#enqueue(entry.id, entry.followUp, entry.choice, entry.closeVersion).then(entry.resolve);
       if (this.#next.get(entry.id)?.held) this.#lineUp(entry.id);
     }
   }
@@ -754,12 +755,12 @@ export class TaskList {
    * model already is left alone. While the model is still loading, this
    * holds the item here instead — `show`/`edit`/`tick`/`remove` on any item
    * keep working, since none of them goes through `#inTurn` to get here. */
-  run(id: string, followUp?: FollowUp, choice = this.#choice): Promise<Sent> {
+  run(id: string, followUp?: FollowUp, choice = this.#choice, closeVersion?: number): Promise<Sent> {
     if (this.#going(id)) return Promise.resolve(null);
     const item = this.#item(id);
     if (item?.state === "archived") this.#kept.set(id, item);
-    if (!this.#modelReady || choice === NEXT_AI) return new Promise(resolve => this.#wait({ id, followUp, choice, resolve }));
-    return this.#enqueue(id, followUp, choice);
+    if (!this.#modelReady || choice === NEXT_AI) return new Promise(resolve => this.#wait({ id, followUp, choice, resolve, closeVersion }));
+    return this.#enqueue(id, followUp, choice, closeVersion);
   }
 
   #wait(entry: ModelWaitingEntry): void {
@@ -832,7 +833,7 @@ export class TaskList {
     }
   }
 
-  #enqueue(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+  #enqueue(id: string, followUp: FollowUp | undefined, choice: number, closeVersion?: number): Promise<Sent> {
     return new Promise<Sent>((resolve, reject) => {
       // Settles at Stop, not when its turn would have come.
       const ticket: { giveUp(): void; text: FollowUp | undefined; choice: number } = { giveUp: () => resolve(null), text: followUp, choice };
@@ -842,8 +843,8 @@ export class TaskList {
         if (this.#tickets.get(id) !== ticket) return; // stopped while waiting
         this.#tickets.delete(id);
         // It waits for the other AI outside this line.
-        if (ticket.choice === NEXT_AI) this.#wait({ id, followUp, choice: NEXT_AI, resolve });
-        else resolve(await this.#work(id, followUp, ticket.choice));
+        if (ticket.choice === NEXT_AI) this.#wait({ id, followUp, choice: NEXT_AI, resolve, closeVersion });
+        else resolve(await this.#work(id, followUp, ticket.choice, closeVersion));
       }).catch(reject);
     });
   }
@@ -920,7 +921,7 @@ export class TaskList {
   }
 
   /** One turn, once it's an item's place in the line. */
-  async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+  async #work(id: string, followUp: FollowUp | undefined, choice: number, closeVersion?: number): Promise<Sent> {
     const retry = followUp === AGAIN; // before resolving the unanswered words
     let unopened = ""; // the words, if `again` couldn't know them yet
     if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
@@ -961,7 +962,7 @@ export class TaskList {
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
       try {
-        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(closeVersion !== undefined ? { closeVersion } : {}), ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.

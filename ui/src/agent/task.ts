@@ -121,7 +121,8 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
-      if (!findToolCall(view.turns, update.toolCallId)) {
+      const call = findToolCall(view.turns, update.toolCallId);
+      if (!call) {
         // The agent always opens a tool call (tool_call) before it ever
         // updates one. An update for an id this view never saw opened
         // means an earlier push — most likely that very tool_call — was
@@ -130,9 +131,19 @@ function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
         // call row that was never really announced.
         return withDrop(view);
       }
+      let meta = update._meta?.skink;
+      // Before the agent had a close step, only its live result distinguished
+      // keeping the page from closing it. Don't guess on a replay without it.
+      if (call.title === "pages__webpane_close" && !meta?.step) {
+        const content = "content" in update && update.content;
+        const text = Array.isArray(content) && content[0]?.content?.text;
+        const step = update.status === "failed" ? "Couldn't close the page" :
+          text === "Kept the page open" || text === "Closed the page" ? text : undefined;
+        if (step) meta = { ...meta, step };
+      }
       return {
         ...view,
-        turns: applyToolCallUpdate(view.turns, update.toolCallId, update.status, update._meta?.skink),
+        turns: applyToolCallUpdate(view.turns, update.toolCallId, update.status, meta),
       };
     }
     default:
