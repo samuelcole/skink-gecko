@@ -20,7 +20,7 @@ On a Mac, Skink keeps running after you close its window. Click it in the Dock, 
 
 If a reply is too long to send, it stays in the box for you to shorten. There’s no **Try again**: that would resend the previous message.
 
-If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. For Otari, Skink fills in the server that refused the message. If Skink can’t tell which server it was, the address is blank. If the service refuses the request or reaches a limit, you can choose another AI instead. Skink says when Otari reports that there isn't enough credit for a request. It doesn't infer that from a payment error alone. If Skink already opened the address you asked for, **Try again** leaves the page in place. If you closed it, the AI can open it again if needed. Typing the request again opens it anew.
+If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. For Otari, Skink fills in the server that refused the message, including `/v1` or `/api/v1` for a custom server. If Skink can’t tell which server it was, the address is blank. If the service refuses the request or reaches a limit, you can choose another AI instead. Skink says when Otari reports that there isn't enough credit for a request. It doesn't infer that from a payment error alone. If Skink already opened the address you asked for, **Try again** leaves the page in place. If you closed it, the AI can open it again if needed. Typing the request again opens it anew.
 
 ## Manage saved chats
 

@@ -141,6 +141,15 @@ function asOtari({ api, model }) {
   return { destination: api, model };
 }
 
+// Offer only the server and a recognized API path, never credentials,
+// a query or a fragment. Two sign-ins can share the same origin.
+function otariSignInAddress(url) {
+  if (!url || !["https:", "http:"].includes(url.protocol)) return null;
+  const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+  const parsed = parseOtariAddress(url.origin + url.pathname);
+  return parsed.ok ? parsed.origin + (parsed.prefix ?? "") : null;
+}
+
 // http(s), no userinfo: the one shape the pane (and a delivered link) may open.
 function parseWebUrl(href) {
   let url;
@@ -1578,10 +1587,8 @@ export function connect(window) {
               const data = parsed.error.data;
               data.provider = turn.route.provider;
               if (data.provider === "Otari" && data.reason === "key_refused") {
-                // Only the origin, as for a failed sign-in at startup. Never
-                // take the retry address from the service's error or a later choice.
-                const url = URL.parse(turn.route.destination);
-                data.otariOrigin = url && ["https:", "http:"].includes(url.protocol) ? url.origin : null;
+                // Never take the retry address from the service's error or a later choice.
+                data.otariOrigin = otariSignInAddress(URL.parse(turn.route.destination));
               }
               // Older windows read only the general refusal from the agent.
               if (data.provider === "Otari" && data.reason === "model_refused" && data.refusal === "otari_credit") {
@@ -2428,10 +2435,7 @@ export function connect(window) {
         try {
           const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
           if (saved.destination) {
-            const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-            const url = new URL(saved.destination);
-            const parsed = ["https:", "http:"].includes(url.protocol) && parseOtariAddress(url.origin + url.pathname);
-            server = parsed && parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
+            server = otariSignInAddress(new URL(saved.destination)) ?? "";
           }
           if (provider) online = await onlineRoute({ ...saved, provider });
           if (online) problem = false;

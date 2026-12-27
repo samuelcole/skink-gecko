@@ -18258,14 +18258,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_unknown_chat_key_retry(self):
         self.check_chat_key_retry(None, unknown=True)
 
-    def check_chat_key_retry(self, host, unknown=False):
+    def test_removed_chat_key_retry(self):
+        self.check_chat_key_retry(None, removed=True)
+
+    def test_sibling_chat_key_retry(self):
+        self.check_chat_key_retry(None, removed=True, sibling=True)
+
+    def check_chat_key_retry(self, host, unknown=False, removed=False, sibling=False):
         chat = self.stand_in(Scripted)
         other = self.stand_in()
         chat.issues, other.issues = "fixture-key", "another-key"
         release = threading.Event()
         self.addCleanup(release.set)
         chat.script = [401 if host else lambda _: 401 if release.wait(45) else 500]
-        address = f"https://{host}" if host else chat.api.removesuffix("/v1")
+        address = f"https://{host}" if host else chat.api
         selected = SimpleNamespace(api=address + "/api/v1") if host else chat
         # Gecko uses the test proxy. The native agent ignores it: translate
         # its gateway on stdin before the packaged agent sees a hosted URL.
@@ -18302,27 +18308,43 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.wait(lambda: self.chats(chat), "the first server to get the task")
             self.use_otari(m, other)  # change the default while the first server is answering
             self.wait(lambda: json.loads(js("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"] == other.api, "the new default")
-            if unknown:
-                # The request has already reached loopback. Make just this
-                # address unreadable when the host handles the refusal.
+            if unknown or sibling:
+                # The request has already reached loopback. Simulate an unreadable
+                # or decorated route only while the host handles the refusal.
                 js("""
                     const {connect} = ChromeUtils.importESModule('resource:///actors/SkinkUIHost.sys.mjs');
                     const URL = Cu.getGlobalForObject(connect).URL;
                     const parse = URL.parse;
-                    const api = arguments[0];
+                    const [api, unknown] = arguments;
                     URL.parse = (...args) => {
                       if (args[0] !== api) return parse.apply(URL, args);
                       URL.parse = parse;
-                      window.omittedOrigin = true;
-                      return null;
+                      window.routeParsed = true;
+                      if (unknown) return null;
+                      const url = new URL(api);
+                      url.username = 'fixture-user';
+                      url.password = 'fixture-password';
+                      url.search = '?fixture-query';
+                      url.hash = '#fixture-fragment';
+                      return url;
                     };
-                """, chat.api)
+                """, chat.api, unknown)
             release.set()
         retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
         self.real_type(m, "[data-testid=composer-input]", "unsent draft")
-        if unknown:
-            self.assertTrue(js("return window.omittedOrigin"))
+        if unknown or sibling:
+            self.assertTrue(js("return window.routeParsed"))
+        if removed:
+            chat.issues = 'replacement-key'
+            js("""
+                const pref = 'skink.otari.providers';
+                const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref)));
+                entries.delete(arguments[0]);
+                Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
+            """, chat.api)
+            if sibling:
+                self.sign_in(m, SimpleNamespace(api=chat.api.removesuffix('/v1') + '/api/v1'), 'sibling-key')
         # Compare inside Gecko, without putting the saved credentials or
         # encrypted chat routes in test output.
         js("""
@@ -18337,20 +18359,31 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         def requests():
             return ([(host or 'custom', r['path']) for r in chat.requests] +
                     [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
+        def check_private():
+            markers = ['fixture-user', 'fixture-password', 'fixture-query', 'fixture-fragment',
+                       'fixture-key', 'another-key', 'sibling-key', 'replacement-key']
+            self.assertFalse(js("""
+                const text = document.documentElement.textContent;
+                return arguments[0].some(marker => text.includes(marker));
+            """, markers), 'private sign-in data in the window')
+            log = (self.output / f'{self._testMethodName}.log').read_text(errors='replace')
+            self.assertFalse(any(marker in log for marker in markers), 'private sign-in data in the app log')
+
         first = [(host or 'custom', '/v1/chat/completions')]
         if not host:
             first.append(('other', '/v1/models'))
         for cancel in ('escape', 'button', 'back', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
-            value = js("return document.activeElement.value")
-            print("Refused at", address, "focused", value, "requests", requests(), flush=True)
+            matches = js("return document.activeElement.value === arguments[0]", '' if unknown else address)
+            print("Refused at", address, "address matches", matches, "requests", requests(), flush=True)
             if cancel == 'escape':
                 time.sleep(0.5)  # let the dialog paint before taking the screenshot
                 self.screenshot(m, self._testMethodName)
             self.assertTrue(unchanged(), "opening the chooser changed the saved choice")
             self.assertEqual(requests(), first)
-            self.assertEqual(value, '' if unknown else address)
+            self.assertTrue(matches)
+            check_private()
             if cancel:
                 if cancel == 'escape':
                     self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
@@ -18365,9 +18398,20 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         if unknown:
             return  # no address to connect to
         self.real_click(m, "[data-testid=choice-connect]")
-        self.wait(lambda: len(requests()) > len(first), "the model list")
+        self.wait(lambda: len(requests()) > len(first), "the first request after Connect")
+        if removed:
+            request = chat.requests[1]
+            self.assertEqual(urlsplit(request['path']).path, '/v1/oauth/apps/authorize')
+            self.assertTrue(request['key'] is None)
         self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
         self.wait_agent_ready(m)
+        check_private()
+        if removed:
+            lookups = [r for r in chat.requests if r['path'] == '/v1/models']
+            self.assertEqual(len(lookups), 1)
+            self.assertTrue(lookups[0]['key'] == 'Bearer ' + chat.issues)
+            self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
+            return
         print("After Connect", requests(), flush=True)
         self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
 
