@@ -6,6 +6,7 @@ made up and served from this computer.
 - test_searches: a form marked as a search is used, with the words as they were
   given, whatever the language, the encoding, or whether it's on show.
 - test_the_page_on_show_is_searched_as_it_is: it isn't opened a second time.
+- test_a_site_that_moved: only the site that was asked about gets the words.
 - test_off: as it ships, nothing of this is there.
 - test_left_alone: anything else is opened as it is, and gets no words.
 - test_nothing_is_typed: the page's own scripts see no typing, click or submit.
@@ -48,6 +49,7 @@ SEARCHES = {
     "query": (form(attrs="action='/search?old=1#top'"), [["q", WORDS]]),
     "tab": (form(attrs="action=/search target=_blank"), [["q", WORDS]]),
     "late": ("<div id=d></div><script>setTimeout(() => d.innerHTML = `" + form() + "`, 600)</script>", [["q", WORDS]]),
+    "first": (form(BOX + "<select name=kind><option disabled>Kind<option value=a>A<option value=b>B</select>"), [["q", WORDS], ["kind", "a"]]),
     "newsletter": (form() + form("<input name=address>", "action=/join"), [["q", WORDS]]),
     "signin": (form() + "<form action=/in method=post><input name=user><input type=password name=p></form>", [["q", WORDS]]),
 }
@@ -58,6 +60,14 @@ ALONE = {
     "elsewhere": form(attrs="action=http://other.example.org/search"),
     "script": form(attrs="action='javascript:void(0)'"),
     "two": form() + form("<input type=search name=place>", "action=/stores"),
+    # The same address and box, for different things.
+    "collections": form(BOX + "<input type=hidden name=in value=books>") + form(BOX + "<input type=hidden name=in value=journals>"),
+    # A choice that isn't the page's own preset can be the person's.
+    "chosen": form(BOX + "<select name=size><option value=s selected>S<option value=m>M</select>") + "<script>document.querySelector('select').value = 'm'</script>",
+    "ticked": form(BOX + "<input type=checkbox name=mine value=1>") + "<script>document.querySelector('[type=checkbox]').checked = true</script>",
+    "unticked": form(BOX + "<input type=checkbox name=all value=1 checked>") + "<script>document.querySelector('[type=checkbox]').checked = false</script>",
+    "dated": form(BOX + "<input type=date name=born>") + "<script>document.querySelector('[type=date]').value = '1980-02-03'</script>",
+    "country": form(BOX + "<select name=c autocomplete=country><option value=ch selected>CH<option value=de>DE</select>"),
     "password": form(BOX + "<input type=password name=p>"),
     "message": form(BOX + "<textarea name=message></textarea>"),
     "email": form(BOX + "<input type=email name=mail>"),
@@ -75,7 +85,9 @@ FALSE = {
 }
 FAILS = {"broken": form(attrs="action=/broken"), "gone": form(attrs="action=/gone"),
          "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
-PAGES = {**{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
+# A front page that sends its visitors on: where to.
+MOVES = {"oldshop": "http://newshop.example.org/", "bare": "http://www.example.com/"}
+PAGES = {"newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
 
 
 class UISiteSearch(UINext):
@@ -96,6 +108,11 @@ class UISiteSearch(UINext):
                     fronts.append(name)
                 if not front and url.path != "/favicon.ico":
                     asked.append([self.command, name, url.path, [list(p) for p in parse_qsl(url.query, keep_blank_values=True, encoding=code)]])
+                if front and name in MOVES:
+                    self.send_response(302)
+                    self.send_header("Location", MOVES[name])
+                    self.end_headers()
+                    return
                 if url.path in ("/away", "/home"):
                     self.send_response(302)
                     self.send_header("Location", "http://other.example.org/search" if url.path == "/away" else f"http://127.0.0.1:{self.server.server_port}/secret")
@@ -191,6 +208,24 @@ class UISiteSearch(UINext):
         self.ask(m, *[["webpane_open", {"url": "http://noform.example.com/"}]] * 2)
         self.assertEqual(self.fronts, ["noform"] * 2)
 
+    def test_a_site_that_moved(self):
+        """The person may have been asked about one site: only that one gets the
+        words. A visit without words goes where the site sends it, as ever."""
+        m = self.open_sites()
+        opened = self.ask(m, self.look("oldshop"))[0]
+        self.assertEqual(self.asked, [], opened)
+        self.assertFalse(opened["failed"], opened)
+        told = json.loads(opened["text"])
+        self.assertEqual(told["url"], "http://newshop.example.org/")
+        self.assertIn("Not searched", told["note"])
+        # Another name of the same site is still that site.
+        opened = self.ask(m, self.look("bare"))[0]
+        self.assertEqual(self.asked, [["GET", "www", "/search", [["q", WORDS]]]], opened)
+        # And where a search may not lead, an ordinary visit still can.
+        opened = self.ask(m, ["webpane_open", {"url": "http://sent-away.example.com/away"}])[0]
+        self.assertFalse(opened["failed"], opened)
+        self.assertEqual(json.loads(opened["text"])["url"], "http://other.example.org/search")
+
     def test_off(self):
         """As it ships: no words are offered to the model, or used if it gives some."""
         m = self.open_sites(on=None)
@@ -233,7 +268,7 @@ class UISiteSearch(UINext):
                 self.assertEqual([opened["failed"], again["failed"]], [True, False], [opened, again])
                 self.assertIn("without search", opened["text"])
                 self.assertNotIn("other", opened["text"])
-                self.assertFalse([path for _, _, path, _ in self.asked if path == "/secret"], "nothing on this computer is even asked for")
+                self.assertEqual({site for _, site, _, _ in self.asked}, {name}, "nowhere else is even asked")
                 self.assertEqual(self.showing(m), f"http://{name}.example.com/")
 
 
