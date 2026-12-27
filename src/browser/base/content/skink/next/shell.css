@@ -172,10 +172,15 @@
   overflow-wrap: anywhere;
 }
 
-.skink-link {
-  display: inline;
+.skink-link,
+.skink-quote > span:first-child,
+.skink-steps button span {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.skink-link {
+  display: inline;
   overflow-wrap: anywhere;
 }
 

@@ -7048,13 +7048,16 @@ class UINext(unittest.TestCase):
                 const log = b.closest("[data-testid=transcript]"), box = log.getBoundingClientRect(), gutter = log.offsetWidth - log.clientWidth;
                 const text = document.createRange(); text.selectNodeContents(b);
                 const t = text.getBoundingClientRect();
-                return {height: r.height, inside: t.left >= r.left - 1 && t.right <= r.right + 1 && t.bottom <= r.bottom + 1,
+                const decoration = selector => getComputedStyle(document.querySelector(selector)).textDecorationLine;
+                const lines = ["[data-testid=quote-words]", "[data-testid=quote-site]", "[data-testid=steps-toggle] span"].map(decoration);
+                return {lines, height: r.height, inside: t.left >= r.left - 1 && t.right <= r.right + 1 && t.bottom <= r.bottom + 1,
                         onScreen: r.left >= 0 && r.right <= innerWidth,
                         // The keyboard's ring goes 4px outside the button, and the conversation cuts off what's outside it.
                         ring: r.left - 4 >= box.left && r.right + 4 <= box.left + box.width - gutter, sideways: document.scrollingElement?.scrollWidth > innerWidth + 1};
             """)
             self.screenshot(m, f"{self._testMethodName}-{name}")
             self.assertGreaterEqual(seen["height"], 44, name)
+            self.assertEqual(seen["lines"], ["underline", "none", "underline"], name)
             self.assertEqual((seen["inside"], seen["onScreen"], seen["ring"], seen["sideways"]), (True, True, True, False), name)
 
         for dark in (False, True):
