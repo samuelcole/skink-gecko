@@ -52,9 +52,12 @@ export interface ListState {
   asking: { id: string; text: string; turns: number } | null;
 }
 
-/** What the service wouldn't take: the request, or the key it came with. */
-export type Refusal = "request" | "key";
-const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
+/** What the service wouldn't take: the request, the key it came with, or the
+ * plan's own limit. */
+export type Refusal = "request" | "limit" | { place: "otari" | "chatgpt"; server: string | null };
+const REFUSALS = new Map<string, "request" | "key" | "limit">([
+  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"],
+]);
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
@@ -114,16 +117,25 @@ export function needsYou(item: Item, state: ListState): boolean {
 /** A task that was sent, and then nobody chose an AI. */
 export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
+export const TOO_LONG = "That's too long to send. Try a shorter version.";
+const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+export const NO_SPACE = `Skink couldn’t save that. Free up some space on ${device}, then try again.`;
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown, ai = ""): string {
+function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
+    if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
+    if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
+    if (error.reason === "no_space") {
+      return action === "remove" ? `Skink couldn’t remove that. Free up some space on ${device}, then try again.` : NO_SPACE;
+    }
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
     }
+    if (error.reason === "context_too_long") return "That was too much for the AI to read at once. Try asking for less.";
     if (error.reason === "turn_failed") return "This didn't work. Try again.";
   }
   return error instanceof Error ? error.message : String(error);
@@ -148,6 +160,7 @@ export class TaskList {
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
+  #opening = new Map<string, symbol>();
   // Whether `run()` can proceed straight to the chain below; only
   // "loading" blocks, not a failed load.
   #modelReady: boolean;
@@ -365,6 +378,11 @@ export class TaskList {
     }
   }
 
+  /** A replay requested by show(), including its wait behind another turn. */
+  opening(sessionId: string): boolean {
+    return this.#opening.has(sessionId);
+  }
+
   /** The conversation of an item, once it has been run or loaded here. */
   conversation(id: string): TaskStore | null {
     const session = this.#item(id)?.sessionId;
@@ -402,12 +420,12 @@ export class TaskList {
   }
 
   /** Runs one change and shows its failure; true if it worked. */
-  async #try(change: () => Promise<unknown>): Promise<boolean> {
+  async #try(change: () => Promise<unknown>, action: "save" | "remove" = "save"): Promise<boolean> {
     let error: string | null = null;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, "", action);
     }
     if (error !== this.#state.error) this.#set({ error });
     await this.#refresh(error !== null);
@@ -416,15 +434,24 @@ export class TaskList {
 
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    // In a narrow window the last save warning shares the reply status.
+    if (this.#state.error === NO_SPACE && this.#state.open === id) this.#set({ error: null });
     let error: string | null = null;
     let refusal: Refusal | undefined;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught, this.ai);
-      if (caught instanceof AcpError) refusal = REFUSALS.get(caught.reason ?? "");
+      const ai = (caught instanceof AcpError && caught.provider) || this.ai;
+      error = readable(caught, ai);
+      if (caught instanceof AcpError) {
+        const kind = REFUSALS.get(caught.reason ?? "");
+        refusal = kind !== "key" ? kind
+          : ai === "ChatGPT" ? { place: "chatgpt", server: null }
+          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? "" }
+          : "request";
+      }
     }
-    if (error !== (this.#state.runErrors[id] ?? null)) {
+    if (refusal || error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
       const refusals = { ...this.#state.refusals };
       delete refusals[id];
@@ -548,7 +575,7 @@ export class TaskList {
   #clean(text: string): string {
     const clean = text.toWellFormed().replaceAll("\0", "").trim();
     if (new TextEncoder().encode(clean).length > MAX_TEXT_BYTES) {
-      throw new Error("That's too long for one item. Try a shorter version.");
+      throw new Error(TOO_LONG);
     }
     return clean;
   }
@@ -646,6 +673,9 @@ export class TaskList {
     if (done) this.stop(id);
     else this.#reopening.add(id);
     try {
+      // A second failed close must reveal the warning again, even if the
+      // person put the conversation away after the first failure.
+      if (this.#state.error === NO_SPACE) this.#set({ error: null });
       return await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
     } finally {
       this.#reopening.delete(id);
@@ -678,7 +708,7 @@ export class TaskList {
         this.#finds++; // an answer on its way can still have it
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
-      });
+      }, "remove");
       if (removed) this.#kept.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
@@ -695,7 +725,9 @@ export class TaskList {
    * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
     this.takeBack(id);
-    const cleared = this.#clearRunError(id);
+    // Stopping work doesn't change an unsent draft. In particular, a failed
+    // completion leaves the task open and mustn't restore the old retry.
+    const cleared = this.#state.runErrors[id] === TOO_LONG ? {} : this.#clearRunError(id);
     const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
@@ -890,6 +922,7 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    const retry = followUp === AGAIN; // before resolving the unanswered words
     let unopened = ""; // the words, if `again` couldn't know them yet
     if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
     const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
@@ -929,7 +962,7 @@ export class TaskList {
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
       try {
-        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.
@@ -993,8 +1026,19 @@ export class TaskList {
     this.#set({ open: id, visiting, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;
     if (!session || this.#stores.has(session)) return;
-    await this.#inTurn(async () => {
-      if (this.#state.open === id && !this.#stores.has(session)) await this.#try(() => this.#load(session));
-    });
+    // A second open can already be queued when a failed load finishes.
+    const request = Symbol();
+    this.#opening.set(session, request);
+    this.#set({});
+    try {
+      await this.#inTurn(async () => {
+        if (this.#state.open === id && !this.#stores.has(session)) await this.#try(() => this.#load(session));
+      });
+    } finally {
+      if (this.#opening.get(session) === request) {
+        this.#opening.delete(session);
+        this.#set({});
+      }
+    }
   }
 }

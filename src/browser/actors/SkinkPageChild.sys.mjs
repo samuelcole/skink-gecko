@@ -310,10 +310,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
       }
       case "Skink:ActStep": {
+        if (doc.hidden) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
+          taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
       case "Skink:ActShow": {
         const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
@@ -338,7 +339,8 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
-        return this.#point(data.quote, data.near);
+        if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
+        return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);
       case "Skink:SimUser": {
@@ -499,7 +501,32 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  #point(quote, near) {
+  // A saved passage must still be there in full. The ordinary find allows
+  // fragments, but a return to “$8” must not mark part of “$8.50”.
+  #whole(range, quote) {
+    if (!range) return null;
+    // A line break or a table cell separates words in innerText but not in
+    // the range's text. Require the same letters and the visible spelling.
+    const letters = s => s.replace(/\s+/g, "");
+    if (letters(range.toString()) !== letters(quote)) return null;
+    const shown = this.document.body.innerText.replace(/\s+/g, " ");
+    const at = shown.indexOf(quote);
+    if (at < 0) return null;
+    const before = shown.slice(0, at), after = shown.slice(at + quote.length);
+    const word = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+    if ((word.test(quote[0]) && word.test(before.slice(-1))) ||
+        (word.test(quote.at(-1)) && word.test(after[0] ?? ""))) return null;
+    // The separator may itself be in the quotation (a sentence ending in
+    // “$8.”), or just outside it. Only a following digit continues the price.
+    if ((/^\p{N}/u.test(quote) && /(?:\p{N}[.,:/-]|[-−])$/u.test(before)) ||
+        (/^\p{Sc}\p{N}/u.test(quote) && /[-−]$/u.test(before)) ||
+        (/^[.,:/-]\p{N}/u.test(quote) && /\p{N}$/u.test(before)) ||
+        (/\p{N}$/u.test(quote) && /^[.,:/-]\p{N}/u.test(after)) ||
+        (/\p{N}[.,:/-]$/u.test(quote) && /^\p{N}/u.test(after))) return null;
+    return quote;
+  }
+
+  #point(quote, { near, checkOnly, requireWhole = false }) {
     const doc = this.document;
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
@@ -512,6 +539,12 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
+    const whole = this.#whole(found.range, String(quote));
+    if (requireWhole && !whole) {
+      return { ok: false, error: "That passage is not on this page as it was." };
+    }
+    const passage = { whole, url: Services.io.createExposableURI(doc.documentURIObject).spec };
+    if (checkOnly) return { ok: true, ...passage };
     let el = found.range?.commonAncestorContainer ?? doc.body;
     if (el.nodeType !== 1) el = el.parentElement;
     let range = found.range;
@@ -536,7 +569,9 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    return { ok: true, lit: el.innerText.slice(0, 200) };
+    // The address is read with the words: the person may have moved on by the
+    // time the answer gets there.
+    return { ok: true, lit: el.innerText.slice(0, 200), ...passage };
   }
 
   /**
@@ -654,6 +689,10 @@ export class SkinkPageChild extends JSWindowActorChild {
     scroll();
     let was = place();
     this.#watch = win.setInterval(() => {
+      if (win.document.hidden) {
+        win.clearInterval(this.#watch);
+        return;
+      }
       const now = place();
       const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
       // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.

@@ -103,7 +103,12 @@ SKINK_MACOS_SDK=/other overlay find >/dev/null; check "another SDK needs a full 
 cp "$repo/scripts/build.sh" "$wt/scripts/"
 script() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$wt/scripts/$1"; chmod +x "$wt/scripts/$1"; }
 script slot.sh 'echo "went to a slot"'
-script build-agent.sh 'mkdir -p "$1"; echo agent >"$1/skink-agent"'
+script build-agent.sh 'if [ "$1" = --resolve-source ]; then
+  printf "%s\n" "$PWD/agent"
+else
+  [ "${SKINK_AGENT_SOURCE:-}" = "$PWD/agent" ] || exit 1
+  mkdir -p "$1" && echo agent >"$1/skink-agent"
+fi'
 renderer='cp -R "$TREE/." "$SKINK_FIREFOX_DIR/"'
 script build-renderer.sh "$renderer"
 stage three; full_build "$tmp/three.app"

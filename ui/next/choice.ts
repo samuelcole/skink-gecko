@@ -7,7 +7,7 @@
 // state, not the component that shows it.
 
 import type { Unsubscribe } from "../src/agent/connection.ts";
-import { HOSTED_OTARI_ADDRESS, otariRequestApi } from "../src/skink/otari/otariAddress.ts";
+import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS, otariRequestApi, parseOtariAddress } from "../src/skink/otari/otariAddress.ts";
 
 export type Place = "local" | "otari" | "chatgpt";
 
@@ -22,7 +22,7 @@ export interface SignIn {
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean | "cancelled">;
   cancel(place: Place): void;
   /** What to ask before anything goes to this Otari server, if anything. */
   unsure?(address: string): Promise<string | null>;
@@ -44,7 +44,12 @@ export interface ChoiceState {
  * has now. The saved sign-in itself keeps the old address. */
 export function offeredServer(known: string[]): string {
   const last = known.at(-1);
-  return last ? new URL(otariRequestApi(last + "/api/v1")).origin : HOSTED_OTARI_ADDRESS;
+  if (!last) return HOSTED_OTARI_ADDRESS;
+  const parsed = parseOtariAddress(last);
+  if (!parsed.ok) return "";
+  const api = otariRequestApi(parsed.origin + (parsed.prefix ?? "/api/v1"));
+  const { origin } = new URL(api);
+  return !parsed.prefix || origin === HOSTED_OTARI_ADDRESS || origin === HOSTED_OTARI_EU_ADDRESS ? origin : api;
 }
 
 export class ModelChoice {
@@ -141,14 +146,15 @@ export class ModelChoice {
     this.#unmarked = null;
     this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
-    // a page in this window, so for those the question goes.
+    // a page in this window, so for those the question goes. ChatGPT's goes when
+    // there's word that its page is in this window too.
     this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
-    let ready = false;
+    let result: boolean | "cancelled" = false;
     let error: string | null = null;
     let unmarked = false;
     try {
-      ready = await this.#host.choose(place, progress => {
-        if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
+      result = await this.#host.choose(place, progress => {
+        if (attempt === this.#attempt && this.#state.working) this.#set({ progress, asking: false });
       }, address, attempt, anyway);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
@@ -156,8 +162,9 @@ export class ModelChoice {
     }
     if (attempt !== this.#attempt) return;
     this.#unmarked = unmarked && address !== undefined ? address : null;
-    // Without an answer yet, a sign-in puts the question up for another go.
-    this.#set({ asking: !ready && place !== "local", working: null, progress: null, error });
+    // A failed sign-in asks again. Closing its last page counts as Cancel.
+    const ready = result === true;
+    this.#set({ asking: result === false && place !== "local", working: null, progress: null, error });
     if (ready) this.#host.ready?.(attempt);
     if (!this.#state.asking) this.#settle(ready);
   }

@@ -21,7 +21,7 @@ function Step({ call }: { call: ToolCallView }) {
 export function Steps({ calls, doing, asking }: { calls: ToolCallView[]; doing?: string; asking?: string }) {
   const [open, setOpen] = useState(false);
   const list = useId();
-  const all = eachStep(oneLook(calls, asking));
+  const all = oneLook(calls, asking);
   const { folded, shown } = sortSteps(all);
   const folds = folded.length > 1;
   return (
@@ -42,7 +42,7 @@ export function Steps({ calls, doing, asking }: { calls: ToolCallView[]; doing?:
       )}
       <ul>
         {doing && <li data-testid="doing">{doing}</li>}
-        {(folds ? shown : all).map(call => (
+        {(folds ? shown : eachStep(all)).map(call => (
           <Step key={call.id} call={call} />
         ))}
       </ul>
