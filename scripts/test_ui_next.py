@@ -14892,23 +14892,28 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_chatgpt_says_what_to_remember_between_messages(self):
+        self.check_chatgpt_memory_between_messages()
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_chatgpt_says_what_to_remember_between_several_tasks(self):
+        self.public_prefs = {"skink.tasks.several": True}
+        self.check_chatgpt_memory_between_messages()
+
+    def check_chatgpt_memory_between_messages(self):
         """Nothing is being answered when memory gets to ask about the first
-        task. With one task at a time, and with several."""
-        for several in (False, True):
-            with self.subTest(several=several):
-                self.public_prefs = {"skink.tasks.several": several}
-                m = self.chatgpt_while_memory_starts("Name a flower, and hold on.")
-                self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
-                self.let_chatgpt_say(m, "hold on", "An orchid.")
-                self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer to end", timeout=30)
-                self.memory_ready(m)
-                self.assertEqual(self.held(m, "marigold"), [{"aborted": False, "closed": False}])
-                self.quit_app(m)
+        task."""
+        m = self.chatgpt_while_memory_starts("Name a flower, and hold on.")
+        self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
+        self.let_chatgpt_say(m, "hold on", "An orchid.")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer to end", timeout=30)
+        self.memory_ready(m)
+        self.assertEqual(self.held(m, "marigold"), [{"aborted": False, "closed": False}])
 
     def check_chatgpt_memory_overlap(self):
         """Skink asks ChatGPT what to remember of one message while it answers
         the next. Neither ends the other, Stop ends only the answer, and signing
         out ends what's left."""
+        several = getattr(self, "public_prefs", {}).get("skink.tasks.several", False)
         m = self.chatgpt_while_memory_starts("Name a flower, and hold on.")
         self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
         self.memory_ready(m)
@@ -14922,16 +14927,22 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # It waits for memory for eight seconds at most.
         self.run_item(m, "Name a tree, and hold it.")
         self.wait(lambda: self.held(m, "hold it"), "ChatGPT to get the next message", timeout=30)
+        # With several tasks, one that takes ten seconds gives way to what was
+        # typed since, and is asked again. Stop has no part in that.
+        if several:
+            self.wait(lambda: len(self.held(m, "marigold")) == 2, "it to be asked again", timeout=30)
+        asked = self.held(m, "marigold")
+        self.assertEqual(asked[-1], there)
         self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
         self.wait(lambda: "Try again" in m.execute_script(self.CONVERSATION), "it to stop")
         # Though ChatGPT hasn't said a word of it.
         self.wait(lambda: self.held(m, "hold it")[0]["aborted"], "the request to end with it", timeout=10)
-        self.assertEqual(self.held(m, "marigold"), [there])
+        self.assertEqual(self.held(m, "marigold"), asked)
 
         self.open_settings(m)
         self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
         self.real_click(m, "[data-testid=settings-chatgpt] button")
-        self.wait(lambda: self.held(m, "marigold")[0]["aborted"], "signing out to end it", timeout=30)
+        self.wait(lambda: self.held(m, "marigold")[-1]["aborted"], "signing out to end it", timeout=30)
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_trying_again_asks_before_it_presses_again(self):
@@ -16666,7 +16677,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.remove_item(m)
         self.wait(lambda: not m.execute_script(self.FOUND), "dan to be deleted")
         m.execute_script("document.querySelector('[data-testid=add-input]').select()")
-        self.real_type(m, "[data-testid=add-input]", Keys.BACKSPACE)
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
         press("visit bob", "item-check")
         self.wait(lambda: self.row(m, "bob") is None or self.row(m, "bob")["state"] == "done", "bob to be completed")
         self.assertIn("ann", server.thinking)
