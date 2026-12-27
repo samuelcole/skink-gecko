@@ -3327,10 +3327,15 @@ class UINext(unittest.TestCase):
             for name in 'ab':
                 self.open_row(m, name)
                 self.wait(lambda: m.execute_script(self.PAGE)['at'] == f'{site}/{name}.html', name)
-            m.execute_script('''
+            # Seeing the address is not the end of a restore: _loaded also
+            # waits for page tools. Neither candidate may still be restoring.
+            self.wait(lambda: m.execute_script('''
+                const h = window.skinkPaneHost;
                 const b = [...document.querySelectorAll('#panes browser')].find(p => p.currentURI.spec.endsWith('/a.html'));
+                if (!b?.skinkChat || b.skinkChat.restoring || !h.canPutAway(b)) return false;
                 b.skinkIdleSince = Date.now() - arguments[0] * 60000;
-            ''', script_args=[age])
+                return true;
+            ''', script_args=[age]), 'first page idle after restore')
             if age == 40:
                 m.execute_script("window.openDialog(document.documentURI, '_blank', 'chrome,width=1000,height=750')")
                 self.wait(lambda: len(m.chrome_window_handles) == 2, 'second window')
