@@ -35,6 +35,8 @@ pref("skink.app.enabled", true);
 // (browser/components/BrowserContentHandler.sys.mjs, patches/skink.patch)
 // reads this to choose skink.xhtml (the old UI) or next/shell.xhtml.
 pref("skink.ui.next", true);
+// Search notes are off outside the rendered checks.
+pref("skink.ui.siteGuides", false);
 // Skink's updater (browser/actors/SkinkUpdate.sys.mjs). Every install follows
 // the newest published build. The feed only says where to look: an update must
 // carry Skink's own signature.
