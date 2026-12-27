@@ -14930,7 +14930,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # With several tasks, one that takes ten seconds gives way to what was
         # typed since, and is asked again. Stop has no part in that.
         if several:
-            self.wait(lambda: len(self.held(m, "marigold")) == 2, "it to be asked again", timeout=30)
+            self.wait(lambda: [one["aborted"] for one in self.held(m, "marigold")] == [True, False], "it to be asked again", timeout=30)
         asked = self.held(m, "marigold")
         self.assertEqual(asked[-1], there)
         self.real_click(m, "[data-testid=conversation] [data-testid=item-stop]")
