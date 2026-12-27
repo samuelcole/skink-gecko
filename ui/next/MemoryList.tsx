@@ -90,7 +90,7 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
   return (
     <div className="skink-memories">
       <p>
-        What Skink remembers is stored on {navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}. When it's relevant, Skink can send it to the online AI you choose.
+        What Skink remembers is stored on {navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}. When it’s relevant, Skink can send it to the online AI you choose.
       </p>
       <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} onChange={event => memories.search(event.target.value)} />
       <p role="status" className="skink-memory-note">

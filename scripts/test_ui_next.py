@@ -16436,6 +16436,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         reword(2, "Likes cedar." + Keys.ENTER)
         self.wait(lambda: rows()[1][2].endswith("Try again."), "that nothing is known")
         self.assertEqual(len(stored()), 5)
+        # What went wrong belongs to its own row: as far from the next one as
+        # any row's last line is.
+        for width in (390, 1280):
+            m.set_window_rect(width=width, height=820)
+            time.sleep(0.5)
+            below = m.execute_script("""
+                return [...document.querySelectorAll('[data-testid=memory]')].map(row => {
+                  const last = [...row.querySelectorAll('[role=alert], div > span')].filter(part => part.textContent && part.getClientRects().length).at(-1);
+                  const words = document.createRange();
+                  words.selectNodeContents(last);
+                  return Math.round(row.getBoundingClientRect().bottom - words.getBoundingClientRect().bottom);
+                });""")
+            self.screenshot(m, f"{self._testMethodName}-note-{width}")
+            self.assertLessEqual(max(below) - min(below), 3, f"under each row at {width}: {below}")
         beside("refuse").unlink()
         reword(1, "Likes cedar and pine")
         self.real_type(m, row(2, "textarea"), "x" + Keys.BACK_SPACE + Keys.ENTER)
@@ -16492,7 +16506,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: any("had changed since" in one[2] for one in rows()), "why it can't be saved")
         [late] = [one for one in rows() if one[2]]
         self.assertEqual(late[:2], ["Likes birch.", True], "what was typed is still there")
-        self.assertEqual(len(stored()), 6)
+        self.assertEqual(len(stored()), 8)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_settings_a_correction_with_an_older_memory_service(self):
@@ -16561,7 +16575,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         open_list()
         self.assertEqual([rows()[0], rows()[1][0]], [["The side door is 4417.", only], "I like wool hats."])
         self.assertTrue(rows()[1][1].startswith("You said this on "), rows())
-        self.assertIn("What Skink remembers is stored on this Mac. When it's relevant, Skink can send it to the online AI you choose.", intro())
+        self.assertIn("What Skink remembers is stored on this Mac. When it’s relevant, Skink can send it to the online AI you choose.", intro())
         for width in (1280, 390):
             m.set_window_rect(width=width, height=820)
             time.sleep(0.5)

@@ -2444,6 +2444,11 @@
     margin-inline-end: auto;
   }
 
+  /* As far from the next memory as the line about another one is. */
+  .skink-memory > .skink-memory-note {
+    padding-block-end: 13px;
+  }
+
   .skink-pane-root .skink-memory .skink-plain {
     min-height: 44px;
     padding-inline: 12px;
