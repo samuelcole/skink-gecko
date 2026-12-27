@@ -13401,8 +13401,12 @@ class UINext(unittest.TestCase):
             const [api, yes] = arguments;
             Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api, model: "fixture"}));
             Services.prefs.setStringPref("skink.agent.model", "--gateway");
-            const {gatewayIdentity} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
-            if (yes) Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+            const {gatewayIdentity, useServerAnyway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            if (yes) {
+              Services.prefs.setStringPref("skink.next.onlineYes", JSON.stringify({provider: "Otari", destination: api, account: gatewayIdentity(api)}));
+              // Simulate the custom-server answer saved by this window too.
+              useServerAnyway(new URL(api).origin);
+            }
         """, script_args=[server.api, yes])
 
     def restart(self, m, extra_env=None):
@@ -13446,6 +13450,13 @@ class UINext(unittest.TestCase):
         """)
         self.assertFalse(dialog, "a system dialog is open")
         return asked
+
+    def allow_custom_server(self, m, server):
+        self.wait(lambda: self.question(m), "the custom server question")
+        asked = m.execute_script("return window.onlineTest.asked")
+        self.assertTrue(asked["custom"])
+        self.assertIn(server.api.removesuffix("/v1"), asked["instead"])
+        self.request(m, "answerShare", asked["id"], True)()
 
     def answer_question(self, m, yes, *says):
         self.wait(lambda: self.question(m), "the question about sharing")
@@ -15498,7 +15509,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.choose_in_old_ui(m, old)  # another sign-in needs its own yes
         m = self.restart(m)
         self.wait_agent_ready(m)
-        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"), (otari.NOW, "/api/v1/models", "old-key")])
+        self.wait(lambda: len(there.log) >= 4, "the saved pick to be checked after sign-in")
+        self.assertEqual(there.log, [(otari.NOW, "/api/v1/models", "refused-key"),
+                                     (otari.NOW, "/api/v1/models", "old-key"),
+                                     (otari.NOW, "/api/v1/models", "old-key"),
+                                     (otari.NOW, "/api/v1/catalog/models/mistralai/mistral-large-4", "old-key")])
         # The yes is kept as it was before the question named the new address, so an earlier one counts.
         yes = json.loads(js('return Services.prefs.getStringPref("skink.next.onlineYes")'))
         self.assertEqual((yes["provider"], yes["destination"]), ("Otari", otari.SAVED))
@@ -16827,7 +16842,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
-        self.assertIn("result", self.say(m, session, "Hello there")())
+        reply = self.say(m, session, "Hello there")
+        self.allow_custom_server(m, second)
+        self.assertIn("result", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
         self.assertEqual(second.requests[0]["key"], "Bearer second-key")
         self.assertIn("marigold", second.requests[0]["body"])
@@ -16912,7 +16929,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                              {"provider": "Otari", "destination": server.api, "model": "first-model"})
         self.answer_question(m, True, "with Otari?")
         self.assertEqual(moved(), {"value": "Otari · first-model"})
-        self.assertIn("result", self.say(m, session, "And for a desk?", typed=True)())
+        reply = self.say(m, session, "And for a desk?", typed=True)
+        self.allow_custom_server(m, server)
+        self.assertIn("result", reply())
         self.assertEqual(len(server.requests), 1)
         body = server.requests[0]["body"]
         (self.output / "moved-online.json").write_text(body)
@@ -17009,7 +17028,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asked = m.execute_script("return window.onlineTest.asked.id")
         second.hold_models = threading.Event()
         self.addCleanup(second.hold_models.set)
-        chosen = self.request(m, "chooseProvider", "otari", second.api)
+        self.assertIn(second.api.removesuffix("/v1"), self.request(m, "unsureServer", second.api)()["value"])
+        chosen = self.request(m, "chooseProvider", "otari", second.api, 2, True)
         self.wait(lambda: any(r["path"] == "/v1/models" for r in second.requests), "the choice to be under way")
         self.request(m, "answerShare", asked, True)()
         self.assertIsNone(self.question(m))
