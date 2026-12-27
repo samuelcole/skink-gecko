@@ -12809,6 +12809,35 @@ class UINext(unittest.TestCase):
             self.assertEqual(color, orange, f"{selector} {'dark' if dark else 'light'}")
         self.look(m, 1280, 800)
 
+    def assert_warning_in_line(self, m, where, widths):
+        """The storage warning's words start where the rows' words do, with as
+        much room on the right, at each width and with double-size text.
+        Measured on the words: their box reaches the edges either way."""
+        problems = []
+        for width in widths:
+            for zoom in (1, 2):
+                self.look(m, width, 800)
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{where}-{width}-x{zoom}")
+                problems += [f"{where} at {width}px, text x{zoom}: {problem}" for problem in m.execute_script("""
+                    const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+                    const warning = document.querySelector("[data-testid=storage-warning]"), list = warning.closest(".skink-rows");
+                    const text = words(warning), box = list.getBoundingClientRect(), right = Math.min(box.left + list.clientWidth, innerWidth);
+                    const rows = [...list.querySelectorAll("[data-testid=memory-state], [data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
+                    const out = rows.length ? [] : ["no rows to compare with"];
+                    for (const row of rows) {
+                      const at = words(row).left;
+                      if (Math.abs(text.left - at) > 1) out.push(`the warning's words start at ${text.left}, and "${row.innerText.slice(0, 20)}" at ${at}`);
+                    }
+                    const room = [text.left - Math.max(box.left, 0), right - text.right];
+                    if (room[0] < 16 || room[1] < room[0] - 1) out.push(`${room[0]}px on the left of the words and ${room[1]}px on the right`);
+                    return out;
+                """)]
+        m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def pictures(self, m, name):
         """Light and dark, wide and narrow, for the maintainer to look at."""
         for dark in (False, True):
@@ -12939,6 +12968,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.assertEqual(warning(), "This AI may store your questions, the pages it reads and what Skink remembers about you.")
         self.assert_orange(m, "[data-testid=storage-warning]")
         self.pictures(m, "before-send")
+        self.assert_warning_in_line(m, "home", (1280, 390, 320))
         before = len(self.chats(server))
         self.run_item(m, "I like cedar.")
         self.wait(lambda: self.question(m), "the question")
@@ -12961,6 +12991,8 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.assertTrue(js("""return [...document.querySelectorAll("[data-testid=item]")].some(item =>
             item.innerText.includes("I like cedar.") && item.innerText.includes("Not sent. Choose another AI, then send it again."))"""), "the words are kept")
         self.press_soon(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: warning() and js("return !!document.querySelector('[data-testid=conversation]')"), "the warning beside the open conversation")
+        self.assert_warning_in_line(m, "beside", (1280,))
         self.run_item(m, "I like walnut.")
         self.wait(lambda: self.question(m), "the question again")
         self.accept_storage_warning(m)
