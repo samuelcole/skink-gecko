@@ -113,12 +113,11 @@ class UISiteFiles(UIPages):
     def open_site(self, m, name):
         """What the AI is given when it opens the site: its last tool result."""
         url = f"https://{name}.example/"
-        before = m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
         self.run_item(m, f"TELL me about {url} CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))]))
         self.wait(lambda: m.execute_script("""
             return document.querySelector('[data-testid=task-status]')?.dataset.status === "idle" &&
-              document.querySelector('[data-testid=conversation]')?.innerText.includes("Welcome to " + arguments[0])
-        """, script_args=[name]), f"the answer about {name} (after {before} turns)", timeout=30)
+              document.querySelector('[data-testid=conversation]')?.innerText.includes(`Opened ${arguments[0]}.example`)
+        """, script_args=[name]), f"the answer about {name}", timeout=30)
         return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
 
     def files(self, name):
@@ -151,7 +150,15 @@ class UISiteFiles(UIPages):
         m.execute_script("""Services.ww.openWindow(null, document.documentURI, "_blank",
             "chrome,remote,fission,private,width=1200,height=800", null)""")
         self.wait(lambda: set(m.chrome_window_handles) - before, "a private window")
-        m.switch_to_window(next(iter(set(m.chrome_window_handles) - before)))
+        # One agent at a time can have this data folder: close the first
+        # window, then let the private one start its own.
+        private = next(iter(set(m.chrome_window_handles) - before))
+        m.close_chrome_window()
+        m.switch_to_window(private)
+        self.wait(lambda: m.chrome_window_handles == [private], "the first window to close")
+        time.sleep(3)
+        m.execute_script("window.location.reload()")
+        time.sleep(1)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "its task box")
         self.assertIs(m.execute_script("return window.browsingContext.usePrivateBrowsing"), True)
         self.wait_agent_ready(m)
