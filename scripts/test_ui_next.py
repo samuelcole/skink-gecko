@@ -8106,6 +8106,19 @@ class UINext(unittest.TestCase):
             target = page("Skink:ActTargets", dict(refs=[ref("Place")], options=["Oslo"]))["targets"][0]
             self.assertNotIn("option", target)
 
+        with self.subTest("a list marked as required can be chosen from"):
+            in_page("""
+                document.body.insertAdjacentHTML('beforeend', '<style>.must::after { content: " *" }</style>' +
+                  '<p><label for=region>Region <span aria-hidden=true>*</span></label> <select id=region><option>North<option>South</select>' +
+                  '<p><label for=county class=must>County</label> <select id=county><option>East<option>West</select>');
+            """)
+            self.wait(lambda: 'combobox "County' in page("Skink:Outline", {})["outline"], "the lists in the outline")
+            for name, option in (("Region", "South"), ("County", "West")):
+                mine = re.search(rf'combobox "{name}[^"]*".*\[ref=(e\d+)\]', page("Skink:Outline", {})["outline"])[1]
+                found = page("Skink:ActTargets", dict(refs=[mine], options=[option]))
+                self.assertEqual(found["targets"][0].get("option"), option, found)
+                self.assertIn(found["targets"][0]["name"], (name, name + " *"))
+
         with self.subTest("an entry inside something else in a group isn't offered or chosen"):
             in_page("""
                 const list = document.createElement('select'), group = document.createElement('optgroup'), box = document.createElement('div');
