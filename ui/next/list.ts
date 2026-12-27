@@ -66,13 +66,13 @@ const REFUSALS = new Map<string, "request" | "key" | "limit">([
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
 const LOOK = Symbol("look");
-const GO_ON = "Go on";
+const GO_ON = Symbol("go on");
 /** Pressed to send the last thing again: see `#work`. */
 const AGAIN = Symbol("again");
 /** The choice of what's sent while another AI is being set up: whichever that
  * turns out to be. The browser sends nothing with it. */
 const NEXT_AI = Infinity;
-type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
+type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof GO_ON | typeof AGAIN;
 
 export interface ModelWaitingEntry {
   id: string;
@@ -846,7 +846,7 @@ export class TaskList {
     const last = turns.length > 1 ? turns.at(-1)! : undefined;
     const words = failed ?? (last?.typed ? last.question : "");
     // Out of the box as it's pressed: it may have to wait for its turn.
-    const boxed = typeof words === "string" && words !== GO_ON ? words : "";
+    const boxed = typeof words === "string" ? words : "";
     if (boxed) this.retaken?.(id, boxed);
     const sent = await this.run(id, session ? AGAIN : undefined);
     if (boxed && !sent) this.returned?.(id, boxed, true);
@@ -985,9 +985,10 @@ export class TaskList {
       const look = followUp === LOOK;
       // The agent keeps whether the person typed the task's own words, over a
       // restart too. Any it says nothing about count as not typed.
-      let typed = typeof followUp === "string" || (!handBack && !look && !!item?.text && item.typed === true);
+      const goOn = followUp === GO_ON;
+      let typed = typeof followUp === "string" || (!goOn && !handBack && !look && !!item?.text && item.typed === true);
       // The words are for the model: the conversation doesn't show them.
-      let text = handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
+      let text = goOn ? "Go on" : handBack ? "Handed back the page" : look ? "Looked at the page" : typeof followUp === "string" ? this.#clean(followUp) : (item?.text ?? item?.url);
       if (!item || !text) return;
       if (item.state !== "open") {
         await this.#update(id, { state: "open" });
@@ -1003,8 +1004,8 @@ export class TaskList {
         const turns = this.#stores.get(sessionId)?.getSnapshot().turns ?? [];
         if (turns.length > 1) {
           const last = turns.at(-1)!;
-          text = last.question || GO_ON;
-          typed = text !== GO_ON && last.typed === true;
+          text = last.question || "Go on";
+          typed = text !== "Go on" && last.typed === true;
         }
         if (turns.length > 1 && !known && typed) this.retaken?.(id, (unopened = text));
       }
@@ -1024,7 +1025,7 @@ export class TaskList {
       }
     });
     // Words that never reached the agent go back in the box instead.
-    if (prompted || followUp === undefined || typeof followUp === "symbol" || followUp === GO_ON) {
+    if (prompted || followUp === undefined || typeof followUp === "symbol") {
       if (followUp !== undefined && (!ran || this.#stopped.has(id))) this.#unanswered.set(id, followUp);
       else this.#unanswered.delete(id);
     }

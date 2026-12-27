@@ -512,11 +512,12 @@ while True:
             out(id=turn, result={"stopReason": "end_turn"})
             continue
         call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
-        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
+        raw = json.load(open(data + "/search.json")) if title == "pages__web_search" and os.path.exists(data + "/search.json") else {"q": "x"}
+        update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
             {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
-            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"},
+            "toolCall": {"kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw,
                          # What the real agent says about a page's button, if the test wrote it.
                          "_meta": json.load(open(data + "/ask.json")) if os.path.exists(data + "/ask.json") else {}}})
         asking = True
@@ -11809,6 +11810,42 @@ class UINext(unittest.TestCase):
             """)
             self.assertIsNotNone(took, "the question is still there")
             self.assertGreaterEqual(took, 950, "Allow must not work before the question has been on show for a second")
+
+    def test_search_question(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        prompt = "[data-testid=permission-prompt]"
+        for tasks, query, reason in (
+            (True, "cupertino in the good wife universe", "Skink looked in your completed tasks, so it's asking first."),
+            (False, 'a "quote"  ' + 'x' * 600 + ' end', "This search may include something Skink remembers, so it's asking first."),
+        ):
+            with self.subTest(tasks=tasks):
+                (self.data_root / "search.json").write_text(json.dumps(dict(query=query)))
+                meta = dict(lookedInCompletedTasks=True) if tasks else {}
+                (self.data_root / "ask.json").write_text(json.dumps(dict(skink=meta)))
+                if tasks:
+                    self.run_item(m, "pages__web_search")
+                else:
+                    self.real_type(m, "[data-testid=composer-input]", "pages__web_search" + Keys.ENTER)
+                shown = lambda: m.execute_script(f"return document.querySelector('{prompt}')?.innerText")
+                self.wait(shown, "search question")
+                self.screenshot(m, f"search-{tasks}")
+                words = shown()
+                fits = m.execute_script("""
+                    const box = document.querySelector('.skink-permission-scroll');
+                    return box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight;
+                """)
+                if not tasks:
+                    problems, told = self.says_whats_below(m, "search", ((320, 480),))
+                    self.assertEqual(problems, [])
+                    self.assertIn(True, told)
+                self.real_click(m, "[data-testid=permission-deny]")
+                self.wait(lambda: not shown(), "answered")
+                self.assertIn(f'Search the web for "{query}"?', words)
+                self.assertIn(reason, words)
+                self.assertNotIn("pages__", words)
+                self.assertNotIn('"query"', words)
+                self.assertTrue(fits)
 
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the

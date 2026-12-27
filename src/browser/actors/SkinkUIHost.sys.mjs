@@ -1798,13 +1798,13 @@ export function connect(window) {
     // Stopped while its route was looked up: there's nothing left to ask about.
     if (turns.get(session)?.cancelled) return false;
     const { promise, resolve } = Promise.withResolvers();
-    questions.set(session, { id: ++lastQuestion, asked: { session, provider, ...(instead && { instead, custom }) }, resolve });
+    questions.set(session, { id: ++lastQuestion, session, provider, ...(instead && { instead, custom }), resolve });
     tellQuestions();
     return promise;
   }
 
   function tellQuestions() {
-    emit({ pane: "shareQuestion", args: [[...questions.values()].map(({ id, asked }) => ({ id, ...asked }))] });
+    emit({ pane: "shareQuestion", args: [[...questions.values()].map(({ resolve, ...asked }) => asked)] });
   }
 
   function endQuestion(session, yes) {
