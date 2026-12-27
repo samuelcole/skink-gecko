@@ -121,8 +121,13 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   // Downloads save to the person's download folder, where Firefox would open its downloads panel.
   const pages = new WeakMap(); // each unfinished download's page
   let before; // the downloads already there when the window opened
+  // A download may have no browser we can identify. Keep every page until it stops.
+  const active = new Set();
+  let watching = false;
   const view = {
+    onDownloadRemoved(d) { active.delete(d); },
     onDownloadAdded(d) {
+      if (!d.stopped) active.add(d);
       if (before.has(d)) {
         return;
       }
@@ -130,6 +135,8 @@ export function createNotices({ viewing, focusPage, paneOf }) {
       this.onDownloadChanged(d);
     },
     onDownloadChanged(d) {
+      if (d.stopped) active.delete(d);
+      else active.add(d);
       if (!d.stopped || !pages.has(d)) {
         return;
       }
@@ -147,12 +154,15 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   };
   Downloads.getList(Downloads.ALL).then(async list => {
     before = new Set(await list.getAll());
-    list.addView(view);
+    const ready = list.addView(view);
     window.addEventListener("unload", () => list.removeView(view), { once: true });
+    await ready;
+    watching = true;
   });
 
   return {
     add,
+    downloadsIdle: () => watching && !active.size,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
     adopt(from, task) {
       for (const n of notices) {

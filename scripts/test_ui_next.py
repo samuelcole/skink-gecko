@@ -3139,6 +3139,318 @@ class UINext(unittest.TestCase):
             [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === arguments[0]).click();
         """, script_args=[name])
 
+    def test_idle_dns_snapshot(self):
+        """Don't release a name with any local answer, or ask DNS for a missing answer."""
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs={'network.trr.mode': 5})
+        self.wait_agent_ready(m)
+        answers = m.execute_async_script('''
+            const done = arguments[0];
+            const {cachedPublicName} = ChromeUtils.importESModule('resource:///actors/SkinkUIHost.sys.mjs');
+            const override = Cc['@mozilla.org/network/native-dns-override;1'].getService(Ci.nsINativeDNSResolverOverride);
+            const dashboard = Cc['@mozilla.org/network/dashboard;1'].getService(Ci.nsIDashboard);
+            const names = ['public.example.com', 'mixed.example.com', 'absent.example.com'];
+            async function check() {
+              for (const name of names) override.addIPOverride(name, '192.0.2.1');
+              override.addIPOverride(names[1], '10.0.0.1');
+              // Seed only the first two names. The third would resolve too if looked up.
+              for (const name of names.slice(0, 2)) await new Promise(resolve =>
+                Services.dns.asyncResolve(name, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT, 0, null,
+                  {onLookupComplete: () => resolve()}, Services.tm.currentThread, {}));
+              const result = [];
+              for (const name of names) result.push(await cachedPublicName(name, ['']));
+              const {entries} = await new Promise(resolve => dashboard.requestDNSInfo(resolve));
+              result.push(entries.some(e => e.hostname === names[2]));
+              return result;
+            }
+            check().then(done, e => done(String(e)));
+        ''')
+        self.assertEqual(answers, [True, False, False, False])
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_idle_pages_under_pressure(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        posts = []
+        downloading, finish = threading.Event(), threading.Event()
+
+        class Site(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path != '/held':
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header('Content-Length', '4')
+                self.end_headers()
+                downloading.set()
+                finish.wait(30)
+                self.wfile.write(b'done')
+
+            def do_POST(self):
+                posts.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><title>receipt</title>Saved")
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(Site, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(finish.set)
+        site = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(True, agent=SCRIPTED_AGENT_MODEL, extra_env={"MOZ_LOG": "MemoryPressure:5"},
+                         extra_prefs={"media.autoplay.default": 0, "media.navigator.streams.fake": True,
+                                      "network.dns.localDomains": "named.example.com", "dom.security.https_first": False,
+                                      "media.navigator.permission.fake": True},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.wait_agent_ready(m)
+        ids = {}
+        for name in ("draft", "music", "camera", "call", "post", "frame", "local", "recent", "second", "first", "shown"):
+            url = f"{site}/{name}.html"
+            if name == 'local':
+                url = url.replace('127.0.0.1', 'named.example.com')
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>" +
+                "".join(f"<p>{name}: {n}</p>" for n in range(200)) +
+                ('''<script>navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s => {
+                     window.capture = s; document.title = s.getTracks().map(t => t.readyState).join(',');
+                });</script>''' if name == 'camera' else ''))
+            self.real_type(m, "[data-testid=add-input]", url + (Keys.SHIFT if ids else "") + Keys.ENTER)
+            self.wait(lambda: len(m.execute_script(self.PAGE)["rows"]) == len(ids) + 1, name)
+            if ids:
+                self.open_row(m, url)
+            self.wait(lambda: m.execute_script(self.PAGE)["at"] == url and not m.execute_script(
+                "return window.skinkPaneHost.selected().webProgress.isLoadingDocument"), url)
+            ids[name] = str(m.execute_script(self.PAGE)["id"])
+            if name == "frame":
+                self.ui_in_pane(m, ids[name], """
+                    const f = document.body.appendChild(document.createElement('iframe'));
+                    const t = f.contentDocument.body.appendChild(f.contentDocument.createElement('input'));
+                    t.focus(); f.contentDocument.execCommand('insertText', false, 'from frame');
+                    document.title = t.value; f.remove();
+                """)
+                self.assertEqual(self.ui_in_pane(m, ids[name], 'return document.title'), 'from frame')
+            if name == "draft":
+                self.ui_in_pane(m, ids[name], """
+                    const t = document.body.appendChild(document.createElement('input'));
+                    t.focus(); document.execCommand('insertText', false, 'keep these words');
+                """)
+            if name == "camera":
+                self.wait(lambda: self.prompt(m), 'fake camera prompt')
+                self.answer(m, True)
+                self.wait(lambda: self.ui_in_pane(m, ids[name], 'return document.title') == 'live,live', 'camera and mic')
+            if name == "call":
+                self.ui_in_pane(m, ids[name], """
+                    const pc = new RTCPeerConnection({iceServers: []});
+                    pc.createDataChannel('local'); window.wrappedJSObject.connection = pc;
+                """)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.hasActivePeerConnections()'), 'call')
+            if name == "post":
+                self.ui_in_pane(m, ids[name], """
+                    const f = document.body.appendChild(document.createElement('form'));
+                    f.method = 'POST'; f.submit();
+                """)
+                self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle === 'receipt'"), 'receipt')
+            if name == "music":
+                self.ui_in_pane(m, ids[name], """
+                    const c = new AudioContext(), tone = c.createOscillator(), gain = c.createGain();
+                    gain.gain.value = 0.01; tone.connect(gain).connect(c.destination); tone.start();
+                    window.wrappedJSObject.testTone = tone;
+                """)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected().browsingContext.mediaController.isAudible'), 'audio playing')
+            if name == "first":
+                self.ui_in_pane(m, ids[name], "scrollTo(0, 800)")
+                self.wait(lambda: self.ui_in_pane(m, ids[name], "return scrollY") == 800, "scroll")
+        m.execute_script("""
+            const pages = [...document.querySelectorAll('#panes browser')];
+            for (const [i,b] of pages.entries()) {
+                const path = b.currentURI.filePath;
+                if (path !== '/recent.html') b.skinkIdleSince = Date.now() -
+                    (path === '/second.html' ? 2400000 : path === '/shown.html' ? 7200000 : 3600000) + i;
+            }
+            Services.obs.notifyObservers(null, 'memory-pressure', 'heap-minimize');
+        """)
+        loaded = lambda: m.execute_script("return [...document.querySelectorAll('#panes browser')].map(b=>String(b.browserId))")
+        time.sleep(1)
+        self.assertCountEqual(loaded(), ids.values())
+        self.screenshot(m, 'idle-before')
+        pressure = "Cc['@mozilla.org/xpcom/memory-watcher;1'].getService(Ci.nsIAvailableMemoryWatcherBase).onUnloadAttemptCompleted(Cr.NS_ERROR_NOT_AVAILABLE)"
+        m.execute_script('''
+            const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
+            Downloads.createDownload({source: arguments[0], target: arguments[1]}).then(async d => {
+                const done = d.start();
+                await (await Downloads.getList(Downloads.PUBLIC)).add(d);
+                await done;
+                window.heldDone = true;
+            });
+        ''', script_args=[site + '/held', str(self.data_root / 'held')])
+        self.assertTrue(downloading.wait(10))
+        m.execute_script(pressure)
+        time.sleep(1)
+        self.assertCountEqual(loaded(), ids.values(), 'leave downloads running')
+        finish.set()
+        self.wait(lambda: m.execute_script('return window.heldDone'), 'download finished')
+        m.execute_script(pressure)
+        self.wait(lambda: ids['first'] not in loaded(), "only the oldest safe page to go", timeout=5)
+        self.assertCountEqual(loaded(), [v for k,v in ids.items() if k != 'first'])
+        self.assertEqual(self.ui_in_pane(m, ids['draft'], "return document.querySelector('input').value"), 'keep these words')
+        self.assertEqual(posts, ['/post.html'])
+        self.open_row(m, f"{site}/first.html")
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == f"{site}/first.html", 'page came back')
+        fresh = str(m.execute_script(self.PAGE)['id'])
+        self.assertNotEqual(fresh, ids['first'])
+        self.wait(lambda: self.ui_in_pane(m, fresh, 'return scrollY') == 800, 'reading position')
+        self.screenshot(m, 'idle-return')
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_idle_task_keeps_its_conversation(self):
+        site = self.two_pages()
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        a, b = f"{site}/a.html", f"{site}/b.html"
+        self.real_type(m, "[data-testid=add-input]", a + Keys.ENTER)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == a, 'first page')
+        first = m.execute_script(self.PAGE)['id']
+        self.real_type(m, '[data-testid=composer-input]', 'say slow' + Keys.ENTER)
+        self.wait(lambda: (self.data_root / 'held').exists(), 'turn in progress')
+        self.real_type(m, '[data-testid=add-input]', b + Keys.SHIFT + Keys.ENTER)
+        self.wait(lambda: len(m.execute_script(self.PAGE)['rows']) == 2, 'second task')
+        self.open_row(m, b)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == b, 'second page')
+        present = lambda: m.execute_script('return !!window.skinkPaneHost.find(String(arguments[0]))', script_args=[first])
+        pressure = "Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory')"
+        m.execute_script('window.skinkPaneHost.find(String(arguments[0])).skinkIdleSince = Date.now() - 3600000', script_args=[first])
+        m.execute_script(pressure)
+        time.sleep(.5)
+        self.assertTrue(present(), 'keep a running task')
+        (self.data_root / 'go').touch()
+        self.wait(lambda: m.execute_script('return window.skinkPaneHost.taskIdle(window.skinkPaneHost.find(String(arguments[0])).skinkTask)', script_args=[first]), 'idle conversation')
+        m.execute_script(pressure + "; Services.obs.notifyObservers(null, 'memory-pressure-stop')")
+        time.sleep(.5)
+        self.assertTrue(present(), 'pressure ended before the document answered')
+        m.execute_script(pressure + ''';
+            const host = window.skinkPaneHost, shown = host.selected();
+            host.view(host.find(String(arguments[0])).skinkTask);
+            host.view(shown.skinkTask);
+        ''', script_args=[first])
+        time.sleep(.5)
+        self.assertTrue(present(), 'a visit while the document answered resets the clock')
+        m.execute_script(pressure)
+        time.sleep(.5)
+        self.assertTrue(present(), 'a recent task stays')
+        m.execute_script('window.skinkPaneHost.find(String(arguments[0])).skinkIdleSince = Date.now() - 3600000', script_args=[first])
+        m.execute_script(pressure)
+        self.wait(lambda: not present(), 'idle page put away')
+        self.open_row(m, a)
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == a, 'address restored')
+        self.assertNotEqual(m.execute_script(self.PAGE)['id'], first)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText"), 'slow')
+        self.screenshot(m, 'idle-conversation')
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_pressure_picks_one_page_across_windows(self):
+        site = self.two_pages()
+        items = [dict(identifier=f'i{i}', state='open', text=name, page=f'{site}/{name}.html',
+                      created_at='', updated_at='') for i, name in enumerate('ab')]
+        m = self.run_app(True, agent=SCRIPTED_AGENT, files={'items.json': items})
+        first = m.current_chrome_window_handle
+        for age in (40, 60):
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(m.execute_script(self.PAGE)['rows']) == 2, 'both tasks')
+            for name in 'ab':
+                self.open_row(m, name)
+                self.wait(lambda: m.execute_script(self.PAGE)['at'] == f'{site}/{name}.html', name)
+            # Seeing the address is not the end of a restore: _loaded also
+            # waits for page tools. Neither candidate may still be restoring.
+            self.wait(lambda: m.execute_script('''
+                const h = window.skinkPaneHost;
+                const b = [...document.querySelectorAll('#panes browser')].find(p => p.currentURI.spec.endsWith('/a.html'));
+                if (!b?.skinkChat || b.skinkChat.restoring || !h.canPutAway(b)) return false;
+                b.skinkIdleSince = Date.now() - arguments[0] * 60000;
+                return true;
+            ''', script_args=[age]), 'first page idle after restore')
+            if age == 40:
+                m.execute_script("window.openDialog(document.documentURI, '_blank', 'chrome,width=1000,height=750')")
+                self.wait(lambda: len(m.chrome_window_handles) == 2, 'second window')
+                m.switch_to_window(next(w for w in m.chrome_window_handles if w != first))
+        count = lambda: m.execute_script("return document.querySelectorAll('#panes browser').length")
+        m.execute_script("Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory')")
+        self.wait(lambda: count() == 1, 'the oldest page, in the second window, went')
+        m.execute_script("Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory-ongoing')")
+        time.sleep(.5)
+        self.assertEqual(count(), 1)
+        m.switch_to_window(first)
+        self.assertEqual(count(), 2, 'only one across both windows, even for two rapid signals')
+
+    def test_page_edit_tracking(self):
+        """A custom editor need not fire input. document.open removes window listeners."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'keys.html').write_text('''<!doctype html><title>keys</title><body>Type here
+          <script>onkeydown = e => { if (e.isTrusted && e.key === 'k') {
+            e.preventDefault(); document.title = 'draft';
+          }};</script>''')
+        (folder / 'delete.html').write_text('''<!doctype html><title>delete</title><body>word
+          <script>onkeydown = e => { if (e.isTrusted && e.ctrlKey && e.key === 'Backspace') {
+            e.preventDefault(); document.body.textContent = ''; document.title = 'draft';
+          }};</script>''')
+        (folder / 'replace.html').write_text('''<!doctype html><title>old</title><body>
+          <script>onload = () => setTimeout(() => {
+            document.open(); document.write('<title>new</title><input>'); document.close();
+          }, 0);</script>''')
+        site = self.pages_server(folder).rstrip('/')
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        for name, title in [('keys', 'keys'), ('delete', 'delete'), ('replace', 'new')]:
+            with self.subTest(editor=name):
+                url = f'{site}/{name}.html'
+                self.real_type(m, '[data-testid=add-input]', url + Keys.ENTER)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle') == title, name)
+                tab = str(m.execute_script(self.PAGE)['id'])
+                edited = lambda: m.execute_async_script('''
+                    const done = arguments[0];
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal
+                      .getActor('SkinkPage').sendQuery('Skink:Edited', {}).then(done);
+                ''')
+                if name != 'replace':
+                    self.assertIs(edited(), False)
+                    m.execute_script('''
+                        const b = window.skinkPaneHost.selected(); b.focus();
+                        const {x, y} = b.getBoundingClientRect();
+                        for (const kind of ['mousedown', 'mouseup'])
+                          window.synthesizeMouseEvent(kind, x+50, y+50, {button: 0, clickCount: 1}, {});
+                    ''')
+                    self.wait(lambda: m.execute_script(self.PAGE)['inPage'], 'page focus')
+                    m.execute_script('''
+                        const tip = Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
+                        if (!tip.beginInputTransactionForTests(window)) throw Error('no input transaction');
+                        const ctrl = new KeyboardEvent('', {key:'Control', code:'ControlLeft'});
+                        const k = new KeyboardEvent('', arguments[0] ? {key:'Backspace', code:'Backspace', keyCode:8}
+                                                                   : {key:'k', code:'KeyK', keyCode:75});
+                        if (arguments[0]) tip.keydown(ctrl);
+                        tip.keydown(k); tip.keyup(k);
+                        if (arguments[0]) tip.keyup(ctrl);
+                    ''', script_args=[name == 'delete'])
+                    self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'draft', 'keydown-only editor')
+                    self.assertIs(edited(), True)
+                else:
+                    value = self.ui_in_pane(m, tab, '''
+                        const t = document.querySelector('input'); t.focus();
+                        document.execCommand('insertText', false, 'draft'); return t.value;
+                    ''')
+                    self.assertEqual(value, 'draft')
+                    self.assertIsNot(edited(), False, 'lost listeners cannot mean clean')
+                position = m.execute_async_script('''
+                    const done = arguments[0], host = window.skinkPaneHost, page = host.selected();
+                    const task = page.skinkTask;
+                    host.view(null);
+                    window.setTimeout(async () => {
+                      const actor = page.browsingContext.currentWindowGlobal.getActor('SkinkPage');
+                      const pos = await actor.sendQuery('Skink:IdlePosition', {});
+                      host.view(task);
+                      done(pos);
+                    }, 300);
+                ''')
+                self.assertIsNone(position, 'an edited page cannot be eligible')
+
     def test_an_address_opens_with_no_ai_chosen(self):
         """On a new computer, with no AI chosen, an address opens its page at
         once: no question about AI, and nothing to start. Each task keeps its
@@ -17712,14 +18024,20 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_unknown_chat_key_retry(self):
         self.check_chat_key_retry(None, unknown=True)
 
-    def check_chat_key_retry(self, host, unknown=False):
+    def test_removed_chat_key_retry(self):
+        self.check_chat_key_retry(None, removed=True)
+
+    def test_sibling_chat_key_retry(self):
+        self.check_chat_key_retry(None, removed=True, sibling=True)
+
+    def check_chat_key_retry(self, host, unknown=False, removed=False, sibling=False):
         chat = self.stand_in(Scripted)
         other = self.stand_in()
         chat.issues, other.issues = "fixture-key", "another-key"
         release = threading.Event()
         self.addCleanup(release.set)
         chat.script = [401 if host else lambda _: 401 if release.wait(45) else 500]
-        address = f"https://{host}" if host else chat.api.removesuffix("/v1")
+        address = f"https://{host}" if host else chat.api
         selected = SimpleNamespace(api=address + "/api/v1") if host else chat
         # Gecko uses the test proxy. The native agent ignores it: translate
         # its gateway on stdin before the packaged agent sees a hosted URL.
@@ -17756,27 +18074,43 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.wait(lambda: self.chats(chat), "the first server to get the task")
             self.use_otari(m, other)  # change the default while the first server is answering
             self.wait(lambda: json.loads(js("return Services.prefs.getStringPref('skink.agent.gateway')"))["api"] == other.api, "the new default")
-            if unknown:
-                # The request has already reached loopback. Make just this
-                # address unreadable when the host handles the refusal.
+            if unknown or sibling:
+                # The request has already reached loopback. Simulate an unreadable
+                # or decorated route only while the host handles the refusal.
                 js("""
                     const {connect} = ChromeUtils.importESModule('resource:///actors/SkinkUIHost.sys.mjs');
                     const URL = Cu.getGlobalForObject(connect).URL;
                     const parse = URL.parse;
-                    const api = arguments[0];
+                    const [api, unknown] = arguments;
                     URL.parse = (...args) => {
                       if (args[0] !== api) return parse.apply(URL, args);
                       URL.parse = parse;
-                      window.omittedOrigin = true;
-                      return null;
+                      window.routeParsed = true;
+                      if (unknown) return null;
+                      const url = new URL(api);
+                      url.username = 'fixture-user';
+                      url.password = 'fixture-password';
+                      url.search = '?fixture-query';
+                      url.hash = '#fixture-fragment';
+                      return url;
                     };
-                """, chat.api)
+                """, chat.api, unknown)
             release.set()
         retry = "[data-testid=conversation] [data-testid=item-choose-ai]"
         self.wait(lambda: js("return document.querySelector(arguments[0])?.innerText", retry) == "Sign in again", "the refused key")
         self.real_type(m, "[data-testid=composer-input]", "unsent draft")
-        if unknown:
-            self.assertTrue(js("return window.omittedOrigin"))
+        if unknown or sibling:
+            self.assertTrue(js("return window.routeParsed"))
+        if removed:
+            chat.issues = 'replacement-key'
+            js("""
+                const pref = 'skink.otari.providers';
+                const entries = new Map(JSON.parse(Services.prefs.getStringPref(pref)));
+                entries.delete(arguments[0]);
+                Services.prefs.setStringPref(pref, JSON.stringify([...entries]));
+            """, chat.api)
+            if sibling:
+                self.sign_in(m, SimpleNamespace(api=chat.api.removesuffix('/v1') + '/api/v1'), 'sibling-key')
         # Compare inside Gecko, without putting the saved credentials or
         # encrypted chat routes in test output.
         js("""
@@ -17791,20 +18125,31 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         def requests():
             return ([(host or 'custom', r['path']) for r in chat.requests] +
                     [('other', r['path']) for r in other.requests] + [(h, path) for h, path, _ in hosted.log])
+        def check_private():
+            markers = ['fixture-user', 'fixture-password', 'fixture-query', 'fixture-fragment',
+                       'fixture-key', 'another-key', 'sibling-key', 'replacement-key']
+            self.assertFalse(js("""
+                const text = document.documentElement.textContent;
+                return arguments[0].some(marker => text.includes(marker));
+            """, markers), 'private sign-in data in the window')
+            log = (self.output / f'{self._testMethodName}.log').read_text(errors='replace')
+            self.assertFalse(any(marker in log for marker in markers), 'private sign-in data in the app log')
+
         first = [(host or 'custom', '/v1/chat/completions')]
         if not host:
             first.append(('other', '/v1/models'))
         for cancel in ('escape', 'button', 'back', None):
             self.real_click(m, retry)
             self.wait(lambda: js("return document.activeElement?.dataset.testid") == "choice-server", "focus on the address")
-            value = js("return document.activeElement.value")
-            print("Refused at", address, "focused", value, "requests", requests(), flush=True)
+            matches = js("return document.activeElement.value === arguments[0]", '' if unknown else address)
+            print("Refused at", address, "address matches", matches, "requests", requests(), flush=True)
             if cancel == 'escape':
                 time.sleep(0.5)  # let the dialog paint before taking the screenshot
                 self.screenshot(m, self._testMethodName)
             self.assertTrue(unchanged(), "opening the chooser changed the saved choice")
             self.assertEqual(requests(), first)
-            self.assertEqual(value, '' if unknown else address)
+            self.assertTrue(matches)
+            check_private()
             if cancel:
                 if cancel == 'escape':
                     self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
@@ -17819,9 +18164,20 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         if unknown:
             return  # no address to connect to
         self.real_click(m, "[data-testid=choice-connect]")
-        self.wait(lambda: len(requests()) > len(first), "the model list")
+        self.wait(lambda: len(requests()) > len(first), "the first request after Connect")
+        if removed:
+            request = chat.requests[1]
+            self.assertEqual(urlsplit(request['path']).path, '/v1/oauth/apps/authorize')
+            self.assertTrue(request['key'] is None)
         self.wait(lambda: not js("return !!document.querySelector(arguments[0])", retry), "the choice to take effect")
         self.wait_agent_ready(m)
+        check_private()
+        if removed:
+            lookups = [r for r in chat.requests if r['path'] == '/v1/models']
+            self.assertEqual(len(lookups), 1)
+            self.assertTrue(lookups[0]['key'] == 'Bearer ' + chat.issues)
+            self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
+            return
         print("After Connect", requests(), flush=True)
         self.assertCountEqual(requests(), first + [(host or 'custom', '/api/v1/models' if host else '/v1/models')])
 
