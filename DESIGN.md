@@ -181,7 +181,7 @@ The mockups are in `mockups/window/`, drawn for a window of 1440 by 900. They're
 
 1. **Skink is not a human.** People can speak naturally to Skink. Skink never pretends to be a person or to have thoughts, feelings or tastes of its own.
 2. **The value is in what humans have made.** The humanity is in the source material. Keep the original work and the people who made it visible.
-3. **Skink’s job is to show you what humans have made.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
+3. **Skink’s job is to bring you to the source.** Show, don’t tell. Take people straight to the passage, recording, page or tool they came for. Avoid substituting Skink’s own commentary for the original. When someone asks for an explanation, keep the source alongside it.
 
 The order matters. The first two principles explain why the third defines Skink’s job. Using fewer words in the interface is one consequence of that idea.
 
