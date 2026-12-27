@@ -11757,7 +11757,7 @@ class UINext(unittest.TestCase):
         prompt = "[data-testid=permission-prompt]"
         for tasks, query, reason in (
             (True, "cupertino in the good wife universe", "Skink looked in your completed tasks, so it's asking first."),
-            (False, 'a "quote"  ' + 'x' * 120 + ' end', "This search may include something Skink remembers, so it's asking first."),
+            (False, 'a "quote"  ' + 'x' * 600 + ' end', "This search may include something Skink remembers, so it's asking first."),
         ):
             with self.subTest(tasks=tasks):
                 (self.data_root / "search.json").write_text(json.dumps(dict(query=query)))
@@ -11775,6 +11775,10 @@ class UINext(unittest.TestCase):
                     const box = document.querySelector('.skink-permission-scroll');
                     return box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight;
                 """)
+                if not tasks:
+                    problems, told = self.says_whats_below(m, "search", ((320, 480),))
+                    self.assertEqual(problems, [])
+                    self.assertIn(True, told)
                 self.real_click(m, "[data-testid=permission-deny]")
                 self.wait(lambda: not shown(), "answered")
                 self.assertIn(f'Search the web for "{query}"?', words)
