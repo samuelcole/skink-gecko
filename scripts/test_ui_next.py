@@ -12878,6 +12878,44 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
         self.real_click(m, yes)
 
+    def test_an_unmarked_pick_holds_a_message_typed_during_startup(self):
+        server = self.stand_in()
+        server.issues = "first-key"
+        held = '''#!PYTHON -u
+import os, sys, time
+if "--gateway" in sys.argv:
+    open("DATA/waiting", "w").close()
+    while not os.path.exists("DATA/start"): time.sleep(0.05)
+os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
+'''
+        m = self.run_app(ui_next=True, agent=held)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true});
+        ''')
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: (self.data_root / "waiting").exists(), "the online agent to be held")
+        self.real_type(m, "[data-testid=add-input]", "Name a tree." + Keys.ENTER)
+        self.assertEqual(len(self.chats(server)), 0)
+        (self.data_root / "start").touch()
+        self.wait(lambda: self.question(m) or self.chats(server), "the question before sending")
+        self.assertIn("This AI may store", self.question(m) or "")
+        self.look(m, 390, 800)
+        self.real_click(m, "[data-testid=to-list]")
+        self.wait(lambda: not self.question(m), "the conversation to leave the screen")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=storage-warning]')?.innerText.includes('This AI may store')"),
+                  "the notice on the list while the question waits")
+        self.screenshot(m, self._testMethodName + "-list")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.question(m), "the same unanswered question")
+        self.assertEqual(len(self.chats(server)), 0)
+        self.accept_storage_warning(m)
+        self.wait(lambda: self.chats(server), "the queued request after the answer")
+        self.assertIn("Name a tree.", self.chats(server)[0]["body"])
+
     def test_a_saved_ai_that_may_store_is_asked_about_once(self):
         """Release 5 can have picked an AI that stores what it's sent. Once
         that's known, the next message waits for one answer, and keeps its
