@@ -12501,6 +12501,62 @@ class UINext(unittest.TestCase):
                 self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
         self.look(m, 1280, 800)
 
+    def test_a_waiting_item_does_not_lose_the_storage_warning(self):
+        server, other = self.stand_in(), self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        server.hold_answer = threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        self.run_item(m, "Name a lake.")
+        self.wait(lambda: len(self.chats(server)) == 1, "the first request")
+        # A background check found no marked model. Replace only the saved
+        # pick while the item waits, leaving the original sign-in and yes.
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        ''')
+        self.run_item(m, "Name a flower.")
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({api: arguments[0], model: "another/model"});
+        ''', script_args=[other.api])
+        server.hold_answer.set()
+        stopped = lambda: any("Not sent" in (row["status"] or "") for row in self.rows(m))
+        warned = lambda: "This AI may store" in (self.question(m) or "")
+        self.wait(lambda: stopped() or warned() or len(self.chats(server)) > 1 or self.chats(other), "the waiting item", 60)
+        self.assertEqual((len(self.chats(server)), len(self.chats(other))), (1, 0), "sent without the storage warning")
+        self.assertTrue(stopped() or warned())
+
+    def test_a_saved_conversation_needs_a_yes_to_storage(self):
+        server = self.stand_in()
+        server.issues = "first-key"
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "Name a tree.")
+        # A conversation switched to this model already has a sharing yes.
+        # That isn't a yes to storage when the model loses its mark.
+        m.execute_script('''
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [session] = Services.prefs.getChildList("skink.chatRoute.").map(key => key.slice("skink.chatRoute.".length));
+            p.saveChatRoute(session, p.chatRoute(session).route);
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        ''')
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Name another." + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) > before, "the warning or a send")
+        self.assertEqual(len(self.chats(server)), before, "a sharing yes isn't a storage yes")
+        self.assertIn("This AI may store", self.question(m))
+        self.press_soon(m, "[data-testid=share-question] [data-testid=permission-allow]")
+        self.wait(lambda: len(self.chats(server)) > before, "the reply to go after a yes")
+        self.assertIn("Name another", self.chats(server)[before]["body"])
+
     def test_a_saved_ai_that_may_store_is_asked_about_once(self):
         """Release 5 can have picked an AI that stores what it's sent. Once
         that's known, the next message waits for one answer, and keeps its
