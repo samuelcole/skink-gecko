@@ -35,6 +35,23 @@ test("tasks started before there's a model share one question and its answer", a
   assert.equal(choice.getSnapshot().asking, false);
 });
 
+test("ChatGPT's question stays until its sign-in page is in this window", async () => {
+  const { choice, calls } = setup();
+  const answer = choice.ask();
+  const chosen = choice.choose("chatgpt");
+  assert.equal(choice.getSnapshot().asking, true);
+  calls[0].progress("Waiting for you to sign in");
+  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", error: null });
+  calls[0].end.reject(new Error("Couldn't sign in."));
+  await chosen;
+  assert.equal(choice.getSnapshot().asking, true);
+  calls.length = 0;
+  const again = choice.choose("chatgpt");
+  calls[0].end.resolve(true);
+  await again;
+  assert.equal(await answer, true);
+});
+
 test("a download closes the question, reports progress, and holds later tasks too", async () => {
   const { choice, calls } = setup();
   const first = choice.ask();
@@ -150,6 +167,15 @@ test("a download the person started and lost says why when they try again", asyn
 
 test("the server offered is the last one, and Otari's own is at its new address", () => {
   assert.equal(offeredServer([]), "https://api.otari.ai");
+  for (const prefix of ["/v1", "/api/v1"]) {
+    const api = "https://otari.example" + prefix;
+    assert.equal(offeredServer([api + "/"]), api);
+    assert.equal(offeredServer(["https://otari.ai" + prefix]), "https://api.otari.ai");
+    for (const hosted of ["https://api.otari.ai", "https://eu.api.otari.ai"]) {
+      assert.equal(offeredServer([hosted + prefix]), hosted);
+    }
+  }
+  assert.equal(offeredServer(["https://user:pass@otari.example/v1?query#fragment"]), "");
   assert.equal(offeredServer(["https://otari.ai"]), "https://api.otari.ai");
   for (const server of ["https://api.otari.ai", "https://eu.api.otari.ai", "http://localhost:8000", "https://otari.example"]) {
     assert.equal(offeredServer(["https://otari.ai", server]), server);

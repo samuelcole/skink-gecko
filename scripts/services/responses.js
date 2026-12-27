@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { randomBytes } from "./gecko.js";
+import { clearInterval, clearTimeout, randomBytes, setInterval, setTimeout } from "./gecko.js";
+
+const RESPONSE_IDLE_MS = 120_000;
 
 function input({messages, tools = []}, model) {
   const items = [];
@@ -20,8 +22,7 @@ function input({messages, tools = []}, model) {
     tools:tools.map(t => ({...t.function, type:"function", strict:false}))};
 }
 
-async function stream(response, write) {
-  if (!response.ok) throw new Error("ChatGPT request failed");
+async function stream(response, write, resetIdle) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -32,6 +33,7 @@ async function stream(response, write) {
     for (;;) {
       const {value, done} = await reader.read();
       if (done) throw new Error("Incomplete ChatGPT response");
+      if (value.byteLength) resetIdle();
       buffer += decoder.decode(value, {stream:true});
       const lines = buffer.split("\n");
       buffer = lines.pop();
@@ -65,7 +67,11 @@ export function serveResponses(account, send) {
   const {HttpServer} = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
   const server = new HttpServer();
   const key = randomBytes(32).toString("base64url");
-  let active, closed = false;
+  // One a request, while it's open. The agent can have several: it may ask about
+  // remembering one message while the next is being answered.
+  const open = new Set();
+  const end = () => { for (const controller of open) controller.abort(); };
+  let closed = false;
   const path = "/" + account.id;
   server.registerPathHandler(path + "/chat/completions", (req, res) => {
     if (closed || req.method !== "POST" || req.hasHeader("Origin") ||
@@ -77,19 +83,50 @@ export function serveResponses(account, send) {
     const body = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     body.setInputStream(req.bodyInputStream);
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(body.readByteArray(body.available()))));
+    const asked = input(payload, account.model);
     const controller = new AbortController();
-    active?.abort();
-    active = controller;
+    open.add(controller);
     res.processAsync();
     res.setHeader("Content-Type", "text/event-stream", false);
     const output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
     output.setOutputStream(res.bodyOutputStream);
     const write = text => output.writeByteArray(new TextEncoder().encode(text));
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
-    send(input(payload, account.model), signal).then(response => stream(response, write))
-      .catch(() => write('data: {"error":"ChatGPT unavailable"}\n\n'))
+    // Only data from ChatGPT buys more time, never our own heartbeat.
+    let idle;
+    const resetIdle = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => controller.abort(), RESPONSE_IDLE_MS);
+    };
+    resetIdle();
+    // The agent closes its side when the person presses Stop. Only a write tells,
+    // and ChatGPT can say nothing for minutes. The agent passes over this one.
+    const watch = setInterval(() => {
+      try {
+        write(":\n\n");
+      } catch {
+        controller.abort();
+      }
+    }, 1000);
+    // A heartbeat may already have committed HTTP 200. Send just the
+    // refusal status, never OpenAI's response body, in the error frame.
+    const fail = status => {
+      const frame = {error:"ChatGPT unavailable"};
+      if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
+      write("data: " + JSON.stringify(frame) + "\n\n");
+    };
+    send(asked, controller.signal).then(response => {
+      if (response.ok) return stream(response, write, resetIdle);
+      response.body?.cancel().catch(() => {});
+      fail(response.status);
+    }).catch(error => {
+      // Discovery can also be rate-limited. Its other errors say nothing
+      // about this account: only the token exchange can refuse renewal.
+      fail(error?.status === 429 ? 429 : error?.refusalStatus);
+    })
       .finally(() => {
-        if (active === controller) active = null;
+        clearTimeout(idle);
+        clearInterval(watch);
+        open.delete(controller);
         res.finish();
       }).catch(() => {});
   });
@@ -103,10 +140,10 @@ export function serveResponses(account, send) {
   return {
     port, label: account.label, modelName: account.modelName,
     gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
-    cancel() { active?.abort(); },
+    cancel: end,
     close() {
       closed = true;
-      active?.abort();
+      end();
       server.stop(() => {});
     },
   };
