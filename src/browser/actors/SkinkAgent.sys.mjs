@@ -88,17 +88,26 @@ const LocalAddresses = {
   kept: new WeakMap(), // browser -> the site it can't leave while a search opens there
 
   /** While `open` runs, nothing but the person takes `browser` off this site:
-   * a request for a page elsewhere is stopped before it's sent. */
+   * a request for a page elsewhere is stopped before it's sent. `theirs`: the
+   * person did something there meanwhile, which ended that. */
   async keepTo(browser, site, open) {
     this.start();
-    const rule = { site };
+    const rule = { site, theirs: false };
     this.kept.set(browser, rule);
     try {
-      return await open();
+      const result = await open();
+      return { result, theirs: rule.theirs };
     } finally {
       // A newer search has its own.
       if (this.kept.get(browser) === rule) this.kept.delete(browser);
     }
+  },
+
+  /** The person did something in `browser`, so where it goes is up to them. */
+  takenOver(browser) {
+    const rule = this.kept.get(browser);
+    if (rule) rule.theirs = true;
+    this.kept.delete(browser);
   },
 
   /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
@@ -175,7 +184,7 @@ const LocalAddresses = {
   release(browser) {
     this.start();
     this.loads.delete(browser);
-    this.kept.delete(browser);
+    this.takenOver(browser);
   },
 
   start() {
@@ -351,7 +360,7 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
-    if (input && input !== "scroll") this.localAddresses.kept.delete(browser);
+    if (input && input !== "scroll") this.localAddresses.takenOver(browser);
     // What the person does to sign in is nothing to a task.
     if (input && browser.skinkTask !== undefined && !browser.skinkHeld?.signIn) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.

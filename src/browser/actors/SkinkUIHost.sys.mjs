@@ -1273,16 +1273,23 @@ export function connect(window) {
         window.skinkPaneHost.expect(session, Services.io.newURI(address));
         // `given` was said of the address the person gave, and holds for that site only.
         SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
-        let { there: results, ...searched } = await SkinkAgent.localAddresses.keepTo(browser, asked,
+        const { result, theirs } = await SkinkAgent.localAddresses.keepTo(browser, asked,
           () => visit(session, pane, new URL(address), signal, kept));
+        let { there: results, ...searched } = result;
         if (kept()) {
           there = !!webDocument(browser);
           return taken;
         }
+        // What the person did there, on the results too, is theirs to keep.
+        const using = theirs && inUse(session);
+        if (using) {
+          there = !!webDocument(browser);
+          return using;
+        }
         there = results;
         // And should another site's page be there after all, it goes: an error page too.
         const landed = webDocument(browser);
-        if (!signal.aborted && landed && !ofOneSite(landed.uri, asked)) {
+        if (!signal.aborted && !theirs && landed && !ofOneSite(landed.uri, asked)) {
           await takeAway(session, browser);
           there = await isThere(browser);
           searched = { isError: true };

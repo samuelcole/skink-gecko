@@ -20,6 +20,7 @@ made up and served from this computer.
 import json
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -70,6 +71,7 @@ ALONE = {
     "dated": form(BOX + "<input type=date name=born>") + "<script>document.querySelector('[type=date]').value = '1980-02-03'</script>",
     "country": form(BOX + "<select name=c autocomplete=country><option value=ch selected>CH<option value=de>DE</select>"),
     "asleep": form(BOX + "<input disabled autocomplete=email>"),
+    "asleep-email": form(BOX + "<input type=email disabled>"),
     "password": form(BOX + "<input type=password name=p>"),
     "message": form(BOX + "<textarea name=message></textarea>"),
     "email": form(BOX + "<input type=email name=mail>"),
@@ -93,12 +95,13 @@ FAILS = {"broken": form(attrs="action=/broken"), "gone": form(attrs="action=/gon
          "guarded": SIGNED_IN, "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
 # Results that go to another site by themselves, to a page that fails there.
 MOVES_ON = "<script>location.replace('http://other.example.org/broken')</script>"
+GOES_BACK = "<script>addEventListener('load', () => setTimeout(() => history.go(-2), 100))</script>"
 # A front page that sends its visitors on: where to.
 MOVES = {"oldshop": "http://newshop.example.org/", "bare": "http://www.example.com/"}
 # The front page goes elsewhere by itself, but only once the test says so.
 LEAVES = form(attrs="action=/away") + """<script>setInterval(async () => {
   if (await (await fetch("/leave")).text() === "yes") location.href = "http://other.example.org/"; }, 200)</script>"""
-PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(attrs="action=/slow"), "newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
+PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(attrs="action=/slow"), "returns": form(attrs="action=/returns"), "halfway": form(attrs="action=/halfway"), "newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
 
 
 class UISiteSearch(UINext):
@@ -149,11 +152,17 @@ class UISiteSearch(UINext):
                     self.send_header("Location", "http://other.example.org/search" if url.path != "/home" else f"http://127.0.0.1:{self.server.server_port}/secret")
                     self.end_headers()
                     return
-                body = f"<!doctype html><title>{'front' if front else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}{MOVES_ON if url.path == '/drifts' else ''}".encode(code)
+                body = f"<!doctype html><title>{'front' if front else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}{MOVES_ON if url.path == '/drifts' else GOES_BACK if url.path == '/returns' else ''}".encode(code)
                 self.send_response({"/broken": 500, "/gone": 404}.get(url.path, 200))
                 self.send_header("Content-Type", f"text/html; charset={code}")
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(body) + (9999 if url.path == "/halfway" else 0)))
                 self.end_headers()
+                if url.path == "/halfway":
+                    # On show, and never done loading. All of it is a link.
+                    self.wfile.write(b"<!doctype html><title>half</title><a href='http://other.example.org/' style='position:fixed;inset:0'>Elsewhere</a>" + b" " * 4096)
+                    self.wfile.flush()
+                    held.wait(40)
+                    return
                 self.wfile.write(body)
 
             def do_POST(self):
@@ -286,6 +295,29 @@ class UISiteSearch(UINext):
                   window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
             self.wait(lambda: not ruled(), "the rule to end", timeout=3)
             self.wait((self.data_root / "used").exists, "the call to end")
+        with self.subTest("results that go back to another site, which asks for nothing"):
+            opened = self.ask(m, ["webpane_open", {"url": "http://other.example.org/"}], self.look("returns"))[1]
+            self.assertTrue(opened["failed"], opened)
+            self.assertNotIn("the user is using", opened["text"])
+            self.assertNotEqual(self.showing(m), "http://other.example.org/")
+        with self.subTest("the person follows a link in results that are still loading"):
+            (self.data_root / "used").unlink(missing_ok=True)
+            self.asked.clear()
+            self.run_item(m, "use " + json.dumps([self.look("halfway")]))
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "half", "the results to show")
+            self.assertTrue(ruled())
+            m.execute_script("""
+                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ["mousedown", "mouseup"])
+                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+            self.wait(lambda: self.showing(m) == "http://other.example.org/", "the page they chose", timeout=5)
+            seen = []
+            self.wait(lambda: seen.append(self.showing(m)) or (self.data_root / "used").exists() or seen[-1] != "http://other.example.org/", "the call to end", timeout=30)
+            self.assertEqual(set(seen), {"http://other.example.org/"}, "they were taken back")
+            told = json.loads((self.data_root / "used").read_text())
+            time.sleep(1)
+            self.assertEqual(self.showing(m), "http://other.example.org/", "they were taken back")
+            self.assertIn("the user is using the page themselves", told["text"])
         with self.subTest("Stop"):
             (self.data_root / "used").unlink(missing_ok=True)
             self.asked.clear()
