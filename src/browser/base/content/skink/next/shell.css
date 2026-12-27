@@ -2360,7 +2360,7 @@
 .skink-memory > div {
   display: flex;
   align-items: center;
-  height: 18px;
+  min-height: 18px;
   font-size: 12px;
   line-height: 18px;
   white-space: nowrap;
@@ -2378,7 +2378,8 @@
 
 .skink-pane-root .skink-memory .skink-plain {
   flex: none;
-  height: 18px;
+  min-height: 18px;
+  height: auto;
   padding: 0 8px;
   font-size: 12px;
   line-height: 18px;
@@ -2435,7 +2436,7 @@
   .skink-memory > div {
     flex-wrap: wrap;
     align-content: start;
-    height: 44px;
+    min-height: 44px;
   }
 
   .skink-memory > div > span,
@@ -2444,7 +2445,7 @@
   }
 
   .skink-pane-root .skink-memory .skink-plain {
-    height: 44px;
+    min-height: 44px;
     padding-inline: 12px;
   }
 
