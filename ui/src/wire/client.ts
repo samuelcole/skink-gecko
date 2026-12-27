@@ -315,6 +315,8 @@ export interface ShareAsked {
   /** Not about sharing: what to say of an AI that may store what it's sent.
    * The question is whether to use it anyway. */
   instead?: string;
+  /** The question concerns a custom Otari server, not a model. */
+  custom?: boolean;
 }
 
 /**

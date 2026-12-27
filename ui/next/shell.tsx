@@ -1856,10 +1856,10 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
+              yes={<AllowButton key={share.id} shown={!away} label={share.custom ? "Use it" : share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
               onNo={() => {
                 answerShare(false);
-                if (share.instead) chooseAI(null);
+                if (share.instead && !share.custom) chooseAI(null);
               }}
             />
           )}

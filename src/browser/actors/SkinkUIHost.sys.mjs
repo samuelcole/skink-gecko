@@ -1593,11 +1593,11 @@ export function connect(window) {
   // the agent stopping and the window closing are all a no.
   // `instead` asks something else in the same place: whether to use an AI that
   // may store what it's sent.
-  function askToShare(session, { provider }, instead) {
+  function askToShare(session, { provider }, instead, custom = false) {
     endQuestion(false);
     const { promise, resolve } = Promise.withResolvers();
     question = { id: ++questions, resolve };
-    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider, ...(instead && { instead }) }] });
+    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider, ...(instead && { instead, custom }) }] });
     return promise;
   }
 
@@ -1660,8 +1660,11 @@ export function connect(window) {
   function stillApproved({ route, byDefault }) {
     if (route.provider !== "Otari") return true;
     try {
-      const { api, model } = savedGateway();
-      return (!byDefault || (api === route.destination && model === route.model)) && !mayKeep(route);
+      if (byDefault) {
+        const { api, model } = savedGateway();
+        if (api !== route.destination || model !== route.model) return false;
+      }
+      return !unsureServer(new URL(route.destination).origin) && !mayKeep(route);
     } catch {
       return false;
     }
@@ -1721,6 +1724,14 @@ export function connect(window) {
       mine.recorded = !!record;
       // A yes to sharing a conversation isn't a yes to storage. Ask for
       // either kind of route, after the sharing and sign-in checks.
+      // Existing sign-ins may predate the question about a custom server.
+      const server = route.provider === "Otari" && unsureServer(new URL(route.destination).origin);
+      if (server) {
+        const yes = await askToShare(params.sessionId, route, unsureWords(server), true);
+        current();
+        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
+        useServerAnyway(server);
+      }
       if (mayKeep(route)) {
         const yes = await askToShare(params.sessionId, route, MAY_STORE);
         current();
@@ -1982,15 +1993,14 @@ export function connect(window) {
     return URL.canParse(url) ? new URL(url) : null;
   };
   const hostOf = address => urlOf(address)?.host ?? null;
-  const originOf = address => urlOf(address)?.origin ?? null;
+  const originOf = address => {
+    const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    return parseOtariAddress(address).origin ?? null;
+  };
 
   // `anyway`: they were asked about this server just now, and said yes.
   async function chooseOtari(job, address, anyway) {
     check(typeof address === "string" && address.length <= 512);
-    if (originOf(address)) {
-      if (anyway) useServerAnyway(originOf(address));
-      check(!unsureServer(originOf(address))); // before anything goes there
-    }
     const { otariServices, otariRequestApi, parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
     const otari = otariServices(async url => {
@@ -2002,7 +2012,11 @@ export function connect(window) {
     // resume a sign-in without knowing which prefix it used.
     const parsed = parseOtariAddress(address);
     const explicit = parsed.ok && parsed.prefix;
-    const chosenOrigin = explicit ? parsed.origin : originOf(address);
+    const chosenOrigin = parsed.origin;
+    if (parsed.ok) {
+      if (anyway) useServerAnyway(chosenOrigin);
+      check(!unsureServer(chosenOrigin)); // before anything goes there
+    }
     const matches = api => parsed.ok && (explicit
       ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));

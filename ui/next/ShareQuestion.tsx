@@ -33,7 +33,7 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
       <div className="skink-permission-actions">
         {!asked.instead && yes}
         <button type="button" data-testid="share-no" className={asked.instead ? "skink-main" : "skink-plain"} onClick={onNo}>
-          {asked.instead ? ANOTHER_AI : NOT_NOW}
+          {asked.instead && !asked.custom ? ANOTHER_AI : NOT_NOW}
         </button>
         {asked.instead && yes}
       </div>
