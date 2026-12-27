@@ -4956,7 +4956,7 @@ class UINext(unittest.TestCase):
         # status line carries the class a fixed status actually gets.
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        cases = ["Starts when the model has loaded.", "Waiting for its turn…", "Needs your answer", "Starting…",
+        cases = ["Starts when Skink’s AI is ready.", "Waiting for its turn…", "Needs your answer", "Starting…",
                  "Will be deleted once Skink stops.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
@@ -5746,7 +5746,7 @@ class UINext(unittest.TestCase):
         self.run_item(m, "say The answer.")
         self.wait(
             lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
-            == "Starts when the model has loaded.",
+            == "Starts when Skink’s AI is ready.",
             "the item's own conversation, already open from Enter, to say it's waiting for the model",
         )
         # A reply written meanwhile leaves the box, and follows its own task.
@@ -5763,17 +5763,17 @@ class UINext(unittest.TestCase):
         # No back button: the list is already on screen beside the open
         # conversation.
         self.assertNotEqual(self.rows(m), [], "the item to be on the list")
-        self.assertEqual(self.rows(m)[0]["status"], "Starts when the model has loaded.", "the same wording on the row")
+        self.assertEqual(self.rows(m)[0]["status"], "Starts when Skink’s AI is ready.", "the same wording on the row")
         # Typed while still waiting: nothing here may be lost once it runs.
         self.add_item(m, "fold the laundry")
-        self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
+        self.assertEqual(self.rows(m)[1]["status"], "Starts when Skink’s AI is ready.",
                          "a second run started while still loading waits too, in order")
 
         # A third item, stopped while still waiting: Stop must be offered in
         # place of Start, and stopping it must keep it off the agent
         # entirely — never sent, not even once the model is ready.
         self.add_item(m, "check the weather")
-        self.wait(lambda: self.rows(m)[2]["status"] == "Starts when the model has loaded.",
+        self.wait(lambda: self.rows(m)[2]["status"] == "Starts when Skink’s AI is ready.",
                   "the third item to wait for the model too")
         self.assertIsNotNone(
             m.execute_script("return document.querySelectorAll('[data-testid=item]')[2].querySelector('[data-testid=item-stop]')"),
@@ -5786,7 +5786,7 @@ class UINext(unittest.TestCase):
         # none of that needs the model either.
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-open]")
         self.wait(lambda: m.execute_script(
-            "return document.querySelector('[data-testid=task-status]')?.innerText") == "Starts when the model has loaded.",
+            "return document.querySelector('[data-testid=task-status]')?.innerText") == "Starts when Skink’s AI is ready.",
             "the second item's own conversation, also waiting")
         # No back button: the list, and this row's own Edit, are already there.
         self.real_click(m, "[data-testid=item]:nth-child(2) [data-testid=item-edit]")
@@ -5803,10 +5803,10 @@ class UINext(unittest.TestCase):
         # the model: proves the agent sees them in the order they were
         # asked for, not just that each one, in isolation, eventually runs.
         self.add_item(m, "say second.")
-        self.assertEqual(self.rows(m)[2]["status"], "Starts when the model has loaded.", "queued behind the first, still waiting")
+        self.assertEqual(self.rows(m)[2]["status"], "Starts when Skink’s AI is ready.", "queued behind the first, still waiting")
 
         (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
-        self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when the model has loaded."),
+        self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when Skink’s AI is ready."),
                   "the first waiting run to start by itself once the model is ready")
         self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "it finishes")
         self.assertIn(self.rows(m)[1]["status"], (None, ""), "the stopped item is never restarted by itself")
@@ -5982,6 +5982,9 @@ class UINext(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(content[:len(content) // 2])
                 self.wfile.flush()
+                if mode["now"] == "damaged":
+                    self.wfile.write(b"x" * (len(content) // 2))
+                    return
                 if mode["now"] == "break":
                     self.connection.shutdown(socket.SHUT_RDWR)
                     return
@@ -5993,6 +5996,7 @@ class UINext(unittest.TestCase):
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         stand_in = {"url": f"http://127.0.0.1:{server.server_port}/model", "bytes": len(content),
                     "sha256": hashlib.sha256(content).hexdigest()}
@@ -6017,6 +6021,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "couldn’t finish the download" in status(), "a broken download to say so on the task")
         self.assertEqual(list(models.iterdir()), [], "nothing half-downloaded is left")
         self.screenshot(m, f"{self._testMethodName}-interrupted")
+
+        mode["now"] = "damaged"
+        retry()
+        self.choose(m, "local")
+        self.wait(lambda: "Download it again" in status() or "verification" in status(), "a bad checksum")
+        self.screenshot(m, f"{self._testMethodName}-damaged")
+        self.assertIn("The download was damaged. Download it again.", status())
+        self.assertEqual(list(models.iterdir()), [])
+        mode["now"] = "break"
 
         # The same from the line at the bottom, with no task to say it on.
         line = lambda: self.model_line(m)
@@ -6064,6 +6077,122 @@ class UINext(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in models.iterdir()], [content])
         self.screenshot(m, f"{self._testMethodName}-ran")
 
+    def no_space_agent(self):
+        return SCRIPTED_AGENT_MODEL.replace('    elif method == "skink/items":', '''
+    elif method == "skink/drafts" and not p:
+        out(id=m["id"], result={"items": {}})
+    elif method in ("skink/drafts", "skink/items") and p.get("action") and os.path.exists(data + "/full"):
+        out(id=m["id"], error={"code": -32603, "message": "Unsupported or failed agent request",
+                               "data": {"reason": "no_space"}})
+        if method == "skink/drafts": open(data + "/draft-failed", "w").close()
+    elif method == "skink/items":''')
+
+    def test_no_space_completing_a_task_from_a_narrow_page(self):
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.set_window_rect(width=390, height=800)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>Notes</title><h1>Notes</h1>")
+        self.run_item(m, f"http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/a.html")
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        self.wait(lambda: bar() == "away", "the page with its conversation closed")
+        (self.data_root / "full").touch()
+        self.close_key(m)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "a failed save")
+        self.wait(lambda: bar() != "away", "the save warning to come into view")
+        self.assertIn("Free up some space", m.execute_script("return document.querySelector('[data-testid=task-status]').innerText"))
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: bar() == "away", "back to the page")
+        self.close_key(m)
+        self.wait(lambda: bar() != "away", "the same warning on a second failure")
+
+    def test_no_space_removing_a_task(self):
+        item = {"identifier": "saved", "text": "Picnic", "state": "archived", "created_at": "", "updated_at": ""}
+        m = self.run_app(ui_next=True, agent=self.no_space_agent(), files={"items.json": [item]})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "full").touch()
+        self.real_type(m, "[data-testid=add-input]", "Picnic")
+        self.remove_item(m)
+        error = lambda: m.execute_script("return document.querySelector('[data-testid=list-error]')?.innerText")
+        self.wait(error, "the failed removal")
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(error(), f"Skink couldn’t remove that. Free up some space on {device}, then try again.")
+
+    def test_no_space_saving_a_task(self):
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
+        (self.data_root / "full").touch()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "Keep this")
+        error = lambda: m.execute_script("return document.querySelector('[data-testid=list-error]')?.innerText")
+        self.wait(lambda: (self.data_root / "draft-failed").exists(), "the draft save to fail")
+        self.assertFalse(error())
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "Keep this")
+        self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
+        self.wait(error, "a reason the task wasn't saved")
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(error(), f"Skink couldn’t save that. Free up some space on {device}, then try again.")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "Keep this")
+
+    def check_oversized_reply(self, m):
+        self.real_click(m, "[data-testid=composer-input]")
+        m.execute_script("""
+            const box = document.querySelector('[data-testid=composer-input]');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'x'.repeat(4097));
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+        """)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText.includes('too long')"), "length warning")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
+
+    def test_oversized_reply_to_a_completed_task(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
+        # A waiting model queues the reply before the length check.
+        (self.data_root / "model-state").write_text('{"state":"ready"}')
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", "pottery")
+        self.wait(lambda: len(m.execute_script(self.FOUND)) == 1, "one completed task")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.real_type(m, "[data-testid=composer-input]", "say Hello")
+        self.check_oversized_reply(m)
+
+    def test_a_reply_too_long_to_send_has_no_retry(self):
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "model-state").write_text('{"state":"ready"}')
+        self.wait_agent_ready(m)
+        self.run_item(m, "say Hello")
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=conversation]')?.innerText.includes('Hello') &&
+                !document.querySelector('[data-testid=item-stop]');
+        """), "first answer")
+        self.check_oversized_reply(m)
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText || ''")
+        self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), ["say Hello"])
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"), "retry would send the previous message")
+        self.assertEqual(status(), "That's too long to send. Try a shorter version.")
+        self.screenshot(m, self._testMethodName + "-too-long")
+
+        # A failed completion leaves the task open. The list is hidden here,
+        # so the conversation has to say why, still without offering retry.
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth === 390"), "narrow window")
+        (self.data_root / "full").touch()
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "save failure")
+        self.assertIn("Free up some space", status())
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"))
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
+        (self.data_root / "full").unlink()
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Completed", "completion to replace the warning")
+        self.real_click(m, "[data-testid=item-check]")
+        self.wait(lambda: self.rows(m)[0]["state"] == "open", "undo completion")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"))
+
     def test_too_little_memory_still_lets_the_list_work(self):
         """The other reason a load can fail — too little free memory,
         with its own required/available byte counts — gets the same
@@ -6084,9 +6213,9 @@ class UINext(unittest.TestCase):
             "the message to appear once something was actually asked for",
         )
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
-        self.assertIn("isn’t enough free memory", message, f"got: {message!r}")
-        self.assertIn("6.4 GB", message, f"got: {message!r}")
-        self.assertIn("1.0 GB", message, f"got: {message!r}")
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(message, f"Skink’s AI needs more free memory on {device}. Close some apps and try again, "
+                                  "or choose an online AI in Settings.")
         self.assertNotIn("6871947674", message, "a raw byte count must never reach the window")
         self.assertNotIn("1073741824", message, "a raw byte count must never reach the window")
         self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=list-error]')"),
@@ -10376,7 +10505,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 1, "completing a second seeded item during the delay too")
 
         self.add_item(m, "Reply with only the word heron.")
-        self.assertEqual(self.rows(m)[1]["status"], "Starts when the model has loaded.",
+        self.assertEqual(self.rows(m)[1]["status"], "Starts when Skink’s AI is ready.",
                          "still waiting for the model after everything above, not coincidentally already loaded")
         self.screenshot(m, f"{self._testMethodName}-waiting")
         self.wait(lambda: self.rows(m)[1]["status"] == "Ready",
@@ -14471,6 +14600,23 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         if failure == 401:
             self.assertEqual(m.execute_script(fixture + "return fixture.requests.at(-1).model"), "second")
 
+    def test_chatgpt_port_busy(self):
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.mode = "ok";
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.start = async () => { throw new DOMException("Cannot reopen listener", "ChatGPTPortBusy"); };
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.add_item(m, "Name a flower")
+        self.choose(m, "chatgpt")
+        said = lambda: m.execute_script("return document.getElementById('root').innerText")
+        self.wait(lambda: "port is busy" in said() or "Quit Skink" in said(), "the connection failure")
+        self.assertIn("Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again.", said())
+
     def test_chatgpt_unauthorized(self):
         self.chatgpt_failure(401, "ChatGPT needs you to sign in again.", "Sign in again")
 
@@ -16401,7 +16547,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # A number the host doesn't know belongs to no model.
         before = len(self.typed_turns())
         reply = self.say(m, session, "I like birch spoons. CALL []", typed=True, choice=99)()
-        self.assertIn("isn’t set up any more", reply["error"]["message"])
+        self.assertEqual(reply["error"]["message"], "Not sent. The AI this was for isn’t set up any more. Send it again.")
         self.assertEqual(len(self.typed_turns()), before)
         self.assertEqual(server.requests, [], "nothing recalled, or it reached a page")
         kept = facts()
