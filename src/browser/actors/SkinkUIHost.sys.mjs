@@ -426,7 +426,8 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
-  // The ChatGPT route a message last went out with, by account.
+  // The ChatGPT route a message last went out with, by account. It says which
+  // model to ask between messages, never whether the account may be asked.
   let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
@@ -1690,9 +1691,13 @@ export function connect(window) {
   // route of the turn that is running.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    // Between messages, the agent may still ask what to remember of the last.
-    return ChatGPT.start(account => signingOut?.account === account ? null : [turn?.route, chatGPTRoutes.get(account)]
-      .find(route => route?.provider === "ChatGPT" && route.account === account));
+    return ChatGPT.start(account => {
+      if (turn?.route?.provider === "ChatGPT" && turn.route.account === account) return turn.route;
+      // Between messages, the agent may still ask what to remember of the
+      // last, as long as the person's yes is for this account.
+      const last = chatGPTRoutes.get(account);
+      return last && agreedToUse(last) ? last : null;
+    });
   }
 
   function closeWith(service, liveProc) {
@@ -1910,8 +1915,7 @@ export function connect(window) {
         !!pageToBringBack(params.sessionId);
     }
     mine.sent = true;
-    // Only this account's: another one takes its place.
-    if (mine.route.provider === "ChatGPT" && !mine.left) chatGPTRoutes = new Map([[mine.route.account, mine.route]]);
+    if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2220,9 +2224,6 @@ export function connect(window) {
     }
     const { gateway: { model }, modelName } = chatGPT.get(route.account);
     if (job.cancelled) return false;
-    // The yes is for this account now, so nothing more is asked with another.
-    if (!chatGPTRoutes.has(route.account)) chatGPTRoutes = new Map();
-    if (turn?.route && turn.route.account !== route.account) turn.left = true;
     saveYes(route);
     return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
   }
@@ -2289,10 +2290,12 @@ export function connect(window) {
     check(!modelJob && !signingOut);
     endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
-    if (provider === "ChatGPT") signingOut.account = id; // nothing more is asked with it
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     try {
+      if (provider === "ChatGPT") ChatGPT.leaving.add(id); // before anything is waited for
       return await endSignIn(provider, id);
     } finally {
+      ChatGPT.leaving.delete(id);
       signingOut = null;
       ended.resolve();
     }
@@ -2317,11 +2320,7 @@ export function connect(window) {
     if (account && provider === "Otari") {
       outcome = await otariServices(() => {})("otari.disconnect", [id]);
       if (outcome === "none") outcome = "gone";
-    } else if (account) {
-      outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
-      chatGPTRoutes.delete(id);
-      if (turn?.route?.account === id) turn.left = true;
-    }
+    } else if (account) outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {

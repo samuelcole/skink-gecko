@@ -15116,6 +15116,35 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.check_signing_out_stops_it(early=True)
 
     @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_in_another_window_ends_it_here(self):
+        """OpenAI takes its time to answer the sign-out, and the account's
+        token is still good."""
+        m = self.chatgpt_answered_before_memory()
+        self.connect(m)
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            const go = Promise.withResolvers();
+            window.revoking = false;
+            window.letRevoke = go.resolve;
+            ChatGPT.fetch = async (url, options) => {
+                if (String(url).endsWith("/revoke")) { window.revoking = true; await go.promise; }
+                return real(url, options);
+            };
+        """)
+        account = m.execute_async_script("""
+            const [done] = arguments;
+            ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs").ChatGPT.accounts().then(all => done(all.find(a => a.active).id));
+        """)
+        ended = self.request(m, "settings.signOut", "ChatGPT", account)
+        self.wait(lambda: m.execute_script("return window.revoking"), "the sign-out to be on its way")
+        self.let_memory_start()
+        self.wait_memory(m, "installed", 60)
+        time.sleep(6)
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
+        m.execute_script("letRevoke()")
+        self.assertIn(ended()["value"]["outcome"], ("revoked", "unrevoked"))
+
+    @unittest.skipUnless(MAC, "needs a Mac")
     def test_a_sign_out_that_fails_changes_nothing(self):
         m = self.chatgpt_answered_before_memory()
         m.execute_script("""
