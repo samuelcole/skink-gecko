@@ -12,7 +12,7 @@ const settled = () => new Promise(resolve => setTimeout(resolve, 5));
 /** A stand-in for skink-memory: newest first, two to a page. Retired memories
  * keep their place, as they do there. */
 function setup(change: Partial<MemoriesHost> = {}, names = ["1", "2", "3", "4", "5"]) {
-  const seen = { all: names.map(id => ({ memory: said(id), shown: true })), asked: [] as unknown[][], ids: 0 };
+  const seen = { all: names.map(id => ({ memory: said(id), shown: true })), asked: [] as unknown[][], ids: 0, replaced: new Map<string, Memory>() };
   const find = (id: string) => seen.all.find(one => one.memory.id === id);
   const host: MemoriesHost = {
     async list(query, after) {
@@ -29,6 +29,7 @@ function setup(change: Partial<MemoriesHost> = {}, names = ["1", "2", "3", "4", 
       old.shown = false;
       const memory = said(`new-${++seen.ids}`, words);
       seen.all.unshift({ memory, shown: true });
+      seen.replaced.set(id, memory);
       return memory;
     },
     ...change,
@@ -361,7 +362,7 @@ test("words that were saved though the answer was lost are there with the next t
   let saved: Memory | null = null;
   host.edit = async (id, text) => {
     if (!lost) return saved; // the host finds what replaced it
-    saved = await edit(id, text);
+    saved = (await edit(id, text)) as Memory | null;
     throw new Error("the service ended");
   };
   memories.open();
@@ -380,6 +381,82 @@ test("words that were saved though the answer was lost are there with the next t
   await memories.save(row, "Other words");
   const [only] = state().rows;
   assert.deepEqual([words(), only!.key, only!.memory.id, only!.draft, only!.editing, only!.note], [["Other words"], row, "new-1", null, false, ""]);
+});
+
+/** Saves "Other words" over Memory 2, and neither its answer nor what
+ * replaced it can be had. `back()` ends that. */
+async function unsure() {
+  const all = setup();
+  const { memories, host, seen, key } = all;
+  const { edit } = host;
+  let away = true;
+  host.edit = async (id, words) => {
+    const memory = await edit(id, words);
+    if (away) return "unsure";
+    // As the host does: what replaced it, if that has these words.
+    const next = seen.replaced.get(id);
+    return memory ?? (next?.content === words && find(next.id) ? next : null);
+  };
+  const find = (id: string) => seen.all.some(one => one.shown && one.memory.id === id);
+  memories.open();
+  await settled();
+  const row = key(1);
+  memories.edit(row);
+  await memories.save(row, "Other words");
+  const current = () => seen.all.filter(one => one.shown).map(one => one.memory.content);
+  return { ...all, row, current, back: () => { away = false; } };
+}
+
+test("words typed after an answer was lost outlive the list, and are saved over the right memory", async () => {
+  const { memories, state, row, current, back } = await unsure();
+  assert.deepEqual([state().rows[1]!.editing, state().rows[1]!.stale], [true, false]);
+  assert.match(state().rows[1]!.note, /Try again\.$/);
+  memories.type(row, "Other words, and more");
+  memories.close();
+  memories.open(); // still away
+  await settled();
+  memories.close();
+  back();
+  memories.open();
+  await settled();
+  const kept = state().rows.find(one => one.draft !== null)!;
+  assert.deepEqual([kept.draft, kept.editing, kept.memory.content], ["Other words, and more", true, "Other words"]);
+  assert.equal(state().rows.filter(one => one.memory.id === kept.memory.id).length, 1);
+  await memories.save(kept.key, "Other words, and more");
+  assert.deepEqual(current().filter(one => one.startsWith("Other")), ["Other words, and more"]);
+  assert.equal(current().length, 5, "no second copy");
+});
+
+test("trying again, in the same words or others, never makes a second copy", async () => {
+  for (const words of ["Other words", "Yet others", "Memory 2"]) {
+    const { memories, state, row, current, back } = await unsure();
+    await memories.save(row, words); // still away
+    assert.equal(state().rows.find(one => one.key === row)!.editing, true);
+    back();
+    await memories.save(row, words);
+    const saved = state().rows.find(one => one.key === row)!;
+    assert.deepEqual([saved.memory.content, saved.draft, saved.editing, saved.note], [words, null, false, ""]);
+    assert.deepEqual([current().length, current().filter(one => one === words).length], [5, 1]);
+  }
+});
+
+test("cancelling when it isn't known shows what is remembered", async () => {
+  const { memories, words, row, back } = await unsure();
+  back();
+  memories.edit(row, false);
+  await settled();
+  assert.deepEqual([words().includes("Other words"), words().includes("Memory 2")], [true, false]);
+});
+
+test("words kept after a lost answer go when the memory was forgotten since", async () => {
+  const { memories, state, seen, row, back } = await unsure();
+  memories.type(row, "Other words, and more");
+  memories.close();
+  seen.all[0]!.shown = false;
+  back();
+  memories.open();
+  await settled();
+  assert.ok(!JSON.stringify(state()).includes("Other words"));
 });
 
 test("a save that turns out to be another row's memory leaves the words being typed there", async () => {

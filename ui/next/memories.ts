@@ -16,8 +16,10 @@ export interface MemoriesHost {
    * fails then. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
   /** The new memory, also when an earlier try had saved these words and its
-   * answer was lost. Null when the old one had changed or gone. */
-  edit(id: string, words: string): Promise<Memory | null>;
+   * answer was lost. Null when the old one had changed or gone. "unsure" when
+   * it can't be known now: asking again with the same words finds out, and
+   * never saves them twice. */
+  edit(id: string, words: string): Promise<Memory | null | "unsure">;
 }
 
 export interface MemoryRow {
@@ -26,6 +28,8 @@ export interface MemoryRow {
   memory: Memory;
   /** New words that aren't saved yet, shown in place of the old ones. */
   draft: string | null;
+  /** The words of a save that may have worked: `memory` can be the old one. */
+  tried?: string;
   /** The memory changed or went elsewhere, so they can't be saved. */
   stale: boolean;
   editing: boolean;
@@ -210,10 +214,19 @@ export class Memories {
   /** The unsaved rows whose memory is still listed. One that was forgotten or
    * reworded since is let go. When there's no telling, it waits for another time. */
   async #stillThere(): Promise<MemoryRow[]> {
-    const rows = this.#unsaved.splice(0);
-    const there = await Promise.all(rows.map(({ memory }) => this.#listed(memory).catch(() => null)));
-    this.#unsaved.push(...rows.filter((_, i) => there[i] === null));
-    return rows.filter((_, i) => there[i]);
+    const rows = await Promise.all(this.#unsaved.splice(0).map(row => this.#settled(row)));
+    const there = await Promise.all(rows.map(row => row && (row.tried === undefined ? this.#listed(row.memory).catch(() => null) : null)));
+    this.#unsaved.push(...rows.filter((row, i): row is MemoryRow => !!row && there[i] === null));
+    return rows.filter((row, i): row is MemoryRow => !!row && !!there[i] && row.draft !== row.memory.content);
+  }
+
+  /** The row once it's known what became of its last save, null when its memory
+   * had changed or gone, and the same row when that still can't be known. */
+  async #settled(row: MemoryRow): Promise<MemoryRow | null> {
+    if (row.tried === undefined) return row;
+    const memory = await this.#host.edit(row.memory.id, row.tried).catch(() => "unsure" as const);
+    if (memory === "unsure") return row;
+    return memory && { ...row, memory, tried: undefined, note: "" };
   }
 
   /** Null when the list can't be read. Newer memories may have the same words,
@@ -252,7 +265,11 @@ export class Memories {
   /** `editing` false gives the old words back. */
   edit(key: number, editing = true): void {
     if (this.#state.rows.some(row => row.key === key && row.stale)) this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
-    else this.#change(key, { editing, draft: null, note: "" });
+    else if (!editing && this.#state.rows.some(row => row.key === key && row.tried !== undefined)) {
+      // Its memory may be the old one. The list knows.
+      this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
+      void this.#read();
+    } else this.#change(key, { editing, draft: null, note: "" });
     // Kept only for the words that were being typed there: it goes. The list
     // isn't read again, which would take away the pages after the first.
     const wanted = this.#state.query.trim().toLowerCase();
@@ -266,13 +283,19 @@ export class Memories {
   async save(key: number, words: string): Promise<void> {
     const row = this.#state.rows.find(one => one.key === key && !one.busy);
     if (!row) return;
-    if (!words.trim() || words === row.memory.content) return this.edit(key, false);
+    if (!words.trim() || (words === row.memory.content && row.tried === undefined)) return this.edit(key, false);
     if (characters(words) > MEMORY_LIMIT) return this.#change(key, { draft: words, note: `That’s too long. ${MEMORY_LIMIT.toLocaleString()} characters is the most.` });
     const saving = { ...row, busy: true, editing: false, note: "", draft: words };
     const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
     this.#change(key, saving);
+    // First what became of the last try, unless this is the same one again.
+    const from = row.tried === undefined || row.tried === words ? row : await this.#settled(row);
     // undefined when it failed, null when the old one had changed or gone.
-    const memory = await this.#host.edit(row.memory.id, words).catch(() => undefined);
+    const answer = from && (from.tried !== undefined && from.tried !== words ? "unsure"
+      : from.memory.content === words ? from.memory
+      : await this.#host.edit(from.memory.id, words).catch(() => undefined));
+    const memory = answer === "unsure" ? undefined : answer;
+    if (from) Object.assign(saving, { memory: from.memory, tried: answer === "unsure" ? from.tried ?? words : answer === undefined ? from.tried : undefined });
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
       if (memory !== undefined) return;
@@ -280,17 +303,17 @@ export class Memories {
       if (this.#state.open) await this.#read();
       return;
     }
-    if (memory === undefined) return this.#change(key, failed);
+    if (memory === undefined) return this.#change(key, { ...failed, memory: saving.memory, tried: saving.tried });
     if (memory) {
       // A reading during the save may have found the new words already. With
       // other words being typed there, that row stays and this one goes.
       if (this.#state.rows.some(one => one.key !== key && one.memory.id === memory.id && (one.editing || one.busy)))
         return this.#set({ rows: this.#state.rows.filter(one => one.key !== key) });
       this.#set({ rows: this.#state.rows.filter(one => one.key === key || one.memory.id !== memory.id) });
-      return this.#change(key, { memory, draft: null, stale: false, busy: false });
+      return this.#change(key, { memory, draft: null, tried: undefined, stale: false, busy: false });
     }
     // As when it was forgotten in a task.
-    this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
+    this.#change(key, { busy: false, editing: true, tried: undefined, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
     await this.#read();
   }
 }

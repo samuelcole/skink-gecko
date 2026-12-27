@@ -156,8 +156,10 @@ export interface Memory {
   id: string;
   content: string;
   provenance?: { source?: string; chat_id?: string; at?: string; site?: string | null } | null;
-  /** An AI looked for passwords in it. Online AIs get no others. */
+  /** An AI looked for passwords in it. */
   checked?: true;
+  /** The person's own words, from the list. Online AIs get these and the
+   * checked ones, and no others. */
   edited?: true;
 }
 export interface MemoryPage {
@@ -512,7 +514,7 @@ export class SkinkWireClient {
       this.request("settings.signOut", provider, id),
     /** null while Skink's AI isn't running. */
     memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
-    editMemory: (id: string, words: string): Promise<Memory | null> => this.request("settings.editMemory", id, words),
+    editMemory: (id: string, words: string): Promise<Memory | null | "unsure"> => this.request("settings.editMemory", id, words),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),

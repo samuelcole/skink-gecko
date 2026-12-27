@@ -5,6 +5,8 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { memoryLine, type Memories, type MemoriesState, type MemoryRow } from "./memories.ts";
 
+const nothingFocused = () => !document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement;
+
 function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; online: string }) {
   const { key, memory, editing, busy, note } = row;
   const text = row.draft ?? memory.content;
@@ -16,15 +18,23 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     was.current = editing;
     if (!editing) return edit.current?.focus();
     // A failed save can reopen this row after the person moved elsewhere.
-    if (note && document.activeElement && document.activeElement !== document.body) return;
+    if (note && !nothingFocused()) return;
     field.current?.focus();
     field.current?.setSelectionRange(-1, -1);
   }, [editing, note]);
   const save = () => void memories.save(key, text);
+  const cancel = () => {
+    memories.edit(key, false);
+    // The row can go with it, and then the keyboard has nowhere to be.
+    const list = field.current?.closest(".skink-memories");
+    setTimeout(() => {
+      if (nothingFocused()) list?.querySelector("input")?.focus();
+    });
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
     // Escape is for these words here, not for the whole page.
-    if (event.key === "Escape") memories.edit(key, false);
+    if (event.key === "Escape") cancel();
     else if (event.key === "Enter" && !event.shiftKey) save();
     else return;
     event.preventDefault();
@@ -45,7 +55,7 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
         {editing ? (
           <>
             <button type="button" className="skink-plain" onClick={save}>Save</button>
-            <button type="button" className="skink-plain" onClick={() => memories.edit(key, false)}>Cancel</button>
+            <button type="button" className="skink-plain" onClick={cancel}>Cancel</button>
           </>
         ) : (
           <button ref={edit} type="button" className="skink-plain" aria-label={`Edit: ${text}`} aria-disabled={busy} onClick={() => !busy && memories.edit(key)}>Edit</button>
@@ -72,7 +82,8 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
     const held = document.activeElement === button;
     await memories.more();
     setTimeout(() => {
-      if (held && !button.isConnected) list.current?.children[from]?.querySelector("button")?.focus();
+      // Unless the keyboard has gone elsewhere meanwhile.
+      if (held && !button.isConnected && nothingFocused()) list.current?.children[from]?.querySelector("button")?.focus();
     });
   };
 

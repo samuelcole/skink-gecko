@@ -2561,16 +2561,13 @@ export function connect(window) {
         // This try, or one before it, can have been saved though its answer was
         // lost. What replaced this very memory tells: other memories can have
         // the same words. Only the host looks this up.
-        if (!memorySuccessors) {
-          if (failure) throw failure;
-          return null;
-        }
+        if (!memorySuccessors) return failure ? "unsure" : null;
         const lookup = await callMemoryList("memory_list", { current_of: id, limit: 1 })?.catch(() => null);
-        check(lookup); // no telling yet: the person can try again
+        if (!lookup) return "unsure";
         const [now] = lookup.memories;
         if (now && now.id !== id) return now.content === content ? now : null;
-        if (failure) throw failure;
-        return null;
+        if (now && failure) throw failure; // it's still the old one
+        return failure ? "unsure" : null;
       }
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
