@@ -7407,17 +7407,18 @@ class UINext(unittest.TestCase):
                 const words = document.createRange();
                 words.selectNodeContents(document.querySelector('[data-testid=add] .skink-address'));
                 const box = document.querySelector('[data-testid=add] .skink-address').getBoundingClientRect();
-                return [button.width, button.height, button.left, Math.min(words.getBoundingClientRect().right, box.right)];
+                return [button.width, button.height, button.right, Math.max(words.getBoundingClientRect().left, box.left)];
             """)
             self.assertIsNotNone(at, "no way to close it")
-            self.assertTrue(at[0] >= 44 and at[1] >= 44 and at[3] <= at[2], at)
+            self.assertTrue(at[0] >= 44 and at[1] >= 44 and at[2] <= at[3], at)  # first, as in the bar under a page
             if not key:
                 # With words in the box, Go is Go.
                 self.real_type(m, "[data-testid=add-input]", "say hi")
                 apart = m.execute_script("""
                     const go = document.querySelector('[data-testid=add] .skink-main').getBoundingClientRect();
                     const x = document.querySelector('[data-testid=close-page]').getBoundingClientRect();
-                    return [go.width, go.right <= x.left];
+                    const field = document.querySelector('[data-testid=add-input]').getBoundingClientRect();
+                    return [go.width, x.right <= field.left && field.right <= go.left];
                 """)
                 self.assertTrue(apart[0] >= 44 and apart[1], apart)
                 self.screenshot(m, "close-page-no-task-draft")
