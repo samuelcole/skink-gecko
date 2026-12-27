@@ -441,6 +441,9 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
+  // The ChatGPT route a message last went out with, by account. It says which
+  // model to ask between messages, never whether the account may be asked.
+  let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
@@ -1571,6 +1574,7 @@ export function connect(window) {
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
+    chatGPTRoutes = new Map();
     endTurn();
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
@@ -1756,7 +1760,14 @@ export function connect(window) {
   // route of the turn that is running.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    return ChatGPT.start(() => turn?.route);
+    return ChatGPT.start(account => {
+      if (turn?.route?.provider === "ChatGPT" && turn.route.account === account) return turn.route;
+      // Between messages, the agent may still ask what to remember of the
+      // last, as long as ChatGPT is what's chosen and the yes is for this
+      // account. Nothing more goes online once this computer's AI is chosen.
+      const last = chatGPTRoutes.get(account);
+      return last && defaultRoute?.provider === "ChatGPT" && agreedToUse(last) ? last : null;
+    });
   }
 
   function closeWith(service, liveProc) {
@@ -2018,6 +2029,7 @@ export function connect(window) {
       return refuse("Not sent. Choose another AI, then send it again.");
     }
     mine.sent = true;
+    if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2431,9 +2443,13 @@ export function connect(window) {
     check(!modelJob && !signingOut);
     endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const leaving = { account: id };
     try {
+      if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
       return await endSignIn(provider, id);
     } finally {
+      ChatGPT.leaving.delete(leaving);
       signingOut = null;
       ended.resolve();
     }

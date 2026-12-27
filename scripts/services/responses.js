@@ -168,7 +168,7 @@ export function serveResponses(account, send) {
   const port = server.identity.primaryPort;
   return {
     port, label: account.label, modelName: account.modelName,
-    gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
+    gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key, account:account.id},
     cancel: end,
     close() {
       closed = true;
