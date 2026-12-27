@@ -392,12 +392,14 @@ function readSiteFile(attributes, origin, path) {
   } catch {
     return null;
   }
-  const nobody = Services.scriptSecurityManager.createNullPrincipal(attributes);
-  const channel = Services.io.newChannelFromURI(uri, null, nobody, null,
+  // The browser loads it, or Firefox would hold the text back as another site's.
+  const { createNullPrincipal, getSystemPrincipal } = Services.scriptSecurityManager;
+  const channel = Services.io.newChannelFromURI(uri, null, getSystemPrincipal(), createNullPrincipal(attributes),
     Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
     Ci.nsIContentPolicy.TYPE_OTHER).QueryInterface(Ci.nsIHttpChannel);
   channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.INHIBIT_CACHING | Ci.nsIRequest.LOAD_BYPASS_CACHE |
     Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+  channel.loadInfo.originAttributes = attributes;
   channel.loadInfo.parentIpAddressSpace = Ci.nsILoadInfo.Public;
   channel.redirectionLimit = 0;
   channel.setRequestHeader("Accept", "text/markdown, text/plain", false);

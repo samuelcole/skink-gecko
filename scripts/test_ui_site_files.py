@@ -36,7 +36,7 @@ from test_ui_pages import UIPages  # noqa: E402
 GUIDE = "# Lantern library\n\nOpening hours are on the page called Quillfeather.\n\n- [Hours](/hours.md)\n"
 WORD = "Quillfeather"
 SITES = ("plain", "moved", "page", "missing", "big", "slow", "home")
-MOVERS = ("leaving", "away")
+MOVERS = ("leaving", "away", "short")
 
 
 class Sites(BaseHTTPRequestHandler):
@@ -60,6 +60,8 @@ class Sites(BaseHTTPRequestHandler):
         if name == "leaving" and self.path == "/":
             return self.answer(200, "<!doctype html><title>front</title><p>Welcome to leaving.<script>"
                                "fetch('/wait').then(() => { location.href = 'https://away.example/'; })</script>", "text/html")
+        if name == "short":
+            return self.answer(302, Location="https://plain.example/hours")
         if self.path == "/wait":
             self.guided.wait(20)
             return self.answer(200, "now")
@@ -192,9 +194,13 @@ class UISiteFiles(UIPages):
         m = self.start()
         call = lambda name, **args: dict(name=f"pages__webpane_{name}", arguments=args)
         self.run_item(m, "TELL me about https://leaving.example/ CALL " + json.dumps(
-            [call("open", url="https://leaving.example/"), *[call("read")] * 12, call("guide_read", link="/hours.md")]))
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'")
-                  and any(site == "away" for site, _, _ in Sites.asked), "the page to move and the task to end", timeout=40)
+            [call("open", url="https://leaving.example/"), call("read"), call("snapshot"), call("point", text="Welcome to away."),
+             call("guide_read", link="/hours.md")]))
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'")
+        self.wait(lambda: any(site == "away" for site, _, _ in Sites.asked) and idle(), "the page to move", timeout=40)
+        time.sleep(4)
+        self.wait(idle, "the task to end", timeout=40)
+        print(m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")[-300:])
         asked = [(site, path) for site, path, _ in Sites.asked if path.endswith((".md", ".txt"))]
         print(asked)
         self.assertEqual(asked, [("leaving", "/llms.txt")])
@@ -202,11 +208,13 @@ class UISiteFiles(UIPages):
     def test_turning_it_off_counts_from_the_next_message(self):
         m = self.start()
         def told():
-            self.run_item(m, "TELL me about https://plain.example/hours CALL " + json.dumps(
-                [dict(name="pages__webpane_open", arguments=dict(url="https://plain.example/hours"))]))
+            # By an address that leads there: the scripted AI can't read a
+            # message that has the notes at its end.
+            self.run_item(m, "TELL me about it CALL " + json.dumps(
+                [dict(name="pages__webpane_open", arguments=dict(url="https://short.example/"))]))
             self.wait(lambda: m.execute_script("""
                 return document.querySelector('[data-testid=task-status]')?.dataset.status === "idle" &&
-                  document.querySelector('[data-testid=conversation]')?.innerText.includes("Opened plain.example")"""), "the answer", timeout=30)
+                  document.querySelector('[data-testid=conversation]')?.innerText.includes("Opened short.example")"""), "the answer", timeout=30)
             return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
         notes = "saved notes on how https://plain.example works"
         told()
