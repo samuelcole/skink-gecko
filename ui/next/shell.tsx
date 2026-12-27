@@ -955,7 +955,7 @@ function Composer({
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
-      {((bar && narrow) || (address && !over && !narrow)) && !paneHost()?.signingIn?.() && <ClosePage />}
+      {(bar ? narrow : address && !over && (!narrow || !at)) && !paneHost()?.signingIn?.() && <ClosePage />}
       {bar && (
         <>
           <span className="skink-bar-site">

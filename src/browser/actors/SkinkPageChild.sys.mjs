@@ -46,7 +46,12 @@ export class SkinkPageChild extends JSWindowActorChild {
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
-  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  #noteEdit = event => {
+    if (!event.isTrusted || this.#changed) return;
+    this.#changed = true;
+    // Once, and only that there was one: a close being checked asks again.
+    this.sendAsyncMessage("Skink:EditChanged");
+  };
   get #edited() {
     if (this.#changed) return true;
     return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>

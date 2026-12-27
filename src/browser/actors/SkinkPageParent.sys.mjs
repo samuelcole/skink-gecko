@@ -107,6 +107,11 @@ export class SkinkPageParent extends JSWindowActorParent {
       chat.event("observed", {action:{...action, by:"user", at:now, url:url.origin + url.pathname, title}});
       return;
     }
+    if (name === "Skink:EditChanged") {
+      // Can only call off a close. Which page it is comes from the actor.
+      browser.documentGlobal.skinkPaneHost?.pageUsed?.(browser);
+      return;
+    }
     if (name === "Skink:Input") {
       lazy.SkinkAgent.userInput(browser, String(data?.kind));
     }

@@ -508,7 +508,7 @@ while True:
             held = line
             open(data + "/held", "w").close()
             continue
-        if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
+        if text.startswith(("open ", "later ", "share ")): open_page(text.split(" ", 1)[1])
         close_call = text in ("close this page", "explain the words close this page")
         if close_call: use_tools([["webpane_close", {}]])
         elif text.startswith("use "): use_tools(json.loads(text[4:]))
@@ -520,7 +520,7 @@ while True:
             task(status="idle", stopReason="end_turn")
             out(id=turn, result={"stopReason": "end_turn"})
             continue
-        call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
+        call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "tasks__search" if text.startswith("share ") else "pages__a_b_page__search"
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": {"q": "x"}})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
@@ -7168,6 +7168,8 @@ class UINext(unittest.TestCase):
         m = self.start_close_page()
         self.real_type(m, "[data-testid=composer-input]", "close this page" + Keys.ENTER)
         self.check_page_closed(m)
+        # Only a close of the person's own is told as one.
+        self.assertFalse((self.data_root / "close-attempts").exists())
 
     def test_close_page_not_requested(self):
         m = self.start_close_page()
@@ -7185,6 +7187,180 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, "history.pushState(null, '', '#another')")
         self.wait(lambda: not asking(), "dismiss the stale close question", 5)
         self.assertEqual(m.execute_script("return String(window.skinkPaneHost.selected().browserId)"), tab)
+
+    def close_result(self):
+        """What the window answered the agent's last call to close the page."""
+        used = self.data_root / "used"
+        self.wait(lambda: used.exists() and len(used.read_text().splitlines()) >= 2, "an answer to the agent")
+        return json.loads(used.read_text().splitlines()[-1])
+
+    def test_close_page_before_the_task_has_a_session(self):
+        """Its first reply gives it one while the close is still being saved."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.wait(lambda: (self.data_root / "items.json").exists() and items()[0].get("page") == url, "its page to be saved")
+        self.assertNotIn("sessionId", items()[0])
+        (self.data_root / "fail-close").write_text("8")
+        self.real_click(m, "[data-testid=close-page]")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: items()[0].get("sessionId"), "a session")
+        self.wait(lambda: m.execute_script("return document.querySelector('#notices .notice span')?.textContent.trim()") ==
+                  "This page may open again when you restart Skink.", "the warning", 8)
+        self.assertGreaterEqual((self.data_root / "close-attempts").stat().st_size, 4)
+
+    def test_close_page_is_still_withdrawn_later(self):
+        """After the warning, the next word with the agent tells it again."""
+        m = self.close_with_save_errors(4)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('#notices .notice')"), "the warning")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "close-attempts").stat().st_size == 5, "the close to be told again")
+        self.check_page_closed(m)
+        self.assertEqual(m.execute_script("return document.querySelectorAll('#notices .notice').length"), 1)
+
+    def test_close_page_leaves_other_questions(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "share " + url)
+        asking = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "waiting"
+        self.wait(asking, "the question about other tasks")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, "the page")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+        time.sleep(1)
+        self.assertTrue(asking(), "the page took a question with it that wasn't about it")
+        self.screenshot(m, "close-page-other-question")
+
+    def test_close_page_popup_leaves_the_work_behind_it(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("draft", "popup"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>")
+        base = self.pages_server(folder).rstrip("/")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={"dom.disable_open_during_load": False})
+        self.wait_agent_ready(m)
+        self.run_item(m, "use " + json.dumps([["webpane_open", {"url": base + "/draft.html"}], ["turn", "held"]]))
+        held = self.data_root / "turn"
+        self.wait(held.exists, "the turn to be under way")
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "window.wrappedJSObject.open('/popup.html', 'p')")
+        self.wait(lambda: shown() == base + "/popup.html", "the popup in front")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: shown() == base + "/draft.html", "the page behind it")
+        time.sleep(0.5)
+        held.unlink()
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        self.wait(lambda: status() in ("idle", "cancelled"), "the turn to end")
+        self.assertEqual(status(), "idle")
+
+    def test_close_page_when_the_person_stays(self):
+        """Firefox's own question about leaving counts as keeping it open."""
+        m = self.start_close_page()
+        m.execute_script("window.skinkPaneHost.selected().permitUnload = () => ({ permitUnload: false })")
+        self.real_type(m, "[data-testid=composer-input]", "close this page" + Keys.ENTER)
+        got = self.close_result()
+        self.assertEqual((got["failed"], got["text"]), (False, "Kept the page open"))
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1)
+
+    def test_close_page_beside_no_task_when_narrow(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        for key in (False, True):
+            m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, url=url)
+            self.wait_agent_ready(m)
+            m.set_window_rect(width=390, height=800)
+            self.wait(lambda: m.execute_script("return innerWidth < 900 && window.skinkPaneHost.selected()?.currentURI.spec") == url, "the page above the list")
+            self.columns_settled(m)
+            self.screenshot(m, f"close-page-no-task-{key}")
+            at = m.execute_script("""
+                const button = document.querySelector('[data-testid=close-page]')?.getBoundingClientRect();
+                if (!button) return null;
+                const words = document.createRange();
+                words.selectNodeContents(document.querySelector('[data-testid=add] .skink-address'));
+                const box = document.querySelector('[data-testid=add] .skink-address').getBoundingClientRect();
+                return [button.width, button.height, button.left, Math.min(words.getBoundingClientRect().right, box.right)];
+            """)
+            self.assertIsNotNone(at, "no way to close it")
+            self.assertTrue(at[0] >= 44 and at[1] >= 44 and at[3] <= at[2], at)
+            if key:
+                self.real_type(m, "[data-testid=add-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
+            else:
+                self.real_click(m, "[data-testid=close-page]")
+            self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+            self.quit_app(m)
+
+    def test_close_page_edit_during_the_check(self):
+        """Words that arrive without a key or a click, while another frame is
+        still being asked. Whichever frame they're in, it isn't too late."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "inner.html").write_text("""<!doctype html><textarea></textarea><script>
+            onmessage = () => { const end = Date.now() + 1100; while (Date.now() < end); }</script>""")
+        base = self.pages_server(folder).rstrip("/")
+        other = base.replace("127.0.0.1", "localhost")  # another site, so a process of its own
+        (folder / "draft.html").write_text(f"<!doctype html><title>Draft</title><textarea></textarea><iframe src='{other}/inner.html'></iframe>")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + base + "/draft.html")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.browsingContext.getAllBrowsingContextsInSubtree().map(c => c.currentWindowGlobal?.documentURI.spec).join()") ==
+                  f"{base}/draft.html,{other}/inner.html", "both frames")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        put = """
+            const [done] = [arguments[arguments.length - 1]];
+            const frame = window.skinkPaneHost.selected().browsingContext.getAllBrowsingContextsInSubtree()[arguments[0]];
+            frame.currentWindowGlobal.getActor("MarionetteCommands").executeScript(arguments[1], [], { sandboxName: "skk707", newSandbox: true, timeout: 5000 })
+                .then(value => done(value ?? null), e => done(String(e)));
+        """
+        version = lambda: m.execute_script("return window.skinkPaneHost.pageVersion()")
+        # Really dropped, as from another app: no key and no click in the page.
+        drop = """
+            const box = document.querySelector('textarea');
+            const drags = Cc["@mozilla.org/widget/dragservice;1"].getService(Ci.nsIDragService);
+            const words = new DataTransfer();
+            words.setData("text/plain", "draft");
+            drags.startDragSessionForTests(window, Ci.nsIDragService.DRAGDROP_ACTION_COPY);
+            const session = drags.getCurrentSession(window);
+            try {
+              session.dataTransfer = words;
+              const at = box.getBoundingClientRect();
+              for (const type of ["dragenter", "dragover", "drop"]) {
+                window.windowUtils.dispatchDOMEventViaPresShellForTesting(box, new DragEvent(type, {
+                  bubbles: true, cancelable: true, composed: true, view: window, dataTransfer: words,
+                  clientX: at.x + 5, clientY: at.y + 5 }));
+              }
+            } finally { session.endDragSession(true, 0); }
+            return box.value;
+        """
+        before = version()
+        self.ui_in_pane(m, tab, "document.querySelector('iframe').contentWindow.postMessage(1, '*')")
+        self.real_click(m, "[data-testid=close-page]")
+        self.assertEqual(m.execute_async_script(put, script_args=[0, drop]), "draft")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('#close-warning')"), "the warning", 5)
+        self.real_click(m, "[data-testid=keep-page]")
+        self.assertEqual(self.ui_in_pane(m, tab, "return document.querySelector('textarea').value"), "draft")
+        self.assertGreater(version(), before)
+        # The first edit in each document is told, and no more: a page that
+        # writes all the time can't keep the window busy.
+        for frame in (0, 1):
+            before = version()
+            m.execute_async_script(put, script_args=[frame, """
+                document.querySelector('textarea').focus();
+                for (let i = 0; i < 300; i++) document.execCommand('insertText', false, 'x');
+            """])
+            time.sleep(0.4)
+            self.assertEqual(version() - before, frame, "told once for the frame from another site, and not again for this page")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('#close-warning')"), "the warning again", 5)
+        self.real_click(m, "[data-testid=confirm-close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
 
     def test_close_page_quote(self):
         page = self.pages_server(self.woods()) + "/woods.html"

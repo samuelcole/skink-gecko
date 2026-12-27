@@ -566,7 +566,10 @@ export function connect(window) {
       if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key)) adoptPage(key, session);
       moved.set(key, session);
       if (added?.key === key) added = null;
+      // With no page left to adopt, a close may still be waiting to be saved.
+      const left = addresses.get(key);
       addresses.delete(key);
+      if (left && !addresses.has(session)) addresses.set(session, left);
     }
     const record = addressOf(session ?? key);
     record.item = item.identifier;
@@ -579,18 +582,23 @@ export function connect(window) {
   // next agent if this one is gone.
   // Keep an explicit close ahead of any later navigation. Never retry a
   // write still awaiting a reply, or let its reply retire a newer close.
+  // After the last try the person is told, once. The close itself stays, and
+  // goes first the next time anything about the item is saved or learned.
   function retryClose(record, close) {
-    if (!close || close !== record.close || close.timer) return;
+    // Its item may have a session since then, or have left the list.
+    const at = [...addresses].find(([, other]) => other === record);
+    if (!at || !close || close !== record.close || close.timer) return;
     const wait = [250, 750, 1500][close.retries++];
     if (wait === undefined) {
-      delete record.close;
-      if (record.want === null) window.skinkPaneHost?.closeNotSaved(close.session);
-      else saveAddress(record);
+      if (record.want === null && !close.told) {
+        close.told = true;
+        window.skinkPaneHost?.closeNotSaved(at[0]);
+      }
       return;
     }
     close.timer = setTimeout(() => {
       close.timer = null;
-      if (record.close === close && addresses.get(close.session) === record) saveAddress(record);
+      if (record.close === close) saveAddress(record);
     }, wait);
   }
 
@@ -603,7 +611,7 @@ export function connect(window) {
     record.busy = true;
     saving.set(id, { record, page, close });
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
-      params: { action: "update", id: item, page, ...(close && { closedPage: true }) } }) + "\n").catch(() => {
+      params: { action: "update", id: item, page, ...(close?.byPerson && { closedPage: true }) } }) + "\n").catch(() => {
       if (saving.has(id)) addressSaved({ id, error: true });
     });
   }
@@ -616,12 +624,15 @@ export function connect(window) {
       if (reply.error) return retryClose(record, close);
       delete record.close;
     }
-    if (!reply.error) record.saved = page;
-    else if (!record.close && record.want === page) record.want = undefined;
+    if (!reply.error) {
+      record.saved = page;
+      if (close?.byPerson && record.close) record.close.byPerson = record.close.own; // theirs is saved after all
+    } else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
   }
 
-  function onFront(session, uri, explicit = false) {
+  // closedBy: "person" or "skink", for a close that was asked for.
+  function onFront(session, uri, closedBy = null) {
     if (session === leaving) return;
     if (!uri && session === failing) {
       // Nobody closed a page here, so the one from before can still come back.
@@ -630,9 +641,13 @@ export function connect(window) {
     }
     if (uri && !["http", "https"].includes(uri.scheme)) return;
     // Closed: only a page that was open here, not one that never came back yet.
-    if (!uri && !explicit && !addresses.get(session)?.opened) return;
+    if (!uri && !closedBy && !addresses.get(session)?.opened) return;
     const record = addressOf(session);
-    if (explicit) record.close = { session, retries: 0 };
+    // Only the person's own close withdraws what was left for them on it. Skink
+    // closing it is a step of the turn that does.
+    // One of theirs that isn't saved yet goes with it.
+    const own = closedBy === "person";
+    if (closedBy) record.close = { retries: 0, own, byPerson: own || !!record.close?.byPerson };
     record.opened = !!uri;
     // A page that went to a local address by itself isn't where the task was.
     const page = panes.get(session)?.browser;
@@ -793,10 +808,15 @@ export function connect(window) {
     const host = window.skinkPaneHost;
     check(host);
     host.onFront = onFront;
-    host.onPageClose = (session, byTool) => {
+    host.onPageClose = (session, browser, byTool) => {
+      // Behind a pop-up, the task's own page is still there to work on.
+      if (panes.get(session)?.browser !== browser) return;
       passageClicks.get(session)?.abort();
-      if (turn?.session !== session) return;
-      if (!byTool && (turn.question || turn.hasPage || turn.reading || panes.get(session)?.onUse)) {
+      if (byTool || turn?.session !== session) return;
+      // A question that isn't about the page is still theirs to answer.
+      const other = !turn.question && [...pendingAgentRequests.values()].some(asked =>
+        asked.method === "session/request_permission" && asked.params?.sessionId === session);
+      if (!other && (turn.question || turn.hasPage || turn.reading || panes.get(session).onUse)) {
         void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
       }
     };

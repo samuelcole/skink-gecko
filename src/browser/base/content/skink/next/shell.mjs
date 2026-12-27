@@ -376,9 +376,9 @@ const now = task => host.nowAt?.(task) ?? task;
 // Tells SkinkUIHost which page a task is on, so it can be brought back after a
 // restart: its address, or null when the one before has closed and nothing
 // that has loaded took its place.
-function frontChanged(task, closed = false, explicit = false) {
+function frontChanged(task, closed = false, closedBy = null) {
   const address = front.get(task)?.skinkAddress ?? null;
-  if (task !== null && (address || closed)) host.onFront?.(task, address, explicit && !lastOf(task));
+  if (task !== null && (address || closed)) host.onFront?.(task, address, lastOf(task) ? null : closedBy);
 }
 
 function landed(b, uri) {
@@ -486,23 +486,29 @@ async function closePage(request) {
   const version = pageVersion;
   const global = browser?.browsingContext?.currentWindowGlobal;
   if (closing || !global || browser.skinkCovered || signInOf(browser) || document.querySelector("dialog:modal")) return false;
-  const current = () => version === pageVersion && shown === browser && browser.isConnected &&
+  // Skink's request is for the page as it was. The person's own is for the page
+  // that's open, whatever they or it did since.
+  const current = () => shown === browser && browser.isConnected &&
     !browser.skinkCovered && global === browser.browsingContext?.currentWindowGlobal &&
-    (!request || (request.session === browser.skinkTask && !request.signal?.aborted && request.active()));
+    (!request || (version === pageVersion && request.session === browser.skinkTask &&
+      !request.signal?.aborted && request.active()));
   if (!current()) return false;
   closing = true;
   try {
-    const clean = await cleanPage(browser);
+    // Used or edited meanwhile, a frame's answer may be from before.
+    const clean = await cleanPage(browser) && version === pageVersion;
     if (!current()) return false;
     if (!clean || (request && request.version !== version)) {
       const answer = await askClose(!clean, current, request?.signal);
       if (!current()) return false;
       if (answer !== "confirm-close-page") return "kept";
     }
-    if (!browser.permitUnload().permitUnload || !current()) return false;
+    // Firefox may ask too, if the page wants it to. Staying is keeping it.
+    if (!browser.permitUnload().permitUnload) return "kept";
+    if (!current() || (clean && version !== pageVersion)) return false;
     const task = browser.skinkTask;
-    host.onPageClose?.(task, !!request);
-    host.close(String(browser.browserId), { explicit: true });
+    host.onPageClose?.(task, browser, !!request);
+    host.close(String(browser.browserId), { closedBy: request ? "skink" : "person" });
     window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: !lastOf(task) } }));
     return "closed";
   } finally {
@@ -732,7 +738,7 @@ const host = {
   },
   // `failed`: nothing was there, and Skink may try another. Anyone else who
   // closes a task's last page closes its place too.
-  close(id, { failed = false, putAway = false, explicit = false } = {}) {
+  close(id, { failed = false, putAway = false, closedBy = null } = {}) {
     const b = host.find(id);
     if (b.skinkChat) {
       b.skinkChat.stop();
@@ -749,7 +755,7 @@ const host = {
       else front.delete(b.skinkTask);
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
-    if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true, explicit);
+    if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true, closedBy);
     if (shown === b) shown = front.get(viewing) ?? null;
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
