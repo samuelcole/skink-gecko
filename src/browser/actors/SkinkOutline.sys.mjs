@@ -8,6 +8,7 @@
 
 const MAX_NAME_CHARS = 200;
 const MAX_NESTING = 400;
+const FRAMES_MS = 250;
 const MAX_LINK_URL_CHARS = 400;
 // Wrappers that only group other things. Their children show in their place.
 const FLATTENED = new Set(["", "generic", "none", "presentation"]);
@@ -459,6 +460,13 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   // Not the page's own timer, which stops if the page goes: a read that never
   // ends would keep letGo() waiting.
   const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+  // The tree hears of a change as the page is next drawn, after the page's own
+  // work for that frame. Read sooner, a press that worked seems to have done
+  // nothing. A page out of sight isn't drawn, so this doesn't wait for long.
+  await Promise.race([
+    new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))),
+    new Promise(resolve => setTimeout(resolve, FRAMES_MS)),
+  ]);
   for (let i = 0; i < 100 && unbuilt(all, service); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
     root = service.getAccessibleFor(document);

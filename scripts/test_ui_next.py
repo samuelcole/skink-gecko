@@ -8191,6 +8191,47 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_look_right_after_a_press_shows_what_it_changed(self):
+        """Firefox tells its accessibility tree about a change a moment later.
+        Read before that, a press that worked looked as if it did nothing."""
+        class Counter(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = b"<!doctype html><title>Counter</title><button onclick='n.value++'>Next</button><output id=n>0</output>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Counter))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Open it. CALL " + json.dumps(
+            [dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the page")
+        seen = m.execute_async_script("""
+            const done = arguments[0];
+            (async () => {
+              const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+              const seen = [];
+              let {outline} = await actor.sendQuery("Skink:Outline", {});
+              for (let i = 1; i <= 30; i++) {
+                const ref = outline.match(/"Next".*\\[ref=(e\\d+)\\]/)[1];
+                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+                const pressed = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
+                ({outline} = await actor.sendQuery("Skink:Outline", {}));
+                seen.push([pressed.ok, new RegExp(`\\\\b${i}\\\\b`).test(outline.replace(/\\[ref=e\\d+\\]/g, ""))]);
+              }
+              return {seen, outline};
+            })().then(done, error => done({error: String(error)}));""", script_timeout=60000)
+        print(seen)
+        self.assertEqual(seen.get("seen"), [[True, True]] * 30)
+
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""
