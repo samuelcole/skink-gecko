@@ -13020,17 +13020,12 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script(f"return !!document.querySelector('{composer}')"),
                    "the shell without a choice")
         self.sign_in(m, gateway, "test-key")
-        # The new UI's own yes for this exact account, as choosing it saves.
+        # This window's yes to the account and the custom server.
+        self.choose_in_old_ui(m, gateway)
         m.execute_script("""
-            const { gatewayIdentity } = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
-            const account = gatewayIdentity(arguments[0]);
-            Services.prefs.setStringPref("skink.next.onlineYes",
-                JSON.stringify({provider: "Otari", destination: arguments[0], account}));
             window.__skinkRestartMarker = true;
-            Services.prefs.setStringPref("skink.agent.gateway", JSON.stringify({api: arguments[0], model: "fixture"}));
-            Services.prefs.setStringPref("skink.agent.model", "--gateway");
             Services.tm.dispatchToMainThread(() => window.location.reload());
-        """, script_args=[gateway.api])
+        """)
         self.wait(lambda: m.execute_script(
             f"return typeof window.__skinkRestartMarker === 'undefined' && !!document.querySelector('{composer}')"),
             "the shell to reload with the Otari choice")
