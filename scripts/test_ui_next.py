@@ -492,6 +492,11 @@ while True:
         if not resumed:
             update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
             task(status="running")
+        if text == "Read all the pages":
+            task(status="failed", stopReason="context_too_long")
+            out(id=turn, error={"code": -32603, "message": "Unsupported or failed agent request",
+                                "data": {"reason": "context_too_long"}})
+            continue
         if text.startswith(("say ", "ask ", "later ")) and not os.path.exists(data + "/go"):
             held = line
             open(data + "/held", "w").close()
@@ -14791,6 +14796,17 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "An orchid." in pane(), "the answer after trying again", timeout=30)
         if failure == 401:
             self.assertEqual(m.execute_script(fixture + "return fixture.requests.at(-1).model"), "second")
+
+    def test_request_too_long(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Read all the pages")
+        pane = lambda: m.execute_script(self.CONVERSATION)
+        self.wait(lambda: "Try again" in pane(), "the failed request")
+        self.columns_settled(m)
+        self.screenshot(m, self._testMethodName)
+        self.assertIn("That was too much for the AI to read at once. Try asking for less.", pane())
+        self.assertIn("Read all the pages", pane())
 
     def test_chatgpt_port_busy(self):
         m = self.run_app(ui_next=True)
