@@ -70,16 +70,9 @@ export async function chooseGateway(win) {
   if (!Services.prompt.confirm(win, "Use Otari?",
     "Skink will send messages, tool definitions and page content the agent reads to " +
     api + " using your Otari sign-in. This choice is saved until you change providers.")) return null;
-  const { origin } = new URL(requestApi(api));
-  const server = unsureServer(origin);
-  if (server) {
-    if (!Services.prompt.confirm(win, "Use Otari?", unsureWords(server))) return null;
-    useServerAnyway(origin);
-  }
-  return pickModel(win, api).catch(error => {
-    if (!error?.unmarked) throw error;
-    return Services.prompt.confirm(win, "Use it anyway?", MAY_STORE) ? pickModel(win, api, true) : null;
-  });
+  const models = await gatewayModels(win, api);
+  const model = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
+  return { api, model: model.id };
 }
 
 // Otari's own API moved, and a key saved before that may not work where it is
@@ -246,7 +239,7 @@ export async function pickModel(win, api, anyway) {
 // nothing is marked. It throws when it can't tell, and can be tried later: no
 // answer is never noted as a check.
 export async function pickAgain(win) {
-  const before = Services.prefs.getStringPref(GATEWAY_PREF);
+  let before = Services.prefs.getStringPref(GATEWAY_PREF);
   const old = savedGateway();
   const { api, version } = old;
   // One the person has said yes to isn't looked at again with this list, once
@@ -265,14 +258,14 @@ export async function pickAgain(win) {
     gone = !!entry && !pickOffering(entry, old.name && old.model);
     if (version === PICK_VERSION && !gone && !old.unmarked) return null;
   }
-  let pick;
-  try {
-    pick = await chooseZeroRetention(win, api, models, name);
-  } catch (error) {
+  if (moved()) return null;
+  if (gone) {
+    // The old mark is already gone, even if the next lookup takes a while.
     // Without a version, a yes to this one doesn't end the search.
-    if (gone && !moved()) saveGateway({ ...old, checked, unmarked: true, version: undefined });
-    throw error;
+    saveGateway({ ...old, checked, unmarked: true, version: undefined });
+    before = Services.prefs.getStringPref(GATEWAY_PREF);
   }
+  const pick = await chooseZeroRetention(win, api, models, name);
   if (moved()) return null;
   if (!pick) {
     saveGateway({ ...old, checked, unmarked: true, version: PICK_VERSION });
@@ -321,19 +314,38 @@ export function savedGateway() {
 // `unmarked`: nothing on Otari was found to be marked as keeping nothing, and
 // `anyway`: the person said to use this model all the same.
 export function saveGateway({ api, model, name, version, checked, unmarked, anyway }) {
-  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway }));
+  // An explicit conversation may still use an earlier pick. Keep unanswered
+  // warnings by server and model until a yes or a fresh mark for that pair.
+  const old = pickForWarning();
+  const warnings = old.warnings ?? [];
+  if (old.unmarked && !old.anyway) warnings.push([old.api, old.model]);
+  const others = warnings.filter(([at, id]) => at !== api || id !== model);
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway,
+    warnings: others.length ? others : undefined }));
+}
+
+// A conversation can use Otari even if the default has always been local.
+function pickForWarning() {
+  return JSON.parse(Services.prefs.getStringPref(GATEWAY_PREF, "") || "{}");
 }
 
 // Whether `route` goes to Skink's own pick, known to be one that may keep what
 // it's sent, with no yes to that.
 export function mayKeep(route) {
   if (route.provider !== "Otari") return false;
-  const { api, model, unmarked, anyway } = savedGateway();
-  return unmarked === true && anyway !== true && api === route.destination && model === route.model;
+  const { api, model, unmarked, anyway, warnings = [] } = pickForWarning();
+  if (api === route.destination && model === route.model) return unmarked === true && anyway !== true;
+  return warnings.some(([at, id]) => at === route.destination && id === route.model);
 }
 
 export function useModelAnyway(route) {
-  if (mayKeep(route)) saveGateway({ ...savedGateway(), anyway: true });
+  if (!mayKeep(route)) return;
+  const pick = savedGateway();
+  if (pick.api === route.destination && pick.model === route.model) saveGateway({ ...pick, anyway: true });
+  else {
+    pick.warnings = pick.warnings.filter(([at, id]) => at !== route.destination || id !== route.model);
+    Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify(pick));
+  }
 }
 
 export function confirmChatGPT(win) {
