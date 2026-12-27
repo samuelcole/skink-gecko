@@ -5,6 +5,8 @@ made up and served from this computer.
 
 - test_searches: a form marked as a search is used, with the words as they were
   given, whatever the language, the encoding, or whether it's on show.
+- test_the_page_on_show_is_searched_as_it_is: it isn't opened a second time.
+- test_off: as it ships, nothing of this is there.
 - test_left_alone: anything else is opened as it is, and gets no words.
 - test_nothing_is_typed: the page's own scripts see no typing, click or submit.
 - test_a_false_mark: a form that only says it's a search gets the words as an
@@ -77,8 +79,9 @@ PAGES = {**{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watch
 
 
 class UISiteSearch(UINext):
-    def open_sites(self):
+    def open_sites(self, on=True):
         self.asked = asked = []
+        self.fronts = fronts = []
 
         class Sites(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -89,6 +92,8 @@ class UISiteSearch(UINext):
                 name = (url.hostname or "local").split(".")[0]
                 code = "iso-8859-1" if name == "encoded" else "utf-8"
                 front = url.path == "/" and not url.query
+                if front:
+                    fronts.append(name)
                 if not front and url.path != "/favicon.ico":
                     asked.append([self.command, name, url.path, [list(p) for p in parse_qsl(url.query, keep_blank_values=True, encoding=code)]])
                 if url.path in ("/away", "/home"):
@@ -112,7 +117,7 @@ class UISiteSearch(UINext):
         self.addCleanup(server.shutdown)
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": server.server_port,
-            "dom.security.https_first": False})
+            "dom.security.https_first": False, **({} if on is None else {"skink.ui.siteSearch": on})})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
         self.wait_agent_ready(m)
@@ -164,6 +169,40 @@ class UISiteSearch(UINext):
         for words in ("", "  ", 4, None):
             opened = self.ask(m, self.look("plain", words))[0]
             self.assertEqual([self.asked, list(json.loads(opened["text"]))], [[], ["url", "title"]], opened)
+
+    def test_the_page_on_show_is_searched_as_it_is(self):
+        """Opening it again lost its place, and with no search to use the model
+        gave up. Now it's told to follow the links, on the page it has."""
+        m = self.open_sites()
+        for name in ("noform", "plain"):
+            with self.subTest(name):
+                self.fronts.clear()
+                # In one task: another would have a page of its own.
+                opened = self.ask(m, ["webpane_open", {"url": f"http://{name}.example.com/"}], self.look(name))[1]
+                self.assertEqual(self.fronts, [name], "the front page was opened again")
+                told = json.loads(opened["text"])
+                if name == "noform":
+                    self.assertEqual(told["url"], "http://noform.example.com/")
+                    self.assertIn("links", told["note"])
+                else:
+                    self.assertEqual(self.asked, [["GET", name, "/search", SEARCHES[name][1]]])
+        # Without search it's a visit like any other.
+        self.fronts.clear()
+        self.ask(m, *[["webpane_open", {"url": "http://noform.example.com/"}]] * 2)
+        self.assertEqual(self.fronts, ["noform"] * 2)
+
+    def test_off(self):
+        """As it ships: no words are offered to the model, or used if it gives some."""
+        m = self.open_sites(on=None)
+        opened = self.ask(m, self.look("plain"))[0]
+        self.assertEqual([self.asked, list(json.loads(opened["text"]))], [[], ["url", "title"]], opened)
+        offered = """
+            const {baseTools} = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+            const {description, inputSchema} = baseTools().find(tool => tool.name === "webpane_open");
+            return [Object.keys(inputSchema.properties), description.includes("search")];"""
+        self.assertEqual(m.execute_script(offered), [["url"], False])
+        m.execute_script("Services.prefs.setBoolPref('skink.ui.siteSearch', true)")
+        self.assertEqual(m.execute_script(offered), [["url", "search"], True])
 
     def test_nothing_is_typed(self):
         m = self.open_sites()

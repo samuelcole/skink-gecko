@@ -273,7 +273,9 @@ returns `null`/throws if no pane is attached.
 
 #### `webpane_open` with `search`
 
-The site opens first. Then `searchAddress()` in `SkinkPageChild` looks for one
+Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`.
+
+The site opens first, unless that page is on show already. Then `searchAddress()` in `SkinkPageChild` looks for one
 form marked as a search (`type=search`, `role=search` or `searchbox`, `<search>`,
 `enterkeyhint=search`), and the address it would lead to opens as any other page
 does. Nothing is typed on the page, no form is sent, and the page isn't told. So
