@@ -20,7 +20,7 @@ const bridge = readFileSync(new URL("bridge.js", import.meta.url), "utf8");
 // since that tree is never edited), and a bare import from an overlay file
 // resolves as if it were still at that old place too, so it finds
 // goose/ui/node_modules by walking up from there instead of from ui/src/,
-// which has none of its own. Any resolution that still lands under goose's
+// keeping the old renderer on its own dependencies. A resolution under goose's
 // src/ is redirected to the ui/src/ copy whenever one exists there.
 const repoUiSrc = fileURLToPath(new URL("../../ui/src/", import.meta.url));
 const gooseSrc = resolve("src"); // cwd is goose/ui/desktop during the build.
