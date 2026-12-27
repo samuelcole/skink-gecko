@@ -62,6 +62,17 @@ for line in lines():
                 while (answer := json.loads(sys.stdin.readline())).get("id") != "sample":
                     later.append(json.dumps(answer))
                 assert "marigold" in answer["result"]["content"]["text"].lower()
+            if Path(__file__).with_name("judge").exists():  # asks about each message, as the real service does
+                asked = {"type": "text", "text": "Worth keeping? " + params["arguments"]["content"]}
+                print(json.dumps({"jsonrpc": "2.0", "id": "judge", "method": "sampling/createMessage",
+                                  "params": {"messages": [{"role": "user", "content": asked}], "maxTokens": 32}}), flush=True)
+                while (answer := json.loads(sys.stdin.readline())).get("id") != "judge":
+                    later.append(json.dumps(answer))
+                if "error" in answer:
+                    reply = {"stored": False, "reason": "Not judged yet: no model answered."}
+                    print(json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                                      "result": {"content": [], "structuredContent": reply}}), flush=True)
+                    continue
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
             memories.append({"content": params["arguments"]["content"], "provenance": provenance})
             tmp = store.with_suffix(".tmp")

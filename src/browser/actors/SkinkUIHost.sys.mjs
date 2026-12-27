@@ -427,8 +427,10 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
-  // By account, those being started, and what the last message sent with it used.
+  // Those being started, by account.
   let chatGPTStarting = new Map();
+  // The ChatGPT route a message last went out with, by account. It says which
+  // model to ask between messages, never whether the account may be asked.
   let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
@@ -1712,9 +1714,17 @@ export function connect(window) {
   // turn that uses its account is running, for that turn's route.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    // Between messages, the agent may still ask what to remember of the last.
-    return ChatGPT.start(account => turns.values().map(turn => turn.route)
-      .find(route => route?.provider === "ChatGPT" && route.account === account) ?? chatGPTRoutes.get(account));
+    // `asked` is what the key it came with is for: none for the agent's own.
+    return ChatGPT.start((account, asked) => {
+      const usable = route => route?.provider === "ChatGPT" && route.account === account && (!asked || route.model === asked.model);
+      const running = turns.values().find(turn => turn.sent && usable(turn.route));
+      if (running) return running.route;
+      // Between messages, the agent may still ask what to remember of the
+      // last, as long as ChatGPT is what's chosen and the yes is for this
+      // account. Nothing more goes online once this computer's AI is chosen.
+      const last = asked ?? chatGPTRoutes.get(account);
+      return usable(last) && defaultRoute?.provider === "ChatGPT" && agreedToUse(last) ? last : null;
+    });
   }
 
   // The account's one service for this agent. Several tasks can need it at
@@ -1971,7 +1981,6 @@ export function connect(window) {
         }
       }
       current();
-      if (route.provider === "ChatGPT") chatGPTRoutes.set(route.account, route);
     } catch (error) {
       if (!running(mine)) return; // the agent was stopped; nothing is waiting for an answer
       endTurn(mine);
@@ -2012,6 +2021,7 @@ export function connect(window) {
       return refuse("Not sent. Choose another AI, then send it again.");
     }
     mine.sent = true;
+    if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2423,9 +2433,13 @@ export function connect(window) {
     check(!modelJob && !signingOut);
     endQuestions(); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const leaving = { account: id };
     try {
+      if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
       return await endSignIn(provider, id);
     } finally {
+      ChatGPT.leaving.delete(leaving);
       signingOut = null;
       ended.resolve();
     }
