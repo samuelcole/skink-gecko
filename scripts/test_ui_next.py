@@ -7363,9 +7363,9 @@ class UINext(unittest.TestCase):
         self.assertEqual((m.execute_script("return window.skinkPaneHost.list().length"), place()), (0, True))
         self.assertEqual(items()[0]["page"], base + "/slow.html", "a failure alone leaves the saved page")
         self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not place(), "its place to close", 5)
+        held.unlink()  # the stand-in does one thing at a time
         self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 5)
-        self.assertFalse(place())
-        held.unlink()
 
     def test_close_page_when_the_person_stays(self):
         """Firefox's own question about leaving counts as keeping it open."""
