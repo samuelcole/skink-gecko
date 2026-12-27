@@ -2487,6 +2487,12 @@
       box-shadow: inset 0 0 0 2px var(--focus);
     }
 
+    /* Empty, it also has Go's place (64px and the 12px before it), which shows
+       nothing until there's a word: larger text needs it for the hint. */
+    & [data-testid="add"] textarea:placeholder-shown {
+      width: calc(100% + 76px);
+    }
+
     & [data-testid="add"] .skink-main {
       width: 64px;
       height: 44px;
