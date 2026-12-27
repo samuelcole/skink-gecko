@@ -6471,6 +6471,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "choice-server", "server")
         self.assertFalse(server.requests)
         self.press_soon(m, "[data-testid=choice-connect]")
+        self.use_it_anyway(m)
         self.wait(lambda: server.requests, "the first request")
         first = server.requests[0]
         self.assertEqual(urlsplit(first["path"]).path, "/v1/oauth/apps/authorize")

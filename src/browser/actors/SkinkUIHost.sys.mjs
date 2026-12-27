@@ -1631,12 +1631,6 @@ export function connect(window) {
         route = now;
       }
       // The yes this agent started with may have been replaced since.
-      if (mayKeep(route)) {
-        const yes = await askToShare(session, route, MAY_STORE);
-        current();
-        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
-        useModelAnyway(route);
-      }
       if (route.provider !== "Local" && !agreedToUse(route)) {
         throw new Told("Not sent. Skink needs your OK to use " + route.provider + ". Choose it again where Skink’s AI runs.");
       }
@@ -1661,6 +1655,18 @@ export function connect(window) {
     return "Not sent. You chose not to share this conversation with " + provider + ".";
   }
 
+  // A question or a page read can outlive the saved pick. Don't take
+  // another model's mark (or its yes) as an answer for this one.
+  function stillApproved({ route, byDefault }) {
+    if (route.provider !== "Otari") return true;
+    try {
+      const { api, model } = savedGateway();
+      return (!byDefault || (api === route.destination && model === route.model)) && !mayKeep(route);
+    } catch {
+      return false;
+    }
+  }
+
   // The agent says another provider started this conversation, so it goes on
   // only after a yes.
   async function continueHere(mine, liveProc) {
@@ -1673,6 +1679,7 @@ export function connect(window) {
       error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
     if (proc !== liveProc || turn !== mine) return;
+    if (!error && !stillApproved(mine)) error = "Not sent. Choose another AI, then send it again.";
     if (error || mine.cancelled) {
       endTurn();
       replyToBundle(mine.id, mine.cancelled ? stoppedUnsent() : notSent(error));
@@ -1710,7 +1717,17 @@ export function connect(window) {
     try {
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
       // Read again: a yes just now is recorded.
-      mine.recorded = !!chatRoute(params.sessionId);
+      const record = chatRoute(params.sessionId);
+      mine.recorded = !!record;
+      // A yes to sharing a conversation isn't a yes to storage. Ask for
+      // either kind of route, after the sharing and sign-in checks.
+      if (mayKeep(route)) {
+        const yes = await askToShare(params.sessionId, route, MAY_STORE);
+        current();
+        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
+        useModelAnyway(route);
+      }
+      mine.byDefault = !record || record.byDefault;
       if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
         method = "_skink/prompt";
@@ -1768,6 +1785,10 @@ export function connect(window) {
       // After a restart, an unselected task's page is still waiting to load.
       params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true ||
         !!pageToBringBack(params.sessionId);
+    }
+    if (!stillApproved(mine)) {
+      endTurn();
+      return refuse("Not sent. Choose another AI, then send it again.");
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
