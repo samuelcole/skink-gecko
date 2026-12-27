@@ -15,9 +15,11 @@ function Row({ row, memories, online }: { row: MemoryRow; memories: Memories; on
     if (was.current === editing) return;
     was.current = editing;
     if (!editing) return edit.current?.focus();
+    // A failed save can reopen this row after the person moved elsewhere.
+    if (note && document.activeElement && document.activeElement !== document.body) return;
     field.current?.focus();
     field.current?.setSelectionRange(-1, -1);
-  }, [editing]);
+  }, [editing, note]);
   const save = () => void memories.save(key, text);
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;

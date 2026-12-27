@@ -62,7 +62,8 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
     ref.current?.scrollTo(0, 0);
     (list.open ? back : show).current?.focus();
   }, [list.open, state.open]);
-  const online = state.accounts?.find(account => account.inUse)?.provider ?? "";
+  // The active model can change while the account list is still loading.
+  const online = ai === "Otari" || ai === "ChatGPT" ? ai : "";
 
   const accounts = (["Otari", "ChatGPT"] as const).flatMap(provider => {
     const signedIn = state.accounts?.filter(account => account.provider === provider) ?? [];
