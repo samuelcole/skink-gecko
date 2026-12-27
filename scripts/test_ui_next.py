@@ -12554,9 +12554,14 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.question(m) or len(self.chats(server)) > before, "the warning or a send")
         self.assertEqual(len(self.chats(server)), before, "a sharing yes isn't a storage yes")
         self.assertIn("This AI may store", self.question(m))
-        self.press_soon(m, "[data-testid=share-question] [data-testid=permission-allow]")
+        self.accept_storage_warning(m)
         self.wait(lambda: len(self.chats(server)) > before, "the reply to go after a yes")
         self.assertIn("Name another", self.chats(server)[before]["body"])
+
+    def accept_storage_warning(self, m):
+        yes = "[data-testid=share-question] [data-testid=permission-allow]"
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
+        self.real_click(m, yes)
 
     def test_a_saved_ai_that_may_store_is_asked_about_once(self):
         """Release 5 can have picked an AI that stores what it's sent. Once
@@ -12600,9 +12605,7 @@ class UINext(unittest.TestCase):
         self.press_soon(m, "[data-testid=choice-cancel]")
         self.run_item(m, "I like walnut.")
         self.wait(lambda: self.question(m), "the question again")
-        yes = "[data-testid=share-question] [data-testid=permission-allow]"
-        self.wait(lambda: js("return document.querySelector(arguments[0])?.disabled === false", script_args=[yes]), "the button to take a press")
-        self.real_click(m, yes)
+        self.accept_storage_warning(m)
         self.wait(lambda: len(self.chats(server)) > before, "the message to go")
         self.assertIn("walnut", self.chats(server)[before]["body"])
         self.ask_online(m, server, "I like oak.")
@@ -13539,6 +13542,39 @@ class UINext(unittest.TestCase):
 
     def say(self, m, session, text, **extra):
         return self.rpc(m, "session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": text}], **extra})
+
+    def test_a_saved_custom_server_still_needs_a_storage_answer(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        m.execute_script('Services.prefs.clearUserPref("skink.otari.useAnyway")')
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a flower.")
+        self.wait(lambda: self.question(m) or self.chats(server), "the warning or a send")
+        self.assertEqual(len(self.chats(server)), 0, "sent before asking about the saved server")
+        self.assertIn(server.api.removesuffix("/v1"), self.question(m))
+        self.accept_storage_warning(m)
+        self.wait(lambda: self.chats(server), "a send after the answer")
+        self.ask_online(m, server, "Name a tree.")
+        self.assertIsNone(self.question(m))
+
+    def test_the_warning_names_the_loopback_origin_used_for_sign_in(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "otari")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-server]')"), "the address")
+        m.execute_script("document.querySelector('[data-testid=choice-server]').select()")
+        self.real_type(m, "[data-testid=choice-server]", server.api.removeprefix("http://"))
+        self.press_soon(m, "[data-testid=choice-connect]")
+        self.wait(lambda: m.execute_script("return !!document.getElementById('skink-choice-unsure')"), "the warning")
+        self.assertIn(server.api.removesuffix("/v1"), m.execute_script("return document.getElementById('skink-choice-unsure').innerText"))
+        self.assertFalse(server.requests)
 
     def test_an_online_model_asks_first(self):
         server = self.stand_in()
