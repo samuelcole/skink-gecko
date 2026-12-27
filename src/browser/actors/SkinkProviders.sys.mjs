@@ -239,14 +239,17 @@ export async function pickModel(win, api, anyway) {
 // nothing is marked. It throws when it can't tell, and can be tried later: no
 // answer is never noted as a check.
 export async function pickAgain(win) {
-  let before = Services.prefs.getStringPref(GATEWAY_PREF);
+  // Answering for another conversation's earlier pick doesn't change this
+  // one. Compare the pick alone, not its list of outstanding warnings.
+  const choice = () => JSON.stringify({ ...savedGateway(), warnings: undefined });
+  let before = choice();
   const old = savedGateway();
   const { api, version } = old;
   // One the person has said yes to isn't looked at again with this list, once
   // every model on it has had an answer.
   if (!promised(api) || (old.anyway && version === PICK_VERSION)) return null;
   // Another AI or server may be chosen meanwhile.
-  const moved = () => Services.prefs.getStringPref(GATEWAY_PREF) !== before;
+  const moved = () => choice() !== before;
   const models = await gatewayModels(win, api);
   const name = old.name ?? old.model;
   let gone = !models.some(m => m.id === name);
@@ -263,7 +266,7 @@ export async function pickAgain(win) {
     // The old mark is already gone, even if the next lookup takes a while.
     // Without a version, a yes to this one doesn't end the search.
     saveGateway({ ...old, checked, unmarked: true, version: undefined });
-    before = Services.prefs.getStringPref(GATEWAY_PREF);
+    before = choice();
   }
   const pick = await chooseZeroRetention(win, api, models, name);
   if (moved()) return null;
@@ -316,10 +319,17 @@ export function savedGateway() {
 export function saveGateway({ api, model, name, version, checked, unmarked, anyway }) {
   // An explicit conversation may still use an earlier pick. Keep unanswered
   // warnings by server and model until a yes or a fresh mark for that pair.
-  const old = pickForWarning();
-  const warnings = old.warnings ?? [];
-  if (old.unmarked && !old.anyway) warnings.push([old.api, old.model]);
+  let warnings = [];
+  try {
+    const old = pickForWarning();
+    if (Array.isArray(old.warnings)) warnings = old.warnings.filter(Array.isArray);
+    if (old.unmarked && !old.anyway) warnings.push([old.api, old.model]);
+  } catch {
+    // Setup can replace a damaged preference.
+  }
   const others = warnings.filter(([at, id]) => at !== api || id !== model);
+  // Classic setup can save the same model without checking it.
+  if (others.length !== warnings.length && !checked && !anyway) unmarked = true;
   Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway,
     warnings: others.length ? others : undefined }));
 }
