@@ -132,7 +132,7 @@ To check that a helper is running, leave your own command out of the search: `pg
 - Bring decisions in one batch, each with a recommendation, and say when nothing is needed.
 - Separate what's proven, what's likely and what's untested. Never turn "no result" into "it works".
 - Quote words people will see exactly, and get a yes to those words.
-- When they mention an idea "for later", save it and leave it there. Don't build ahead of them.
+- **When they tell you an idea, file it,** without asking first. Search for a ticket that covers it, and add their words there, or open a new one in the backlog. Then tell them its number. Filing isn't building: don't start it ahead of them.
 - Attach drawings to the ticket as pictures, with made-up examples. Files on one computer don't open on a phone.
 - "Pause" means every session: first anything that shows a window, plays sound or uses the microphone, then builds and tests. Start again only when they say so.
 - A decision about the product that will outlast the ticket goes into `product.md`, by a PR. A harness's own memory reaches only that harness.
@@ -155,7 +155,7 @@ A ticket session checks this once, in pre-close. The manager lasts for days and 
 
 1. Go through everything the maintainer said since the last check, in their own messages, not in your summary of them.
 2. For each decision, request or idea, find where it's written: a ticket, a merged change or `product.md`. A line in your private log, a message to a worker or a prototype doesn't count.
-3. Put what's missing on its ticket, in their words, with the date. If it has no ticket, bring it to them in one list and ask which to file.
+3. Put what's missing on its ticket, in their words, with the date. If it has no ticket, file one, then tell them what you filed.
 4. If a decision changes what a ticket says, correct the description too. A yes to a release also means adding the ticket to that release's milestone.
 5. When a ticket was parked until something happened, check whether it has happened.
 6. Note in the private file how far you got, so the next check starts there.
