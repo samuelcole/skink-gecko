@@ -111,6 +111,15 @@ export interface StepPart {
   status: string;
 }
 
+/** The words `webpane_point` marked, read from the live page, never from the
+ * model. `url` is absent for an address the agent doesn't keep, and `site` for
+ * one it can't name. */
+export interface Passage {
+  text: string;
+  site?: string;
+  url?: string;
+}
+
 /** One `session/update` push's `update` field. Fields this client doesn't
  * use (a `tool_call_update`'s `content`, anything else the agent adds) are
  * still accepted here — unused, never invented — so an unrecognized extra
@@ -147,7 +156,7 @@ export type SessionUpdate =
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -316,10 +325,18 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
   return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
 }
 
+/** Only the shape: the host checks an address before it opens it. */
+function isPassage(value: unknown): value is Passage {
+  return isRecord(value) && typeof value.text === "string" &&
+    (value.site === undefined || typeof value.site === "string") &&
+    (value.url === undefined || typeof value.url === "string");
+}
+
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
  * the outcomes the wire defines, `step` (what the call does, in plain words)
- * must be text, and `steps` a list of what it has done so far. An answer's own
- * may have `handBack` or `goOn`. Any may be absent. */
+ * must be text, `steps` a list of what it has done so far, and `passage` the
+ * words it marked. An answer's own may have `handBack` or `goOn`. Any may be
+ * absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -332,6 +349,7 @@ function hasValidSkinkMeta(meta: unknown): boolean {
     (skink.typed === undefined || typeof skink.typed === "boolean") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
+    (skink.passage === undefined || isPassage(skink.passage)) &&
     (skink.goOn === undefined || typeof skink.goOn === "boolean") &&
     (skink.handBack === undefined ||
       (isRecord(skink.handBack) &&
