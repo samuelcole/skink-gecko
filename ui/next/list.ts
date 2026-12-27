@@ -54,7 +54,7 @@ export interface ListState {
 
 /** What the service wouldn't take: the request, the key it came with, or the
  * plan's own limit. */
-export type Refusal = "request" | "otari" | "chatgpt" | "limit";
+export type Refusal = "request" | "limit" | { place: "otari" | "chatgpt"; server: string | null };
 const REFUSALS = new Map<string, "request" | "key" | "limit">([
   ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"],
 ]);
@@ -436,10 +436,13 @@ export class TaskList {
       error = readable(caught, ai);
       if (caught instanceof AcpError) {
         const kind = REFUSALS.get(caught.reason ?? "");
-        refusal = kind !== "key" ? kind : ai === "ChatGPT" ? "chatgpt" : ai === "Otari" ? "otari" : "request";
+        refusal = kind !== "key" ? kind
+          : ai === "ChatGPT" ? { place: "chatgpt", server: null }
+          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? "" }
+          : "request";
       }
     }
-    if (error !== (this.#state.runErrors[id] ?? null)) {
+    if (refusal || error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
       const refusals = { ...this.#state.refusals };
       delete refusals[id];

@@ -1335,6 +1335,12 @@ export function connect(window) {
             if (["key_refused", "model_refused", "limit_reached"].includes(parsed.error?.data?.reason)) {
               const data = parsed.error.data;
               data.provider = turn.route.provider;
+              if (data.provider === "Otari" && data.reason === "key_refused") {
+                // Only the origin, as for a failed sign-in at startup. Never
+                // take the retry address from the service's error or a later choice.
+                const url = URL.parse(turn.route.destination);
+                data.otariOrigin = url && ["https:", "http:"].includes(url.protocol) ? url.origin : null;
+              }
               // Older windows read only the general refusal from the agent.
               if (data.provider === "Otari" && data.reason === "model_refused" && data.refusal === "otari_credit") {
                 data.reason = "otari_credit";
