@@ -453,7 +453,7 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
 
-In the new UI, Skink can choose an entry in a page's own drop-down list by its name, in one step. It always asks first, and names the entry, its group and the list. It leaves the list to you if two entries or two lists share a name, if a name is unclear or too long to show in full, if several entries can be chosen, or if the list is for a card, password or code. If the list changes while Skink asks, nothing is chosen. In a list that shows several rows, an arrow key can still change the choice without a question at “Do it for me”.
+In the new UI, Skink can choose an entry in a page's own drop-down list by its name, in one step. It always asks first, and names the entry, its group and the list. It leaves the list to you if two entries or two lists share a name, if a name is unclear or too long to show in full, if several entries can be chosen, or if the list is for a card, password or code. If the list changes while Skink asks, nothing is chosen.
 
 In the new UI, Skink can use a control only while the page it read is in front. If a popup takes its place while Skink is asking to use a control, Skink stops that turn. A background task can ask to use a control on its own page, and acts only once you open it. A background task can find a passage and highlight it when you return.
 
