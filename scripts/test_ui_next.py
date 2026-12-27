@@ -512,7 +512,7 @@ while True:
             out(id=turn, result={"stopReason": "end_turn"})
             continue
         call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
-        raw = json.load(open(data + "/search.json")) if title == "pages__web_search" and os.path.exists(data + "/search.json") else {"q": "x"}
+        raw = json.load(open(data + "/search.json")) if title in ("pages__web_search", "pages__webpane_open") and os.path.exists(data + "/search.json") else {"q": "x"}
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
@@ -11799,6 +11799,44 @@ class UINext(unittest.TestCase):
                 self.assertNotIn("pages__", words)
                 self.assertNotIn('"query"', words)
                 self.assertTrue(fits)
+
+    def test_site_search_question(self):
+        """In a task that used memory, looking for something with a site's own
+        search is asked about in a sentence, not in code."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
+        first = True
+        for name, site, words in (("short", "marlowbooks.example", "The Tin Coast"),
+                                  ("long", "a-shop-with-quite-a-long-name-of-its-own.example", "“quoted” " + "wwwwwwwwwwwwwwwwwwww " * 8 + "the end")):
+            (self.data_root / "search.json").write_text(json.dumps(dict(url=f"https://{site}/", search=words)))
+            for width, dark in ((1280, 0), (1280, 1), (390, 0), (390, 1)):
+                with self.subTest(name, width=width, dark=dark):
+                    m.set_window_rect(width=width, height=820)
+                    m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                    if first:
+                        self.run_item(m, "pages__webpane_open")
+                    else:
+                        self.real_type(m, "[data-testid=composer-input]", "pages__webpane_open" + Keys.ENTER)
+                    first = False
+                    self.wait(shown, "the question")
+                    time.sleep(0.4)
+                    self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+                    asked, cut = shown(), m.execute_script("""
+                        const box = document.querySelector('.skink-permission-scroll');
+                        return box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight;""")
+                    if name == "long" and width == 390 and dark:
+                        problems, _ = self.says_whats_below(m, "site search", ((320, 480),))
+                        self.assertEqual(problems, [])
+                        m.set_window_rect(width=390, height=820)
+                    self.real_click(m, "[data-testid=permission-deny]")
+                    self.wait(lambda: not shown(), "the answer")
+                    flat = lambda text: re.sub(r"\s+", " ", text)
+                    self.assertIn(f"Skink wants to search {site} for “{flat(words)}”.", flat(asked))
+                    for code in ("pages__", '"url"', "{"):
+                        self.assertNotIn(code, asked)
+                    self.assertFalse(cut, "some of the question is out of sight")
+        m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
 
     def test_permission_prompt_names_the_page(self):
         """The prompt shows the tool and the page's real address, not the
