@@ -7193,7 +7193,7 @@ class UINext(unittest.TestCase):
     def close_result(self):
         """What the window answered the agent's last call to close the page."""
         used = self.data_root / "used"
-        self.wait(lambda: used.exists() and len(used.read_text().splitlines()) >= 2, "an answer to the agent")
+        self.wait(lambda: used.exists() and used.read_text().endswith("\n"), "an answer to the agent")
         return json.loads(used.read_text().splitlines()[-1])
 
     def test_close_page_before_the_task_has_a_session(self):
@@ -7260,8 +7260,9 @@ class UINext(unittest.TestCase):
         time.sleep(0.5)
         held.unlink()
         status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
-        self.wait(lambda: status() in ("idle", "cancelled"), "the turn to end")
-        self.assertEqual(status(), "idle")
+        self.wait(lambda: status() == "idle", "the turn to end")
+        time.sleep(1)  # the stand-in reads what came meanwhile only now
+        self.assertFalse((self.data_root / "cancels").exists(), "the work on the page behind it was called off")
 
     def test_close_page_after_an_old_question(self):
         """One that was stopped, never answered, isn't waiting any more."""
@@ -7298,9 +7299,9 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=confirm-close-page]')"), "the question", 5)
         self.real_click(m, "[data-testid=confirm-close-page]")
         self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=page-closed]')?.textContent") == "Page closed", "it to be said")
-        time.sleep(0.3)
+        time.sleep(0.5)
         self.assertEqual(m.execute_script("return document.activeElement?.dataset.testid"), "add-input")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=page-closed]')?.textContent"), "Page closed")
 
     def test_close_page_while_it_is_still_on_its_way(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -7382,19 +7383,19 @@ class UINext(unittest.TestCase):
                   f"{base}/draft.html,{other}/inner.html", "both frames")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         put = """
-            const [done] = [arguments[arguments.length - 1]];
+            const done = arguments[arguments.length - 1];
             const frame = window.skinkPaneHost.selected().browsingContext.getAllBrowsingContextsInSubtree()[arguments[0]];
-            frame.currentWindowGlobal.getActor("MarionetteCommands").executeScript(arguments[1], [], { sandboxName: "skk707", newSandbox: true, timeout: 5000 })
+            frame.currentWindowGlobal.getActor("MarionetteCommands").executeScript(arguments[1], [], { sandboxName: arguments[2] ?? "skk707", newSandbox: true, timeout: 5000 })
                 .then(value => done(value ?? null), e => done(String(e)));
         """
         version = lambda: m.execute_script("return window.skinkPaneHost.pageVersion()")
         # Really dropped, as from another app: no key and no click in the page.
         drop = """
             const box = document.querySelector('textarea');
-            const drags = Cc["@mozilla.org/widget/dragservice;1"].getService(Ci.nsIDragService);
+            const drags = Components.classes["@mozilla.org/widget/dragservice;1"].getService(Components.interfaces.nsIDragService);
             const words = new DataTransfer();
             words.setData("text/plain", "draft");
-            drags.startDragSessionForTests(window, Ci.nsIDragService.DRAGDROP_ACTION_COPY);
+            drags.startDragSessionForTests(window, Components.interfaces.nsIDragService.DRAGDROP_ACTION_COPY);
             const session = drags.getCurrentSession(window);
             try {
               session.dataTransfer = words;
@@ -7410,7 +7411,7 @@ class UINext(unittest.TestCase):
         before = version()
         self.ui_in_pane(m, tab, "document.querySelector('iframe').contentWindow.postMessage(1, '*')")
         self.real_click(m, "[data-testid=close-page]")
-        self.assertEqual(m.execute_async_script(put, script_args=[0, drop]), "draft")
+        self.assertEqual(m.execute_async_script(put, script_args=[0, drop, "system"]), "draft")
         self.wait(lambda: m.execute_script("return !!document.querySelector('#close-warning')"), "the warning", 5)
         self.real_click(m, "[data-testid=keep-page]")
         self.assertEqual(self.ui_in_pane(m, tab, "return document.querySelector('textarea').value"), "draft")
