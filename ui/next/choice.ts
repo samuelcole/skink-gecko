@@ -22,10 +22,12 @@ export interface SignIn {
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean>;
+  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number): Promise<boolean | "cancelled">;
   cancel(place: Place): void;
   /** There's a model to use from here on: the choice with this number. */
   ready?(number: number): void;
+  /** There won't be another model after all. */
+  stayed?(): void;
 }
 
 export interface ChoiceState {
@@ -73,6 +75,7 @@ export class ModelChoice {
   }
 
   #settle(ready: boolean): void {
+    if (!ready) this.#host.stayed?.();
     const answer = this.#answer;
     this.#answer = null;
     answer?.resolve(ready);
@@ -117,20 +120,22 @@ export class ModelChoice {
     this.#at = null;
     this.#forTasks = this.#answer !== null;
     // A download takes a while and shows in the list, and Otari's sign-in is
-    // a page in this window, so for those the question goes.
+    // a page in this window, so for those the question goes. ChatGPT's goes when
+    // there's word that its page is in this window too.
     this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
-    let ready = false;
+    let result: boolean | "cancelled" = false;
     let error: string | null = null;
     try {
-      ready = await this.#host.choose(place, progress => {
-        if (attempt === this.#attempt && this.#state.working) this.#set({ progress });
+      result = await this.#host.choose(place, progress => {
+        if (attempt === this.#attempt && this.#state.working) this.#set({ progress, asking: false });
       }, address, attempt);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
     }
     if (attempt !== this.#attempt) return;
-    // Without an answer yet, a sign-in puts the question up for another go.
-    this.#set({ asking: !ready && place !== "local", working: null, progress: null, error });
+    // A failed sign-in asks again. Closing its last page counts as Cancel.
+    const ready = result === true;
+    this.#set({ asking: result === false && place !== "local", working: null, progress: null, error });
     if (ready) this.#host.ready?.(attempt);
     if (!this.#state.asking) this.#settle(ready);
   }

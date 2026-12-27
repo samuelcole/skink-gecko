@@ -9,6 +9,7 @@
 
 import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Suggestion, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
+import type { Place } from "./choice.ts";
 import { putBack } from "./unsent.ts";
 
 export interface ListState {
@@ -51,9 +52,12 @@ export interface ListState {
   asking: { id: string; text: string; turns: number } | null;
 }
 
-/** What the service wouldn't take: the request, or the key it came with. */
-export type Refusal = "request" | "key";
-const REFUSALS = new Map<string, Refusal>([["model_refused", "request"], ["key_refused", "key"]]);
+/** What the service wouldn't take: the request, the key it came with, or the
+ * plan's own limit. */
+export type Refusal = "request" | "limit" | { place: "otari" | "chatgpt"; server: string | null };
+const REFUSALS = new Map<string, "request" | "key" | "limit">([
+  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"],
+]);
 
 /** Pressed, not written: "Hand back", by the page. */
 const HAND_BACK = Symbol("hand back");
@@ -61,6 +65,9 @@ const LOOK = Symbol("look");
 const GO_ON = "Go on";
 /** Pressed to send the last thing again: see `#work`. */
 const AGAIN = Symbol("again");
+/** The choice of what's sent while another AI is being set up: whichever that
+ * turns out to be. The browser sends nothing with it. */
+const NEXT_AI = Infinity;
 type FollowUp = string | typeof HAND_BACK | typeof LOOK | typeof AGAIN;
 
 export interface ModelWaitingEntry {
@@ -107,14 +114,17 @@ export function needsYou(item: Item, state: ListState): boolean {
   return item.status === "waiting" || state.running !== id;
 }
 
-const NO_MODEL = "Not started. Skink's AI isn't set up.";
+/** A task that was sent, and then nobody chose an AI. */
+export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
 function readable(error: unknown, ai = ""): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "didn’t accept your key" : "turned this down"}.`;
+    if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
+    if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
+    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
@@ -143,6 +153,7 @@ export class TaskList {
   };
   #listeners = new Set<() => void>();
   #stores = new Map<string, TaskStore>();
+  #opening = new Map<string, symbol>();
   // Whether `run()` can proceed straight to the chain below; only
   // "loading" blocks, not a failed load.
   #modelReady: boolean;
@@ -151,6 +162,8 @@ export class TaskList {
   #modelMissing = false;
   #askForModel: (() => Promise<boolean | string>) | undefined;
   #asking = false;
+  // What a task says that was left because setting one up failed.
+  #setUpFailed = new Map<string, string>();
   // The session the browser's page tools are bound to: the last one created
   // or loaded. Prompting any other needs a load first.
   #bound: string | null = null;
@@ -159,7 +172,7 @@ export class TaskList {
   #chain: Promise<unknown> = Promise.resolve();
   // One per waiting request, so stopping it can't be undone by a later one
   // for the same item.
-  #tickets = new Map<string, { giveUp(): void; text: FollowUp | undefined }>();
+  #tickets = new Map<string, { giveUp(): void; text: FollowUp | undefined; choice: number }>();
   // The same for what's in `next`, with what was in the line before it.
   // `answered`: the answer before it came while the item wasn't open.
   // `held`: its item still waits for the model, so it has no place yet.
@@ -185,6 +198,7 @@ export class TaskList {
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
+  #before = 0; // what it was, while it's NEXT_AI
   #refreshes = 0;
   #reading: Promise<void> = Promise.resolve(); // the latest of them
   // Undo or Reopen is on its way to the agent, so they can't leave the list.
@@ -288,7 +302,7 @@ export class TaskList {
   }
 
   async #findModel(): Promise<void> {
-    if (!this.#modelMissing || this.#asking) return;
+    if (this.#asking || !(this.#modelMissing || this.#modelWaitingEntries.some(entry => entry.choice === NEXT_AI))) return;
     this.#asking = true;
     const ready = await this.#askForModel!();
     this.#asking = false;
@@ -296,11 +310,16 @@ export class TaskList {
       this.setModelState("ready");
       return;
     }
-    const waiting = this.#modelWaitingEntries;
-    this.#modelWaitingEntries = [];
+    // With one still loading, what was sent to that goes on waiting for it.
+    const left = (entry: ModelWaitingEntry) => this.#modelMissing || entry.choice === NEXT_AI;
+    const waiting = this.#modelWaitingEntries.filter(left);
+    this.#modelWaitingEntries = this.#modelWaitingEntries.filter(entry => !left(entry));
     const runErrors = { ...this.#state.runErrors };
-    for (const { id } of waiting) runErrors[id] = ready || NO_MODEL;
-    this.#set({ modelWaiting: [], runErrors });
+    for (const { id } of waiting) {
+      runErrors[id] = ready || NO_MODEL;
+      if (ready) this.#setUpFailed.set(id, ready);
+    }
+    this.#set({ modelWaiting: this.#modelWaitingEntries.map(entry => entry.id), runErrors });
     for (const entry of waiting) {
       this.#kept.delete(entry.id);
       this.takeBack(entry.id);
@@ -308,16 +327,53 @@ export class TaskList {
     }
   }
 
+  /** The AI at this place is being set up. From here on nothing goes to the one
+   * before: what's sent waits. Going to this computer's, so does what was
+   * already in the line, which would otherwise still go online. */
+  settingUp(place: Place): void {
+    if (this.#choice !== NEXT_AI) this.#before = this.#choice;
+    this.#choice = NEXT_AI;
+    if (place === "local") for (const entry of this.#inLine()) entry.choice = NEXT_AI;
+    // Why the last try failed is old news.
+    const runErrors = { ...this.#state.runErrors };
+    const old = [...this.#setUpFailed].filter(([id, reason]) => runErrors[id] === reason);
+    this.#setUpFailed.clear();
+    if (!old.length) return;
+    for (const [id] of old) runErrors[id] = NO_MODEL;
+    this.#set({ runErrors });
+  }
+
+  /** Everything sent that has yet to go. */
+  #inLine(): { choice: number }[] {
+    return [...this.#modelWaitingEntries, ...this.#next.values(), ...this.#tickets.values()];
+  }
+
+  /** The AI stays the one it was. What waited for another isn't sent to it. */
+  stayed(): void {
+    this.#set({}); // `replaceAgent` in shell.tsx waits for the question to be over
+    if (this.#choice !== NEXT_AI) return;
+    this.#choice = this.#before;
+    const left = [...this.#tickets].filter(([, { choice }]) => choice === NEXT_AI).map(([id]) => id);
+    for (const id of left) this.stop(id);
+    if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
+    for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
+  }
+
   #startWaiting(): void {
-    const waiting = this.#modelWaitingEntries;
-    this.#modelWaitingEntries = [];
-    this.#set({ modelWaiting: [] });
+    const waiting = this.#modelWaitingEntries.filter(entry => entry.choice !== NEXT_AI);
+    this.#modelWaitingEntries = this.#modelWaitingEntries.filter(entry => entry.choice === NEXT_AI);
+    this.#set({ modelWaiting: this.#modelWaitingEntries.map(entry => entry.id) });
     // Entered in order, so the chain below (which itself serializes) runs
     // them in the order they were asked to start.
     for (const entry of waiting) {
       void this.#enqueue(entry.id, entry.followUp, entry.choice).then(entry.resolve);
       if (this.#next.get(entry.id)?.held) this.#lineUp(entry.id);
     }
+  }
+
+  /** A replay requested by show(), including its wait behind another turn. */
+  opening(sessionId: string): boolean {
+    return this.#opening.has(sessionId);
   }
 
   /** The conversation of an item, once it has been run or loaded here. */
@@ -376,10 +432,17 @@ export class TaskList {
     try {
       await change();
     } catch (caught) {
-      error = readable(caught, this.ai);
-      if (caught instanceof AcpError) refusal = REFUSALS.get(caught.reason ?? "");
+      const ai = (caught instanceof AcpError && caught.provider) || this.ai;
+      error = readable(caught, ai);
+      if (caught instanceof AcpError) {
+        const kind = REFUSALS.get(caught.reason ?? "");
+        refusal = kind !== "key" ? kind
+          : ai === "ChatGPT" ? { place: "chatgpt", server: null }
+          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? "" }
+          : "request";
+      }
     }
-    if (error !== (this.#state.runErrors[id] ?? null)) {
+    if (refusal || error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
       const refusals = { ...this.#state.refusals };
       delete refusals[id];
@@ -682,14 +745,18 @@ export class TaskList {
     if (this.#going(id)) return Promise.resolve(null);
     const item = this.#item(id);
     if (item?.state === "archived") this.#kept.set(id, item);
-    if (!this.#modelReady) {
-      return new Promise<Sent>(resolve => {
-        this.#modelWaitingEntries.push({ id, followUp, choice, resolve });
-        this.#set({ ...this.#clearRunError(id), modelWaiting: [...this.#state.modelWaiting, id] });
-        void this.#findModel();
-      });
-    }
+    if (!this.#modelReady || choice === NEXT_AI) return new Promise(resolve => this.#wait({ id, followUp, choice, resolve }));
     return this.#enqueue(id, followUp, choice);
+  }
+
+  #wait(entry: ModelWaitingEntry): void {
+    if (this.#disposed) return entry.resolve(null);
+    const { id } = entry;
+    this.#modelWaitingEntries.push(entry);
+    const next = this.#next.get(id);
+    if (next) next.held = true;
+    this.#set({ ...this.#clearRunError(id), queued: this.#state.queued.filter(other => other !== id), modelWaiting: [...this.#state.modelWaiting, id], next: this.#line() });
+    void this.#findModel();
   }
 
   /** Under way, or waiting to be. */
@@ -736,6 +803,7 @@ export class TaskList {
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
+    for (const entry of this.#inLine()) if (entry.choice === NEXT_AI) entry.choice = choice;
     // What the last one said no to is worth another try.
     const refused = Object.keys(this.#state.refusals);
     if (refused.length) {
@@ -752,19 +820,19 @@ export class TaskList {
   }
 
   #enqueue(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
-    // Settles at Stop, not when its turn would have come.
-    const ticket: { giveUp(): void; text: FollowUp | undefined } = { giveUp: () => {}, text: followUp };
-    const stopped = new Promise<null>(resolve => {
-      ticket.giveUp = () => resolve(null);
+    return new Promise<Sent>((resolve, reject) => {
+      // Settles at Stop, not when its turn would have come.
+      const ticket: { giveUp(): void; text: FollowUp | undefined; choice: number } = { giveUp: () => resolve(null), text: followUp, choice };
+      this.#tickets.set(id, ticket);
+      this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
+      this.#inTurn(async () => {
+        if (this.#tickets.get(id) !== ticket) return; // stopped while waiting
+        this.#tickets.delete(id);
+        // It waits for the other AI outside this line.
+        if (ticket.choice === NEXT_AI) this.#wait({ id, followUp, choice: NEXT_AI, resolve });
+        else resolve(await this.#work(id, followUp, ticket.choice));
+      }).catch(reject);
     });
-    this.#tickets.set(id, ticket);
-    this.#set({ ...this.#clearRunError(id), queued: [...this.#state.queued, id] });
-    const turn = this.#inTurn(async () => {
-      if (this.#tickets.get(id) !== ticket) return null; // stopped while waiting
-      this.#tickets.delete(id);
-      return this.#work(id, followUp, choice);
-    });
-    return Promise.race([turn, stopped]);
   }
 
   /** Puts words for an item that Skink is busy with in the line, or for one
@@ -794,14 +862,14 @@ export class TaskList {
   }
 
   async #sendWaiting(id: string, entry: Waiting): Promise<void> {
-    if (this.#next.get(id) !== entry) return; // taken back, or sent already
+    if (this.#next.get(id) !== entry || entry.held) return; // taken back, sent already, or waiting again
     // What they were a reply to went wrong: they may want to say something else.
     if (this.#state.runErrors[id]) return this.takeBack(id);
     this.#next.delete(id);
     const back = (sent: Sent) => {
       if (!sent) this.returned?.(id, entry.text, sent === false);
     };
-    if (this.#modelReady) return back(await this.#work(id, entry.text, entry.choice));
+    if (this.#modelReady && entry.choice !== NEXT_AI) return back(await this.#work(id, entry.text, entry.choice));
     // Not awaited: it waits for the model outside this line.
     this.#set({ next: this.#line() });
     void this.run(id, entry.text, entry.choice).then(back);
@@ -840,6 +908,7 @@ export class TaskList {
 
   /** One turn, once it's an item's place in the line. */
   async #work(id: string, followUp: FollowUp | undefined, choice: number): Promise<Sent> {
+    const retry = followUp === AGAIN; // before resolving the unanswered words
     let unopened = ""; // the words, if `again` couldn't know them yet
     if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
     const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
@@ -879,7 +948,7 @@ export class TaskList {
       prompted = !this.#client.closed;
       this.#words = handBack || look ? null : text;
       try {
-        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.
@@ -943,8 +1012,19 @@ export class TaskList {
     this.#set({ open: id, visiting, error: null, unseen: this.#state.unseen.filter(other => other !== id) });
     const session = id !== null && this.#item(id)?.sessionId;
     if (!session || this.#stores.has(session)) return;
-    await this.#inTurn(async () => {
-      if (this.#state.open === id && !this.#stores.has(session)) await this.#try(() => this.#load(session));
-    });
+    // A second open can already be queued when a failed load finishes.
+    const request = Symbol();
+    this.#opening.set(session, request);
+    this.#set({});
+    try {
+      await this.#inTurn(async () => {
+        if (this.#state.open === id && !this.#stores.has(session)) await this.#try(() => this.#load(session));
+      });
+    } finally {
+      if (this.#opening.get(session) === request) {
+        this.#opening.delete(session);
+        this.#set({});
+      }
+    }
   }
 }

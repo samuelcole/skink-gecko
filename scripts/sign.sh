@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Sign dist/Skink Gecko.app with a Developer ID, notarize it, staple it, and zip it.
+# Sign dist/Skink Gecko.app with a Developer ID, notarize it, staple it, and zip it twice:
+# Skink.zip holds it as Skink.app, for people to download, and Skink-Gecko.zip as
+# "Skink Gecko.app", the name installed copies look for in an update. A signature doesn't cover that name.
 # Needs SKINK_SIGNING_IDENTITY (a Developer ID Application certificate in the
 # keychain) and an App Store Connect API key for notarization: SKINK_NOTARY_KEY
 # (the .p8 file's path), SKINK_NOTARY_KEY_ID and SKINK_NOTARY_ISSUER.
@@ -25,3 +27,7 @@ xcrun notarytool submit dist/notarize.zip --key "$SKINK_NOTARY_KEY" --key-id "$S
 rm dist/notarize.zip
 xcrun stapler staple "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "dist/Skink-Gecko.zip"
+named=$(mktemp -d "$PWD/dist/named.XXXXXX")
+trap 'rm -rf "$named"' EXIT
+cp -cR "$app" "$named/Skink.app"
+ditto -c -k --sequesterRsrc --keepParent "$named/Skink.app" "dist/Skink.zip"

@@ -310,10 +310,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
       }
       case "Skink:ActStep": {
+        if (doc.hidden) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, acting: on => { this.#acting = on; } }));
+          taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
       }
       case "Skink:ActShow": {
         const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
@@ -338,6 +339,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
+        if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
         return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);
@@ -504,7 +506,7 @@ export class SkinkPageChild extends JSWindowActorChild {
    * one run of words there. With `requireWhole`, nothing is marked unless it is. A failure leaves the
    * last mark as it was.
    */
-  #point(quote, { near, requireWhole = false }) {
+  #point(quote, { near, checkOnly, requireWhole = false }) {
     const doc = this.document;
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
@@ -525,6 +527,8 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (requireWhole && !whole) {
       return { ok: false, error: "That passage is not on this page as it was." };
     }
+    const passage = { whole, url: Services.io.createExposableURI(doc.documentURIObject).spec };
+    if (checkOnly) return { ok: true, ...passage };
     let el = found.range?.commonAncestorContainer ?? doc.body;
     if (el.nodeType !== 1) el = el.parentElement;
     let range = found.range;
@@ -551,7 +555,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
     // The address is read with the words: the person may have moved on by the
     // time the answer gets there.
-    return { ok: true, lit: el.innerText.slice(0, 200), url: Services.io.createExposableURI(doc.documentURIObject).spec, whole };
+    return { ok: true, lit: el.innerText.slice(0, 200), ...passage };
   }
 
   /**
@@ -669,6 +673,10 @@ export class SkinkPageChild extends JSWindowActorChild {
     scroll();
     let was = place();
     this.#watch = win.setInterval(() => {
+      if (win.document.hidden) {
+        win.clearInterval(this.#watch);
+        return;
+      }
       const now = place();
       const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
       // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.

@@ -1,13 +1,13 @@
 <!-- This Source Code Form is subject to the terms of the Mozilla Public
    - License, v. 2.0. If a copy of the MPL was not distributed with this
    - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 372 99">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 99">
     <text
         x="0" y="74"
         font-family="system-ui, sans-serif"
         font-weight="600"
         font-size="67"
-        textLength="372"
+        textLength="176"
         lengthAdjust="spacingAndGlyphs"
-        fill="context-fill">Skink Gecko</text>
+        fill="context-fill">Skink</text>
 </svg>

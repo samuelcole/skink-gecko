@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AcpClient, type Item, type LineTransport, type Suggestion } from "../src/agent/connection.ts";
-import { itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
+import { NO_MODEL, itemOf, needsYou, TaskList, unsentIn } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
@@ -285,8 +285,10 @@ test("opening an item from an earlier launch loads its chat once, after any runn
   await settle();
   assert.equal(list.getSnapshot().open, "i2");
   assert.equal(list.conversation("i2"), null, "waits for the turn to finish");
+  assert.equal(list.opening("s9"), true);
   finish("ok");
   await shown;
+  assert.equal(list.opening("s9"), false);
   assert.deepEqual(list.conversation("i2")!.getSnapshot().turns.map(turn => turn.text), ["earlier answer"]);
   await list.show(null);
   await list.show("i2");
@@ -463,9 +465,23 @@ test("a conversation that failed to load is tried again when it's reopened", asy
   failNext({ code: -32602, message: "unreadable" });
   await list.show("i1");
   assert.equal(list.getSnapshot().error, "unreadable");
+  assert.equal(list.opening("s9"), false, "a failed load isn't still opening");
   assert.equal(list.conversation("i1"), null);
   await list.show(null);
   await list.show("i1");
+  assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
+});
+
+test("a failed load doesn't clear a second open still in line", async () => {
+  const { list, failNext } = fakeAgent([{ text: "old", sessionId: "s9" }]);
+  await list.start();
+  failNext({ code: -32602, message: "unreadable" });
+  const first = list.show("i1");
+  const second = list.show("i1");
+  await first;
+  assert.equal(list.opening("s9"), true);
+  await second;
+  assert.equal(list.opening("s9"), false);
   assert.equal(list.conversation("i1")!.getSnapshot().turns.length, 1);
 });
 
@@ -666,8 +682,8 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
 test("a service that said no is named, and marked as not worth trying again", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
-  const refuse = async (reason: string) => {
-    failNext({ code: -32603, message: "raw words from the service", data: { reason } });
+  const refuse = async (reason: string, provider?: string, otariOrigin?: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason, provider, otariOrigin } });
     assert.equal(await list.run("i1"), null);
     const { runErrors, refusals } = list.getSnapshot();
     return [runErrors.i1, refusals.i1];
@@ -675,7 +691,19 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", { place: "otari", server: "" }]);
+  const server = "https://eu.api.otari.ai";
+  assert.deepEqual(await refuse("key_refused", "Otari", server), ["Otari needs you to sign in again.", { place: "otari", server }]);
+  assert.deepEqual(await refuse("limit_reached"),
+    ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn't enough credit for this request.", "request"]);
+  assert.deepEqual(await refuse("otari_credit", "ChatGPT"), ["ChatGPT turned this down.", "request"]);
+  // The host knows which provider took the turn, even after a change of default.
+  assert.deepEqual(await refuse("key_refused", "ChatGPT", server), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
+  assert.deepEqual(await refuse("limit_reached", "ChatGPT"),
+    ["ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  list.ai = "ChatGPT";
+  assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.
@@ -688,18 +716,21 @@ test("a service that said no is named, and marked as not worth trying again", as
 });
 
 test("trying again sends what didn't work, once, and not the task's first words", async () => {
-  const { list, refused, prompts, finish } = fakeAgent([{ text: "first" }]);
+  const { list, refused, prompts, finish, sent } = fakeAgent([{ text: "first" }]);
   await list.start();
   const first = list.run("i1");
   await settle();
   finish("an answer");
   await first;
-  const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
+  // Older hosts ignore the optional subtype and still offer another AI.
+  const no = { code: -32603, message: "raw words", data: { reason: "model_refused", refusal: "otari_credit" } };
   refused.set("and then?", no);
   const box: unknown[] = [];
   list.retaken = (id, text) => box.push(["out", id, text]);
   list.returned = (id, text, shown) => box.push(["back", id, text, shown]);
   await list.run("i1", "and then?");
+  assert.equal(list.getSnapshot().refusals.i1, "request");
+  assert.equal(list.getSnapshot().runErrors.i1, "The AI turned this down.");
   list.chose(1);
   // It's in the box too, so it leaves that, and comes back if it fails again.
   assert.equal(await list.again("i1"), false);
@@ -708,6 +739,8 @@ test("trying again sends what didn't work, once, and not the task's first words"
   const again = list.again("i1");
   await settle();
   assert.deepEqual(prompts(), ["first", "and then?", "and then?", "and then?"]);
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.retry),
+    [undefined, undefined, true, true]);
   finish("another");
   await again;
   assert.deepEqual(box.splice(0), [["out", "i1", "and then?"]]);
@@ -895,6 +928,23 @@ test("with no model, starting tasks asks once, and they run in order once there 
   void list.run("i1", "more");
   await settle();
   assert.equal(answers.length, 1, "it isn't asked again");
+});
+
+test("why setting up an AI failed goes once another is being set up, and nothing else does", async () => {
+  const { list, answers } = withoutModel([{ text: "a" }, { text: "b" }]);
+  await list.start();
+  list.setModelState("failed", "model_missing");
+  void list.run("i1");
+  await settle();
+  answers[0]!("The download broke off.");
+  await settle();
+  void list.run("i2");
+  await settle();
+  answers[1]!(false);
+  await settle();
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: "The download broke off.", i2: NO_MODEL });
+  list.settingUp("local");
+  assert.deepEqual(list.getSnapshot().runErrors, { i1: NO_MODEL, i2: NO_MODEL });
 });
 
 test("a task started while the model loads is held, and asked about, if there turns out to be none", async () => {
@@ -1717,4 +1767,166 @@ test("deleting a task while another search is out doesn't lose that search", asy
   await settle();
   const { found, foundFor } = list.getSnapshot();
   assert.deepEqual([names(found), foundFor], [["Pottery class"], "Pottery"]);
+});
+
+// What was sent to which AI, by the number of its choice.
+const sentTo = (sent: Message[]) => sent.filter(m => m.method === "session/prompt").map(m => [m.params.prompt[0].text, m.params.choice]);
+
+test("from the moment another AI is chosen, what's sent waits for that one", async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "old task", sessionId: "s9" }, { text: "three" }], "ready", [], () => answer.promise);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.settingUp("local");
+  // A new task, a reply in an old one, and a reply to the one Skink is on.
+  void list.run("i3");
+  void list.run("i2", "private");
+  list.sendNext("i1", "private too");
+  finish("One.");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  assert.deepEqual([...list.getSnapshot().modelWaiting].sort(), ["i1", "i2", "i3"], "each says what it waits for");
+  // As the shell does it once the choice is complete.
+  list.chose(1);
+  list.setModelState("ready");
+  answer.resolve(true);
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    finish("ok");
+  }
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["private too", 1], ["private", 1], ["three", 1]].sort());
+  assert.deepEqual(list.getSnapshot().modelWaiting, []);
+});
+
+test("choosing this computer's AI holds what was in the line for the one before", async () => {
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  list.settingUp("local");
+  finish("One.");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  list.chose(1);
+  list.setModelState("ready");
+  await settle();
+  finish("ok");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["more", 1], ["two", 1]]);
+});
+
+test("what was in the line for this computer's AI never goes to an online one chosen since", async () => {
+  const { list, sent, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  list.sendNext("i1", "more");
+  list.settingUp("otari");
+  finish("ok");
+  for (let i = 0; i < 2; i++) {
+    await settle();
+    finish("ok");
+  }
+  await settle();
+  assert.deepEqual(sentTo(sent).slice(1).sort(), [["more", 0], ["two", 0]], "they don't have to wait for it either");
+});
+
+test("a change of AI that comes to nothing sends nothing to the one before by itself", async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const { list, sent, finish, back } = withBox([{ text: "one" }, { text: "two" }, { text: "three" }], "ready", [], () => answer.promise);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  void list.run("i3");
+  list.settingUp("local");
+  const reply = list.run("i2", "private");
+  list.sendNext("i1", "private too");
+  await settle();
+  // Cancelled: the shell says so, and then the question is answered with a no.
+  list.stayed();
+  answer.resolve(false);
+  finish("One.");
+  await settle();
+  assert.equal(await reply, null, "its box keeps the words");
+  assert.deepEqual(back, [["i1", "private too", false]]);
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+  const { modelWaiting, queued, next, runErrors } = list.getSnapshot();
+  assert.deepEqual([modelWaiting, queued, next], [[], [], {}]);
+  assert.deepEqual(Object.keys(runErrors).sort(), ["i2", "i3"], "each says it wasn't started");
+  // Sent again, it's for the AI that's still there.
+  void list.run("i2", "private");
+  await settle();
+  assert.deepEqual(sentTo(sent).at(-1), ["private", 0]);
+});
+
+test("a change of AI that failed still holds what's sent while the question is up", async () => {
+  const { list, sent } = withBox([{ text: "one" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  list.settingUp("otari");
+  void list.run("i1");
+  await settle();
+  // The question is back up with the reason, and then it's tried again.
+  list.settingUp("otari");
+  await settle();
+  assert.deepEqual(sentTo(sent), []);
+  list.chose(2);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 2]]);
+});
+
+test("a task still in the line when this computer's AI is chosen keeps the reply written to it", async () => {
+  const { list, sent, finish, back } = withBox([{ text: "one" }, { text: "two" }], "ready", [], () => new Promise(() => {}));
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  list.sendNext("i2", "and this");
+  await settle();
+  list.settingUp("local");
+  finish("One.");
+  await settle();
+  assert.deepEqual([list.getSnapshot().modelWaiting, list.getSnapshot().next.i2?.text], [["i2"], "and this"]);
+  list.chose(1);
+  list.setModelState("ready");
+  await settle();
+  finish("Two.");
+  await settle();
+  finish("ok");
+  await settle();
+  assert.deepEqual([sentTo(sent), back], [[["one", 0], ["two", 1], ["and this", 1]], []]);
+});
+
+test("a task that waits for the first AI to load goes on waiting when a change of AI is cancelled", async () => {
+  const { list, sent } = withBox([{ text: "one" }, { text: "two" }], "loading", [], async () => false);
+  await list.start();
+  void list.run("i1");
+  list.settingUp("otari");
+  void list.run("i2");
+  list.stayed();
+  await settle();
+  assert.deepEqual([list.getSnapshot().modelWaiting, Object.keys(list.getSnapshot().runErrors)], [["i1"], ["i2"]]);
+  list.setModelState("ready");
+  await settle();
+  assert.deepEqual(sentTo(sent), [["one", 0]]);
+});
+
+test("a list that's gone asks nothing for a task that was still in its line", async () => {
+  let asked = 0;
+  const { list, finish } = withBox([{ text: "one" }, { text: "two" }], "ready", [], async () => { asked++; return false; });
+  await list.start();
+  void list.run("i1");
+  const reply = list.run("i2", "private");
+  await settle();
+  list.settingUp("local");
+  list.dispose();
+  finish("One.");
+  await settle();
+  assert.deepEqual([asked, await reply], [0, null], "its box keeps the words");
 });

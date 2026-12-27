@@ -73,6 +73,8 @@ export interface LoadSessionParams {
 }
 
 export interface PromptParams {
+  /** Try again, never inferred from matching text. */
+  retry?: boolean;
   sessionId: string;
   prompt: TextContent[];
   /** True only if the person typed all of it here. Memory is looked up and
@@ -264,9 +266,13 @@ export interface Suggestion {
 export class AcpError extends Error {
   /** The agent's own machine-readable `error.data.reason`, if it gave one. */
   reason: string | undefined;
-  constructor(message: string, reason?: string) {
+  readonly provider?: "ChatGPT" | "Otari";
+  readonly otariOrigin?: string;
+  constructor(message: string, reason?: string, provider?: unknown, otariOrigin?: unknown) {
     super(message);
     this.reason = reason;
+    if (provider === "ChatGPT" || provider === "Otari") this.provider = provider;
+    if (provider === "Otari" && reason === "key_refused" && typeof otariOrigin === "string") this.otariOrigin = otariOrigin;
   }
 }
 
@@ -701,7 +707,11 @@ export class AcpClient {
       const pending = this.#pendingOutgoing.get(id);
       if (!pending) return;
       this.#pendingOutgoing.delete(id);
-      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error)));
+      if ("error" in message) {
+        const data = isRecord(message.error) ? message.error.data : null;
+        const details = isRecord(data) ? data : {};
+        pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error), details.provider, details.otariOrigin));
+      }
       else pending.resolve(message.result);
     }
   }
