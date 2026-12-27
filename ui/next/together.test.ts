@@ -20,8 +20,9 @@ function agent(texts: string[]) {
   const prompts: Message["params"][] = [];
   const cancelled: string[] = [];
   // stops: a stopped turn ends only with end(). lists: how the list was when
-  // asked, each sent only when the test calls it.
-  const slow = { stops: false, lists: null as (() => void)[] | null };
+  // asked, each sent only when the test calls it. places: a turn beyond them
+  // waits in the agent's line, and is never said to run before its turn.
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -47,7 +48,7 @@ function agent(texts: string[]) {
       assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
       turns.set(params.sessionId, id!);
       prompts.push(params);
-      tell(params.sessionId, "running");
+      tell(params.sessionId, turns.size > slow.places ? "queued" : "running");
       return undefined;
     }
     if (method === "session/cancel") {
@@ -99,15 +100,39 @@ function agent(texts: string[]) {
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
 test("choosing this computer withdraws the fifth task waiting online", async () => {
-  const { list, tell, cancelled, end } = agent(["a", "b", "c", "d", "e"]);
+  const { list, tell, slow, cancelled, end } = agent(["a", "b", "c", "d", "e"]);
+  slow.places = 4;
+  list.ai = "Otari";
   await list.start();
   for (let i = 1; i <= 5; ++i) void list.run(`i${i}`);
   await settle();
-  tell("s5", "queued");
+  // Its AI has its words already: it's at work, like those that still run.
+  tell("s2", "queued");
   list.settingUp("local");
   await settle();
   assert.deepEqual(cancelled, ["s5"]);
   for (let i = 1; i <= 4; ++i) end(`s${i}`);
+});
+
+test("choosing this computer again leaves what waits for its AI", async () => {
+  for (const before of ["On this Mac", "Otari"]) {
+    const { list, slow, cancelled, end } = agent(["a", "b"]);
+    slow.places = 1;
+    list.ai = before;
+    await list.start();
+    if (before === "Otari") { // chosen since this agent started
+      list.settingUp("local");
+      list.chose(1);
+      list.ai = "On this Mac";
+    }
+    void list.run("i1");
+    void list.run("i2");
+    await settle();
+    list.settingUp("local");
+    await settle();
+    assert.deepEqual(cancelled, [], before);
+    end("s1"), end("s2");
+  }
 });
 
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {

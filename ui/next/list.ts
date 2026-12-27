@@ -211,6 +211,7 @@ export class TaskList {
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
   #choice: number;
+  readonly #first: number; // the model this agent started with
   #before = 0; // what it was, while it's NEXT_AI
   #refreshes = 0;
   #reading: Promise<void> = Promise.resolve(); // the latest of them
@@ -226,7 +227,11 @@ export class TaskList {
   #stopped = new Set<string>();
   // A refresh can still show the item as it was before session/new.
   #activeSession = new Map<string, string>();
-  #awaitingStart = new Set<string>();
+  // What the agent hasn't said is running yet, and the model it was sent to.
+  #awaitingStart = new Map<string, number>();
+  // The choices that are this computer's AI, and whether the next one is.
+  #localChoices = new Set<number>();
+  #settingUpLocal = false;
   #disposed = false;
   #hushed = 0;
   #stopTask: Unsubscribe;
@@ -235,16 +240,15 @@ export class TaskList {
    * went wrong, if anything did. `choice` is the number of the
    * model this agent started with. */
   constructor(client: AcpClient, cwd: string, model: ModelState["state"] = "ready", askForModel?: () => Promise<boolean | string>, choice = 0) {
-    this.#choice = choice;
+    this.#choice = this.#first = choice;
     this.#askForModel = askForModel;
     this.#client = client;
     this.#cwd = cwd;
     this.#modelReady = model !== "loading";
     this.#stopTask = client.onTask((sessionId, task) => {
       for (const [id, active] of this.#activeSession) {
-        if (active !== sessionId) continue;
-        if (task.status === "queued") this.#awaitingStart.add(id);
-        else if (task.status === "running") this.#awaitingStart.delete(id);
+        // Once it ran, its AI has the words, though it may wait again later.
+        if (active === sessionId && task.status === "running") this.#awaitingStart.delete(id);
       }
       const items = this.#state.items;
       if (task.status === "running" || task.status === "queued") {
@@ -361,12 +365,14 @@ export class TaskList {
    * already in the line, which would otherwise still go online. */
   settingUp(place: Place): void {
     if (this.#choice !== NEXT_AI) this.#before = this.#choice;
+    if (this.#choice === this.#first && this.ai.startsWith("On this ")) this.#localChoices.add(this.#first);
     this.#choice = NEXT_AI;
+    this.#settingUpLocal = place === "local";
     if (place === "local") {
       for (const entry of this.#inLine()) entry.choice = NEXT_AI;
       // With several tasks the agent also has a queue. Withdraw its waiting
       // prompts without taking back follow-ups now meant for this computer.
-      if (this.#state.together) for (const id of [...this.#awaitingStart]) this.#cancelTurn(id);
+      if (this.#state.together) for (const [id, choice] of [...this.#awaitingStart]) if (!this.#localChoices.has(choice)) this.#cancelTurn(id);
     }
     // Why the last try failed is old news.
     const runErrors = { ...this.#state.runErrors };
@@ -856,6 +862,7 @@ export class TaskList {
    * this one. */
   chose(choice: number): void {
     this.#choice = choice;
+    if (this.#settingUpLocal) this.#localChoices.add(choice);
     for (const entry of this.#inLine()) if (entry.choice === NEXT_AI) entry.choice = choice;
     // What the last one said no to is worth another try.
     const refused = Object.keys(this.#state.refusals);
@@ -970,7 +977,7 @@ export class TaskList {
     if (typeof followUp === "string") this.#sending.set(id, followUp);
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: [...this.#state.running, id], unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped.delete(id);
-    this.#awaitingStart.add(id);
+    this.#awaitingStart.set(id, choice);
     let prompted = false;
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
