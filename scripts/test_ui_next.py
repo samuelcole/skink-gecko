@@ -12380,7 +12380,9 @@ class UINext(unittest.TestCase):
         self.ask_scripted(m, "Forget Karl.")
         self.quit_app(m)
         self.assertEqual(self.facts(), [])
-        # A broken queue is detected before the list has subscribed.
+        # The agent detects a broken queue as soon as it starts. Even without
+        # a local model, a failure must not disappear with the install row.
+        (self.data_root / 'model.gguf').unlink()
         (self.data_root / "service/native/memory-waiting.json").write_text('{"waiting": [')
         next(self.data_root.rglob("python3.12")).with_name("slow").unlink()
         m = self.run_app(ui_next=True, again=True)

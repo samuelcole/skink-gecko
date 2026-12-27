@@ -2443,7 +2443,10 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       clearTimeout(timer);
     };
   }, [wire, about, tries]);
-  const state = hidden ? "" : saveFailed && words === "installed" ? "saveFailed" : words;
+  // A failed save concerns an earlier message, even if no AI is selected
+  // now or another row is already explaining the download.
+  const status = hidden ? "" : words;
+  const state = saveFailed && (!status || status === "installed") ? "saveFailed" : status;
   const shown = state === "installed" ? "" : state;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
