@@ -222,6 +222,34 @@ test("cancel keeps the same Edit button when the search still matches", async ()
   assert.equal(key(0), row);
 });
 
+test("cancel keeps a matching row that came with a later page", async () => {
+  const { memories, key, words } = setup();
+  memories.open();
+  await settled();
+  memories.search("Memory");
+  await settled();
+  await memories.more();
+  const row = key(3);
+  memories.edit(row);
+  memories.edit(row, false);
+  await settled();
+  assert.deepEqual([key(3), words().length], [row, 4]);
+});
+
+test("a row that couldn't be saved can be edited again once it was", async () => {
+  const { memories, host, state, key } = setup();
+  memories.open();
+  await settled();
+  const row = key(0);
+  host.edit = async () => null;
+  await memories.save(row, "Other words");
+  assert.ok(state().rows[0]!.stale);
+  host.edit = async (_, words) => said("9", words);
+  await memories.save(row, "Other words");
+  memories.edit(row);
+  assert.deepEqual([key(0), state().rows[0]!.editing], [row, true]);
+});
+
 test("a retry tick does not discard a slow successful retry", async () => {
   const { memories, host, state } = setup();
   const list = host.list;

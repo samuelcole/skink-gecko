@@ -253,7 +253,10 @@ export class Memories {
   edit(key: number, editing = true): void {
     if (this.#state.rows.some(row => row.key === key && row.stale)) this.#set({ rows: this.#state.rows.filter(row => row.key !== key) });
     else this.#change(key, { editing, draft: null, note: "" });
-    if (!editing && this.#state.query.trim()) void this.#read();
+    // Kept only for the words that were being typed there: it goes. The list
+    // isn't read again, which would take away the pages after the first.
+    const wanted = this.#state.query.trim().toLowerCase();
+    if (!editing) this.#set({ rows: this.#state.rows.filter(row => row.key !== key || row.memory.content.toLowerCase().includes(wanted)) });
   }
 
   type(key: number, draft: string): void {
@@ -284,7 +287,7 @@ export class Memories {
       if (this.#state.rows.some(one => one.key !== key && one.memory.id === memory.id && (one.editing || one.busy)))
         return this.#set({ rows: this.#state.rows.filter(one => one.key !== key) });
       this.#set({ rows: this.#state.rows.filter(one => one.key === key || one.memory.id !== memory.id) });
-      return this.#change(key, { memory, draft: null, busy: false });
+      return this.#change(key, { memory, draft: null, stale: false, busy: false });
     }
     // As when it was forgotten in a task.
     this.#change(key, { busy: false, editing: true, stale: true, note: "This had changed since, so Skink couldn’t save your words." });
