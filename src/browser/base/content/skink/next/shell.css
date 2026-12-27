@@ -2547,20 +2547,23 @@
       line-height: 21px;
     }
 
-    /* A page above the list: its box is all that says so. */
+    /* A page above the list: its box is all that says so. First, as in the bar
+       under a page, and away from the words and Go. */
     & [data-testid="add"] .skink-close-page {
       top: 9px;
-      right: 6px;
+      right: auto;
+      left: 6px;
       width: 44px;
       height: 44px;
     }
 
     & [data-testid="add"]:has(.skink-close-page) {
-      padding-inline-end: 54px;
+      padding-inline: 54px 9px;
     }
 
     & [data-testid="add"]:has(.skink-close-page) .skink-address {
-      right: 54px;
+      left: 54px;
+      right: 16px;
     }
 
     & .skink-address {
