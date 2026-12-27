@@ -531,12 +531,23 @@ function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: 
   );
 }
 
+/* Characters that draw nothing, move text about or break a line unasked.
+ * Emoji are matched first: some of these join and style them. */
+const unseen = new RegExp(
+  "(\\p{RGI_Emoji})|(?!\\n)[\\p{Cc}\\p{Cf}\\p{Co}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}]", "gv");
+
+/** Those characters written out as \uXXXX, so what's read is what gets sent. */
+function visible(text: string) {
+  return text.replace(unseen, (found, emoji) => emoji ? found
+    : found.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+}
+
 /** Keep ordinary text readable, but distinguish e.g. false from "false"
  * and a list from text that looks like one. */
 function siteValue(value: unknown) {
   if (typeof value !== "string" || value.trim() !== value || !Number.isNaN(Number(value)) ||
-      ["true", "false", "null"].includes(value) || /^["{\[]/.test(value)) {
-    return JSON.stringify(value);
+      ["true", "false", "null"].includes(value) || /^["{\[]/.test(value) || visible(value) !== value) {
+    return visible(JSON.stringify(value));
   }
   return value;
 }
@@ -558,7 +569,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
         <p className="skink-share-what">The site decides what happens next.</p>
       </div>
       {fields && fields.length > 0 && (
-        <dl className="skink-site-values" data-scrolls="" tabIndex={0}>
+        <dl className="skink-site-values" data-scrolls="" tabIndex={0} aria-label="Everything Skink wants to send">
           {fields.map(([key, value]) => (
             <Fragment key={key}>
               <dt><bdi>{siteValue(key)}</bdi></dt>
@@ -567,7 +578,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
           ))}
         </dl>
       )}
-      {!fields && input !== undefined && <pre className="skink-permission-input">{JSON.stringify(input, null, 2)}</pre>}
+      {!fields && input !== undefined && <pre className="skink-permission-input">{visible(JSON.stringify(input, null, 2))}</pre>}
     </div>
   );
 }

@@ -11907,21 +11907,40 @@ class UINext(unittest.TestCase):
         self.assertNotIn("This pays for something.", text)
         self.assertIn("The site decides what happens next.", text)
         self.assertNotIn("It could book", text)
-        # innerText is there while the panel is still fading in, or covered:
-        # the person must be able to see the question and its buttons.
-        self.wait(lambda: m.execute_script("""
-            return ['.skink-permission p', '[data-testid=permission-allow]'].every(selector => {
-                const el = document.querySelector(selector), r = el.getBoundingClientRect();
-                for (let at = el; at; at = at.parentElement)
-                    if (getComputedStyle(at).opacity !== '1' || getComputedStyle(at).visibility !== 'visible') return false;
-                const x = r.left + Math.min(8, r.width / 2), y = r.top + r.height / 2;
-                return r.width > 0 && r.height > 0 && r.right <= innerWidth && r.bottom <= innerHeight
-                    && el.contains(document.elementFromPoint(x, y));
-            });
-        """), "the question to be on show")
+        self.question_on_show(m)
         time.sleep(0.6)  # and for the columns to come to rest
         self.screenshot(m, f"{self._testMethodName}-asked")
         return m, text, f"127.0.0.1:{port}"
+
+    def question_on_show(self, m):
+        """innerText is there while the panel is still fading in, or covered:
+        the person must be able to see the question and both answers."""
+        self.wait(lambda: m.execute_script("""
+            const found = ['.skink-permission p', '.skink-permission strong', '[data-testid=permission-allow]',
+                           '[data-testid=permission-deny]'].map(s => [...document.querySelectorAll(s)]);
+            return found.every(list => list.length) && found.flat().every(el => {
+                for (let at = el; at; at = at.parentElement)
+                    if (getComputedStyle(at).opacity !== '1' || getComputedStyle(at).visibility !== 'visible') return false;
+                const rects = [...el.getClientRects()];
+                return rects.length && rects.every(r => r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0
+                    && r.right <= innerWidth && r.bottom <= innerHeight
+                    && [r.left + 3, r.left + r.width / 2, r.right - 3].every(
+                        x => el.contains(document.elementFromPoint(x, r.top + r.height / 2))));
+            });
+        """), "the question to be on show")
+
+    def test_site_question_hidden_characters(self):
+        """What the person reads is what gets sent: nothing invisible, and nothing that moves text about."""
+        family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"
+        values = {"note": "\u200b", "to": "ann\u200b@x.example", "back": "\u202eelpmaxe.live@nna",
+                  "k\u00ady": "soft", "nested": ["a\u2066b\u2028"], "face": family, "lines": "one\ntwo"}
+        m, _, _ = self.site_question(values)
+        self.assertEqual(m.execute_script("""
+            return [...document.querySelectorAll('.skink-permission dl > *')].map(el => el.textContent);
+        """), ["note", r'"\u200b"', "to", r'"ann\u200b@x.example"', "back", r'"\u202eelpmaxe.live@nna"',
+               r'"k\u00ady"', "soft", "nested", r'["a\u2066b\u2028"]', "face", family, "lines", "one\ntwo"])
+        self.assertEqual(m.execute_script("return document.querySelector('.skink-permission dl').getAttribute('aria-label')"),
+                         "Everything Skink wants to send")
 
     def test_permission_prompt_names_the_page(self):
         m, text, site = self.site_question({"places": 2, "confirm_order": True, "note": "true", "options": [2, False]})
@@ -11949,10 +11968,15 @@ class UINext(unittest.TestCase):
         self.wait(lambda: more() == "More below", "notice above the buttons")
         self.wait(lambda: js("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow before scrolling")
         def both_looks(name):
+            inks = set()
             for dark, look in enumerate(("light", "dark")):
                 js("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                self.wait(lambda: js("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), look)
                 time.sleep(0.8)  # for the columns and the panel to come to rest
+                self.question_on_show(m)
+                inks.add(js("return getComputedStyle(document.querySelector('.skink-permission p')).color"))
                 self.screenshot(m, f"{self._testMethodName}-{name}-{look}")
+            self.assertEqual(len(inks), 2, "dark mode changes how the question is drawn")
 
         both_looks("top")
         m.set_window_rect(width=390, height=800)
