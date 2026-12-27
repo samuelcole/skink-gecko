@@ -7043,9 +7043,8 @@ class UINext(unittest.TestCase):
             self.assertGreaterEqual(seen["height"], 44, name)
             self.assertEqual((seen["inside"], seen["onScreen"], seen["ring"], seen["sideways"]), (True, True, True, False), name)
 
-        for dark in (0, 1):
-            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
-            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+        for dark in (False, True):
+            self.look(m, 1280, 800, dark)
             look(f"1280-{'dark' if dark else 'light'}")
         m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', 0)")
         m.execute_script("window.browsingContext.textZoom = 2")
@@ -7083,9 +7082,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=quote]').getBoundingClientRect().height") >= 44, "the passage")
             time.sleep(0.6)
         conversation()
-        for dark in (0, 1):
-            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
-            self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(dark), "the theme")
+        for dark in (False, True):
+            self.look(m, 390, 800, dark)
             look(f"390-{'dark' if dark else 'light'}")
         self.click_passage(m)
         time.sleep(0.6)
