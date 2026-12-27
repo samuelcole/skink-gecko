@@ -105,6 +105,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
     out({ id, result: { stopReason: text ? "end_turn" : "cancelled" } });
   }
 
+  let onLoad: (() => void) | undefined;
   const transport: LineTransport = {
     send(line) {
       const message = JSON.parse(line) as Message;
@@ -116,6 +117,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
           out({ id: message.id, error: failures.shift() });
           return;
         }
+        if (message.method === "session/load") onLoad?.();
         const result = answer(message);
         if (result) out({ id: message.id, result });
       });
@@ -133,6 +135,7 @@ function fakeAgent(seed: Partial<Item>[] = [], model: "loading" | "ready" | "fai
   const list = new TaskList(new AcpClient(transport), "/work", model, askForModel, choice);
   return {
     list, items, suggestions, sent, finish, refused, history,
+    duringLoad: (fn: () => void) => { onLoad = fn; },
     die: () => closed(),
     readSlowly: () => { slowReads = true; },
     failNext(...errors: object[]) {
@@ -589,6 +592,16 @@ test("removing an item waits for another one's run instead of failing", async ()
   finish("ok");
   assert.equal(await removed, true);
   assert.deepEqual(items.map(item => item.text), ["a"]);
+});
+
+test("closing during session load withdraws the hand-back before it can be sent", async () => {
+  const { list, duringLoad, prompts } = fakeAgent([{ text: "a", sessionId: "old" }]);
+  await list.start();
+  duringLoad(() => list.closedPage("i1"));
+  const back = list.handBack("i1");
+  await settle();
+  assert.deepEqual(prompts(), []);
+  await back;
 });
 
 test("closing the last page cancels a waiting hand-back but keeps an ordinary reply", async () => {

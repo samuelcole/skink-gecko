@@ -202,6 +202,7 @@ export class TaskList {
   #asks: { sessionId: string; status: Item["status"] } | null = null;
   /** What an item's last turn was sent, if it failed or was stopped. */
   #unanswered = new Map<string, FollowUp>();
+  #activeHandBack: string | null = null;
   #words: string | null = null; // of the turn under way, a task's own as well
   // The number of the model that's chosen now. What's sent belongs to the one
   // chosen then, however long it waits and whichever agent runs it.
@@ -787,8 +788,12 @@ export class TaskList {
   }
 
   closedPage(id: string): void {
-    if (this.#tickets.get(id)?.text === HAND_BACK ||
-        this.#modelWaitingEntries.some(entry => entry.id === id && entry.followUp === HAND_BACK)) this.stop(id);
+    const retry = this.#unanswered.get(id) === HAND_BACK;
+    const withdrawn = (words?: FollowUp) => words === HAND_BACK || (retry && words === AGAIN);
+    if (withdrawn(this.#tickets.get(id)?.text) ||
+        this.#modelWaitingEntries.some(entry => entry.id === id && withdrawn(entry.followUp))) this.stop(id);
+    if (retry) this.#unanswered.delete(id);
+    if (this.#activeHandBack === id) this.#activeHandBack = null;
     this.conversation(id)?.forgetHandBack();
   }
 
@@ -932,6 +937,7 @@ export class TaskList {
     const retry = followUp === AGAIN; // before resolving the unanswered words
     let unopened = ""; // the words, if `again` couldn't know them yet
     if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
+    this.#activeHandBack = followUp === HAND_BACK ? id : null;
     const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
     this.#sending = typeof followUp === "string" ? { id, text: followUp } : null;
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: id, unseen: this.#state.unseen.filter(other => other !== id) });
@@ -953,7 +959,7 @@ export class TaskList {
       }
       const sessionId = item.sessionId ?? (await this.#newSession(id));
       if (this.#bound !== sessionId) await this.#load(sessionId);
-      if (this.#stopped) return;
+      if (this.#stopped || (handBack && this.#activeHandBack !== id)) return;
       if (followUp === AGAIN) {
         // After a restart the conversation says what was sent last. The first
         // is the task's own text, which may have been edited since.
@@ -982,9 +988,11 @@ export class TaskList {
     });
     // Words that never reached the agent go back in the box instead.
     if (prompted || followUp === undefined || typeof followUp === "symbol" || followUp === GO_ON) {
-      if (followUp !== undefined && (!ran || this.#stopped)) this.#unanswered.set(id, followUp);
+      if (followUp !== undefined && (!ran || this.#stopped) &&
+          (followUp !== HAND_BACK || this.#activeHandBack === id)) this.#unanswered.set(id, followUp);
       else this.#unanswered.delete(id);
     }
+    this.#activeHandBack = null;
     this.#kept.delete(id);
     this.#sending = null;
     const answered = ran && !this.#stopped && this.#state.open !== id && !!this.#item(id);
