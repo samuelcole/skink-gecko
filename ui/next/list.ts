@@ -136,6 +136,7 @@ function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): 
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
     }
+    if (error.reason === "context_too_long") return "That was too much for the AI to read at once. Try asking for less.";
     if (error.reason === "turn_failed") return "This didn't work. Try again.";
   }
   return error instanceof Error ? error.message : String(error);

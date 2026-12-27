@@ -753,6 +753,7 @@ test("a service that said no is named, and marked as not worth trying again", as
   list.ai = "ChatGPT";
   assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
+  assert.deepEqual(await refuse("context_too_long"), ["That was too much for the AI to read at once. Try asking for less.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.
   await refuse("model_refused");

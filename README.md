@@ -8,6 +8,8 @@ This repo holds only Skink's changes. A build fetches a pinned Firefox release, 
 
 Skink opens to your to-do list, with a few suggestions the first time. Type something and press Enter, or start a suggestion. The first time, Skink asks where its AI should run: Otari, on this computer or ChatGPT. The box you type in names the choice, at its bottom left, and a press on the name changes it.
 
+When a conversation gets too long for the AI, Skink can leave earlier messages out of the request. They stay in your task. If the latest question and its page results still won’t fit, try asking for less at once.
+
 After a restart, an older task may have to wait for Skink to finish answering in another task. The conversation says it’s still opening until its messages appear.
 
 If a button changes before Skink can press it, Skink may look again and try again. When that works, open the steps under the answer to see the failed try. If the retry fails, the failure stays in view.
