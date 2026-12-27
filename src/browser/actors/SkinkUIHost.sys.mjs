@@ -1714,15 +1714,16 @@ export function connect(window) {
   // turn that uses its account is running, for that turn's route.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    // `asked` is what the key it came with is for: none for the agent's own.
+    // `asked` is the turn whose key it came with: none for the agent's own.
+    // One that's running allows only what is asked for it.
     return ChatGPT.start((account, asked) => {
-      const usable = route => route?.provider === "ChatGPT" && route.account === account && (!asked || route.model === asked.model);
-      const running = turns.values().find(turn => turn.sent && usable(turn.route));
+      const usable = route => route?.provider === "ChatGPT" && route.account === account;
+      const running = turns.values().find(turn => turn.sent && usable(turn.route) && turn === asked);
       if (running) return running.route;
       // Between messages, the agent may still ask what to remember of the
       // last, as long as ChatGPT is what's chosen and the yes is for this
       // account. Nothing more goes online once this computer's AI is chosen.
-      const last = asked ?? chatGPTRoutes.get(account);
+      const last = asked?.route ?? chatGPTRoutes.get(account);
       return usable(last) && defaultRoute?.provider === "ChatGPT" && agreedToUse(last) ? last : null;
     });
   }
@@ -1730,6 +1731,10 @@ export function connect(window) {
   // The account's one service for this agent. Several tasks can need it at
   // once, and only one can have its port.
   async function chatGPTFor(account, liveProc) {
+    // What the caller knows of the account can be from before another took its
+    // place, and that one may be answering.
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    check((await ChatGPT.accounts()).some(one => one.active && one.id === account) && proc === liveProc);
     for (const id of chatGPT.keys()) if (id !== account) endChatGPT(id);
     if (!chatGPT.has(account)) {
       const startings = chatGPTStarting;
@@ -1964,7 +1969,7 @@ export function connect(window) {
       mine.byDefault = !record || record.byDefault;
       if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model) ||
-          (several && route.provider === "ChatGPT")) {
+          route.provider === "ChatGPT") {
         method = "_skink/prompt";
         if (route.provider === "Local") {
           if (!localVerified) await verifyLocalModel();
@@ -1976,8 +1981,8 @@ export function connect(window) {
         } else {
           const service = await chatGPTFor(route.account, liveProc);
           current();
-          // Its key says which model.
-          params.route = service.forRoute(route);
+          // Its key says which model, and which turn.
+          params.route = service.forTurn(mine);
         }
       }
       current();

@@ -15922,6 +15922,102 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         time.sleep(8)
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_task_still_at_chatgpt_says_nothing_for_another(self):
+        self.check_chatgpt_says_nothing_for_another({"skink.tasks.several": True})
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_message_still_at_chatgpt_says_nothing_for_the_one_before(self):
+        self.check_chatgpt_says_nothing_for_another({})
+
+    def check_chatgpt_says_nothing_for_another(self, prefs) -> None:
+        """One task is done, and another still has ChatGPT's answer coming, when
+        this computer's AI is chosen. That answer goes on, but ChatGPT isn't
+        asked what to remember of the first."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in", extra_prefs=prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        service = next(self.data_root.rglob("python3.12"))
+        service.with_name("starting").touch()
+        service.with_name("slow").unlink()
+        self.wait_agent_ready(m)
+        self.judging_chatgpt(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+        self.say_and_wait(m, "I like birch spoons.")
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            window.answering = null;
+            ChatGPT.fetch = (url, options) => {
+                if (!String(url).endsWith("/responses") || options.body.includes("Worth keeping?") || !options.body.includes("hold on")) return real(url, options);
+                window.answering = "open";
+                return Promise.resolve(new Response(new ReadableStream({start(controller) {
+                    options.signal.addEventListener("abort", () => { window.answering = "aborted"; controller.error(new Error("Stopped")); });
+                }})));
+            };
+        """)
+        self.add_item(m, "Name a tree, and hold on.")
+        self.wait(lambda: m.execute_script("return window.answering"), "the second task to be at ChatGPT", timeout=30)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "ChatGPT" not in self.model_line(m), "this computer's AI to be chosen", timeout=30)
+        m.execute_script("window.judgeFails = false; window.sent = 0")
+        self.let_memory_start()
+        self.wait_memory(m, "installed", 60)
+        time.sleep(8)
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
+        self.assertEqual(m.execute_script("return window.answering"), "open")
+
+    def test_an_account_seen_too_late_ends_nothing(self):
+        """A conversation of one ChatGPT account looks it up, and learns only
+        after another account has taken its place and is answering."""
+        m = self.run_app(ui_next=True, extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.mode = "ok";
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")
+        server = self.stand_in()
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        first, second = self.new_session(m), self.new_session(m)
+        route = lambda session: m.execute_async_script("""
+            const [session, done] = arguments;
+            const {onlineRoute, saveChatRoute} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            onlineRoute({provider: "ChatGPT", model: "second"}).then(route => { saveChatRoute(session, route); done(); });
+        """, script_args=[session])
+        route(first)
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const real = ChatGPT.accounts, {promise, resolve} = Promise.withResolvers();
+            window.learns = resolve;
+            ChatGPT.accounts = async () => {
+              ChatGPT.accounts = real;
+              const seen = await real.call(ChatGPT);
+              window.looked = true;
+              await promise;
+              return seen;
+            };
+        """)
+        late = self.say(m, first, "From the first account")
+        self.wait(lambda: m.execute_script("return !!window.looked"), "the lookup")
+        self.use_chatgpt_account(m, "oaiapp_second", "second@example.org")
+        route(second)
+        fixture = 'const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");'
+        m.execute_script(fixture + 'fixture.mode = "stream"')
+        self.say(m, second, "From the second account")
+        sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
+        self.wait(lambda: "From the second account" in sent(), "ChatGPT to have it")
+        m.execute_script("window.learns()")
+        self.assertIn("error", late())
+        time.sleep(2)
+        self.assertFalse(m.execute_script(fixture + "return !!fixture.stopped"), "the second account's answer was ended")
+        self.assertNotIn("From the first account", sent())
+
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_a_sign_out_that_fails_changes_nothing(self):
         m = self.chatgpt_answered_before_memory()

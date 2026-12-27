@@ -40,8 +40,8 @@ const { serveResponses } = await import("./services/responses.js");
 /** ChatGPT answers each request only when the test says so. */
 function service() {
   const sent = [];
-  const made = serveResponses({ id: "one", model: "usual" }, async (body, signal, route) => {
-    const one = { signal, route, over: false };
+  const made = serveResponses({ id: "one", model: "usual" }, async (body, signal, turn) => {
+    const one = { signal, turn, over: false };
     const upstream = new ReadableStream({
       start(controller) {
         one.say = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
@@ -72,15 +72,14 @@ const done = one => {
   one.say({ type: "response.completed", response: { output: [] } });
 };
 
-test("a route has one key for its account and model, which outlives the turn", async () => {
+test("each turn has a key of its own, with its model, which outlives it", async () => {
   const { made, sent, ask } = service();
-  const [small, large, again] = ["small", "large", "small"].map(model => made.forRoute({ model }));
+  const [small, large, again] = ["small", "large", "small"].map(model => made.forTurn({ route: { model } }));
   assert.deepEqual([small.model, small.account, large.model], ["small", "one", "large"]);
-  assert.equal(again.key, small.key, "a later turn, or memory after this one, asks with the same");
-  assert.equal(new Set([small.key, large.key, made.gateway.key]).size, 3);
+  assert.equal(new Set([small.key, large.key, again.key, made.gateway.key]).size, 4);
   assert.equal(made.gateway.account, "one");
   const pending = [small, large, small].map(route => ask(undefined, route.key));
-  assert.deepEqual(sent.map(one => one.route.model), ["small", "large", "small"]);
+  assert.deepEqual(sent.map(one => one.turn.route.model), ["small", "large", "small"]);
   // Stop closes the agent's side of its own request, and no other's.
   pending[0].out.gone = true;
   beat();
@@ -94,7 +93,7 @@ test("a route has one key for its account and model, which outlives the turn", a
 
 test("signing out ends every request and each route's key, for good", async () => {
   const { made, sent, ask } = service();
-  const old = made.forRoute({ model: "small" });
+  const old = made.forTurn({ route: { model: "small" } });
   const pending = [ask(undefined, old.key), ask()];
   made.revoke();
   await Promise.all(pending.map(one => one.finished));
@@ -102,7 +101,7 @@ test("signing out ends every request and each route's key, for good", async () =
   assert.equal(ask(undefined, old.key).status, 403);
   assert.equal(sent.length, 2);
   // The same account can sign in again while the agent runs.
-  const next = made.forRoute({ model: "small" });
+  const next = made.forTurn({ route: { model: "small" } });
   assert.notEqual(next.key, old.key);
   assert.equal(ask(undefined, old.key).status, 403, "what was asked before it still can't");
   const after = ask(undefined, next.key);

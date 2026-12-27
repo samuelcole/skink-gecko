@@ -104,10 +104,9 @@ export function serveResponses(account, send) {
   // Each route, including the agent's default, can have a memory request
   // open while a message is being answered.
   const uses = new Map();
-  const routes = new Map(); // by model, what forRoute() gave
-  const newKey = route => {
+  const newKey = turn => {
     const key = randomBytes(32).toString("base64url");
-    uses.set("Bearer " + key, {route, active:new Set()});
+    uses.set("Bearer " + key, {turn, active:new Set()});
     return key;
   };
   const key = newKey(null);
@@ -160,7 +159,7 @@ export function serveResponses(account, send) {
       if (wait) frame.retryAfter = wait;
       write("data: " + JSON.stringify(frame) + "\n\n");
     };
-    send(asked, controller.signal, use.route).then(async response => {
+    send(asked, controller.signal, use.turn).then(async response => {
       if (response.ok) return stream(response, write, resetIdle, fail);
       if (response.status === 400) return fail(400, await inputTooLong(response.body));
       response.body?.cancel().catch(() => {});
@@ -187,20 +186,17 @@ export function serveResponses(account, send) {
   return {
     port, label: account.label, modelName: account.modelName,
     gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key, account:account.id},
-    // For this account with this model. Memory can ask about a message after
-    // its turn, so the key lasts until revoke() or close(), not the turn's end.
-    forRoute(route) {
-      if (!routes.has(route.model)) {
-        routes.set(route.model, {api:"http://127.0.0.1:" + port + path, model:route.model, key:newKey(route), account:account.id});
-      }
-      return routes.get(route.model);
+    // For one turn, with the model of its route. Its key tells what is asked
+    // for it from what is asked for another. Memory can ask about its message
+    // later, so the key lasts until revoke() or close(), not the turn's end.
+    forTurn(turn) {
+      return {api:"http://127.0.0.1:" + port + path, model:turn.route.model, key:newKey(turn), account:account.id};
     },
     // Signed out. The agent may still run, on another provider, and the same
     // account can sign in again, with new keys.
     revoke() {
       for (const use of uses.values()) end(use);
-      for (const {key} of routes.values()) uses.delete("Bearer " + key);
-      routes.clear();
+      for (const [key, use] of uses) if (use !== own) uses.delete(key);
     },
     cancel() { end(own); },
     close() {
