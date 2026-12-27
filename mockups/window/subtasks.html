@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subtasks · Skink</title>
+<link rel="stylesheet" href="window.css">
+<style>
+  body { width:100vw; height:100dvh }
+  .side { width:33%; padding:0 24px 0 12px; overflow:auto }
+  .row { padding-right:52px; margin-bottom:5px }
+  .child { margin-left:24px; padding-right:8px }
+  .child + .row:not(.child) { margin-top:24px }
+  .row .second { height:auto; min-height:18px }
+  .row .receipt { margin-top:4px; color:var(--ink); font-size:13px }
+  .receipt button { margin-left:10px }
+  .row .acts { align-items:center; gap:16px }
+  .row .controls,.more,.choose,.mobile-add { display:none }
+  .child:has(+ .child:not(.editing)) .choose,.child + .child .choose { display:block }
+  .row:is(:hover,:focus-within,.hover) .controls { display:flex }
+  .row:is(:hover,:focus-within,.hover) .controls + .result { display:none }
+  .plus { position:absolute; top:1px; right:2px; width:44px; height:44px; text-align:center; font:20px system-ui; color:var(--ink); visibility:hidden }
+  .row:is(.on,.hover,:hover,:focus-within) .plus { visibility:visible }
+  .row.hover,.row:hover { background:var(--press) }
+  .openchat .talk { left:calc(33% + 48px); top:64px; width:min(800px, 67% - 96px) }
+  .openchat .said { padding-top:60px; overflow:auto }
+  .openchat .entry { color:var(--ink) }
+  .openchat .q { margin-bottom:22px }
+  .source { text-decoration:underline; text-underline-offset:3px }
+  .decision { margin-top:32px }
+  .decision .acts { margin-top:10px; font-size:14px }
+  .composer { display:flex; align-items:center; padding-right:16px }
+  .composer .field { flex:1; height:56px }
+  .new { position:absolute; left:44px; top:50px }
+  .openchat .side { top:92px }
+  .manual .side { inset:27% auto 12px 50%; transform:translateX(-50%); width:min(760px,94%); padding:0; font-size:16px; color:var(--ink) }
+  .manual .row { padding:10px 52px 10px 42px; line-height:22px }
+  .manual .child { margin-left:32px; padding-right:12px }
+  .manual .tick { left:16px; top:14px }
+  .manual .plus { top:7px }
+  .manual .second { font-size:13px; line-height:18px; color:var(--quiet) }
+  .start { position:absolute; width:min(760px,94%); left:50%; transform:translateX(-50%); bottom:calc(73% + 16px); border-radius:12px; border:1px solid var(--field-line); background:var(--type); padding:20px 24px; font:32px/40px Georgia,serif; letter-spacing:-.025em }
+  .editing { background:var(--press) }
+  .editing input[type=text] { width:100%; background:none; font:inherit; color:var(--ink); border:0; border-bottom:2px solid var(--ink); outline:none }
+  .row .controls button { color:var(--ink) }
+  .side .row:focus-visible { outline-offset:-2px }
+  .editing .acts { margin-top:6px; font-size:13px }
+  .editing .save { font-weight:600; margin-left:auto }
+  @media (any-pointer:coarse), (max-width:899px) {
+    .manual .plus { display:none }
+    .manual .mobile-add { display:block }
+    .manual .side { inset:12px 12px 110px; width:auto; transform:none }
+    .manual .row { padding-left:48px }
+    .manual .child { margin-left:18px }
+    .manual .tick { top:16px }
+    .start { bottom:12px; font-size:25px; padding:12px 16px }
+    .lights { display:none }
+    .row button { min-width:44px; min-height:44px }
+    .manual .row:not(.expanded) .controls { display:none }
+    .manual .row.expanded .controls { display:flex }
+    .manual .row.expanded .result { display:none }
+    .manual .more { display:block; position:absolute; right:2px; top:0; text-align:center }
+    .manual .row { padding:10px 48px 4px 48px }
+    .manual .row.child { padding-right:48px }
+    .manual .row.editing { padding-right:12px }
+    .manual .tick { top:14px }
+    .manual .plus { top:0 }
+    .editing input[type=text] { min-height:44px }
+    .manual .editing .tick { top:25px }
+    .row .acts { gap:10px }
+  }
+  @media (max-width:899px) {
+    .openchat .side,.openchat .new,.ai { display:none }
+    .openchat .talk { inset:0; width:100%; padding:12px }
+  }
+</style>
+<body>
+<!-- Still drawings. Left/right to turn the page. The plus also previews entry. -->
+<div class="lights"><i></i><i></i><i></i></div>
+<script>
+const frames = ['compare','chosen','trip','write','saved','choose','kept'];
+const index = Math.max(0,frames.indexOf(location.hash.slice(1)));
+const manual = index >= 2;
+const chosen = index === 1 || index === 6;
+const listings = [
+  ['14 Main St.', '$1,550 · Heat costs extra'],
+  ['26 Oak Lane', '$1,480 · Heat included'],
+  ['9 Lake Ave.', '$1,510 · Heat included'],
+  ['72 Pine St.', '$1,450 · Heat unknown']
+];
+function row(title, result = '', style = '') {
+  const closed = style.includes('done');
+  const child = style.includes('child');
+  const option = child && !chosen;
+  return `<div class="row ${style}" tabindex="0">
+    <i class="tick"></i><p>${title}</p>
+    <div class="second">${closed ? 'Completed' : `
+      <div class="acts controls"><button>Edit</button>${option ? '<button class="choose">Choose</button>' : ''}${child ? '' : '<button class="mobile-add">Add subtask</button>'}</div>
+      <div class="result">${result}</div>`}</div>
+    ${style.includes('receipt-row') ? '<div class="receipt">Completed 14 Main St. and 9 Lake Ave. <button class="source" onclick="location.hash=\'choose\'">Undo</button></div>' : ''}
+    ${manual ? '<button class="more" aria-label="More actions" onclick="this.closest(\'.row\').classList.toggle(\'expanded\')">···</button>' : ''}
+    ${child || closed ? '' : '<button class="plus" aria-label="Add subtask" title="Add subtask">+</button>'}
+  </div>`;
+}
+const apartmentList = row('Find me an apartment', chosen ? 'You chose 26 Oak Lane' : '4 apartments', 'on') +
+  listings.map(([title, result], i) => row(title, result, chosen && i !== 1 ? 'child done' : 'child')).join('');
+const byHand = row('Find an apartment', chosen ? 'You chose 26 Oak Lane' : '', chosen ? 'receipt-row' : '') +
+  listings.slice(0,3).map(([title],i) => row(title, '', i === 1 ? (chosen ? 'child' : 'child hover') : (chosen ? 'child done' : 'child'))).join('');
+const tripList = row('Plan my trip to Miami', '', index === 2 ? 'hover' : index === 4 ? 'expanded' : '') +
+  row('Book a flight', '', 'child') + (index === 4 ? row('Find a hotel near the beach', '', 'child') : '');
+const conversation = `<button class="new">New task</button><div class="ai">On this Mac</div>
+  <div class="talk"><div class="said"><div class="entry">
+    <p class="q">Find me an apartment under $1,600 a month with heat included.</p>
+    <p class="a"><span class="source">26 Oak Lane</span> is the cheapest confirmed match at $1,480 a month. <span class="source">9 Lake Ave.</span> also includes heat and costs $30 more.</p>
+    <p class="a"><span class="source">14 Main St.</span> charges extra for heat. <span class="source">72 Pine St.</span> is $1,450, but the listing doesn’t say who pays for heat.</p>
+    <div class="note">elm.example</div>
+    ${chosen ? `<div class="decision"><p class="q">Let’s go with Oak Lane.</p><p class="a">You chose 26 Oak Lane.</p>
+      <div class="acts">Completed 14 Main St., 9 Lake Ave. and 72 Pine St. <button class="source" onclick="location.hash='compare'">Undo</button></div></div>` : ''}
+  </div></div>
+  <div class="composer"><div class="field"></div><svg width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M12 12c0 -4 6 -3 6 1c0 7 -12 7 -12 -1c0 -10 16 -10 16 1c0 12 -20 12 -20 -1C2 5 7 2 12 2"/></svg></div>
+  <button>Complete</button></div>`;
+document.body.className = manual ? 'manual' : 'openchat';
+document.body.insertAdjacentHTML('beforeend', `<div class="side">
+  ${index >= 5 ? byHand : manual ? tripList : apartmentList}${row('Return library books')}${row('Repair the bike light')}
+</div>${manual ? '<div class="start">What’s next?</div>' : conversation}`);
+function add(button) {
+  if (document.querySelector('.editing')) return;
+  let last = button.closest('.row');
+  last.classList.remove('hover','expanded');
+  while (last.nextElementSibling?.classList.contains('child')) last = last.nextElementSibling;
+  last.insertAdjacentHTML('afterend', `<form class="row child editing"><i class="tick"></i>
+    <input type="text" aria-label="Subtask" required>
+    <div class="acts"><button class="save">Add</button><button type="button">Cancel</button></div></form>`);
+  const form = last.nextElementSibling;
+  const field = form.querySelector('input');
+  field.focus();
+  function close() { form.remove(); button.closest('.row').focus(); }
+  form.querySelector('[type=button]').onclick = close;
+  form.onkeydown = event => { if (event.key === 'Escape') close(); };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!field.value.trim()) return;
+    form.insertAdjacentHTML('afterend', row('', '', 'child'));
+    form.nextElementSibling.querySelector('p').textContent = field.value;
+    close();
+  };
+
+}
+for (const button of document.querySelectorAll('.plus,.mobile-add')) button.onclick = () => add(button);
+if (index === 5) document.querySelector('.hover .choose').onclick = () => location.hash = 'kept';
+if (index === 3) {
+  add(document.querySelector('.plus'));
+  document.querySelector('.editing input').value = 'Find a hotel near the beach';
+}
+window.onhashchange = () => location.reload();
+window.onkeydown = event => {
+  if (event.target.closest('form') && index !== 3) return;
+  const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+  if (delta) location.hash = frames[(index + delta + frames.length) % frames.length];
+};
+</script>
+</body>
+</html>
