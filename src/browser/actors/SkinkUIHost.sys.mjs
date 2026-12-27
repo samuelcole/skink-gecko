@@ -1696,9 +1696,10 @@ export function connect(window) {
     return ChatGPT.start(account => {
       if (turn?.route?.provider === "ChatGPT" && turn.route.account === account) return turn.route;
       // Between messages, the agent may still ask what to remember of the
-      // last, as long as the person's yes is for this account.
+      // last, as long as ChatGPT is what's chosen and the yes is for this
+      // account. Nothing more goes online once this computer's AI is chosen.
       const last = chatGPTRoutes.get(account);
-      return last && agreedToUse(last) ? last : null;
+      return last && defaultRoute?.provider === "ChatGPT" && agreedToUse(last) ? last : null;
     });
   }
 
@@ -2376,11 +2377,12 @@ export function connect(window) {
     endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const leaving = { account: id };
     try {
-      if (provider === "ChatGPT") ChatGPT.leaving.add(id); // before anything is waited for
+      if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
       return await endSignIn(provider, id);
     } finally {
-      ChatGPT.leaving.delete(id);
+      ChatGPT.leaving.delete(leaving);
       signingOut = null;
       ended.resolve();
     }

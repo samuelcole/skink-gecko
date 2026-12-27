@@ -79,7 +79,8 @@ function update(fn, signal) {
 }
 
 export const ChatGPT = {
-  // Accounts being signed out, from any window: nothing more is sent with them.
+  // One entry for each sign-out under way, {account}, from any window. Nothing
+  // more is sent with that account.
   leaving: new Set(),
   fetch: (url, options) => fetch(url, options),
   // `here` opens it in Skink's own window instead.
@@ -151,7 +152,8 @@ export const ChatGPT = {
     return saved;
   },
   async signOut(id) {
-    ChatGPT.leaving.add(id);
+    const leaving = {account:id};
+    ChatGPT.leaving.add(leaving);
     return update(async data => {
       const account = data.accounts.find(a => a.id === id);
       requireValue(account?.tokens);
@@ -172,7 +174,7 @@ export const ChatGPT = {
       delete account.tokens;
       if (data.active === id) delete data.active;
       return revoked;
-    }).finally(() => ChatGPT.leaving.delete(id));
+    }).finally(() => ChatGPT.leaving.delete(leaving));
   },
   async models(account) {
     const {active} = await read();
@@ -189,7 +191,8 @@ export const ChatGPT = {
     const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
       const allowed = () => {
         const route = currentRoute(account.id);
-        requireValue(route?.provider === "ChatGPT" && route.account === account.id && !ChatGPT.leaving.has(account.id));
+        requireValue(route?.provider === "ChatGPT" && route.account === account.id &&
+          ![...ChatGPT.leaving].some(leaving => leaving.account === account.id));
         return route;
       };
       allowed();

@@ -15579,10 +15579,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_signing_out_ends_it_at_once(self):
         self.check_signing_out_stops_it(early=True)
 
-    @unittest.skipUnless(MAC, "needs a Mac")
-    def test_signing_out_in_another_window_ends_it_here(self):
-        """OpenAI takes its time to answer the sign-out, and the account's
-        token is still good."""
+    def check_signing_out_elsewhere(self, twice) -> None:
+        """OpenAI takes its time to answer a sign-out in another window, and the
+        account's token is still good. twice: one here fails meanwhile."""
         m = self.chatgpt_answered_before_memory()
         self.connect(m)
         m.execute_script("""
@@ -15599,14 +15598,57 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const [done] = arguments;
             ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs").ChatGPT.accounts().then(all => done(all.find(a => a.active).id));
         """)
+        if twice:
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
         ended = self.request(m, "settings.signOut", "ChatGPT", account)
         self.wait(lambda: m.execute_script("return window.revoking"), "the sign-out to be on its way")
+        if twice:
+            m.execute_script("""
+                const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), accounts = ChatGPT.accounts;
+                window.failed = false;
+                ChatGPT.accounts = async () => { ChatGPT.accounts = accounts; window.failed = true; throw new Error("locked"); };
+            """)
+            self.real_click(m, "[data-testid=settings-chatgpt] button")
+            self.wait(lambda: m.execute_script("return window.failed") and self.setting(m, "chatgpt")[2] != "Signing out…", "the second one to fail", timeout=30)
         self.let_memory_start()
         self.wait_memory(m, "installed", 60)
         time.sleep(6)
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
         m.execute_script("letRevoke()")
         self.assertIn(ended()["value"]["outcome"], ("revoked", "unrevoked"))
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_in_another_window_ends_it_here(self):
+        self.check_signing_out_elsewhere(twice=False)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_a_second_sign_out_that_fails_does_not_undo_the_first(self):
+        self.check_signing_out_elsewhere(twice=True)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_chatgpt_is_asked_nothing_once_this_computer_is_chosen(self):
+        """Nothing more goes online then, not even about what ChatGPT was told."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        service = next(self.data_root.rglob("python3.12"))
+        service.with_name("starting").touch()
+        service.with_name("slow").unlink()
+        self.wait_agent_ready(m)
+        self.judging_chatgpt(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+        self.say_and_wait(m, "I like birch spoons.")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "ChatGPT" not in self.model_line(m), "this computer's AI to be chosen", timeout=30)
+        m.execute_script("window.judgeFails = false; window.sent = 0")
+        self.assertEqual(self.judged(m), [])
+        self.let_memory_start()
+        self.wait_memory(m, "installed", 60)
+        time.sleep(8)
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_a_sign_out_that_fails_changes_nothing(self):
