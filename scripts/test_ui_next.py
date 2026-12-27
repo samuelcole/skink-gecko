@@ -16280,7 +16280,25 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 script_args=[page]), [], f"nothing is cut off at {width}")
             self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
         m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
-        m.set_window_rect(width=1280, height=820)
+        for width in (390, 1280):
+            m.set_window_rect(width=width, height=820)
+            m.execute_script("window.browsingContext.textZoom = 2")
+            time.sleep(0.5)
+            self.screenshot(m, f"{self._testMethodName}-{width}-double")
+            clipped = m.execute_script("""
+                const row = document.querySelector('[data-testid=memory]');
+                return [...row.querySelectorAll('p, div > span, button')].filter(el => {
+                  if (!el.textContent || !el.getClientRects().length) return false;
+                  const range = document.createRange();
+                  range.selectNodeContents(el);
+                  const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
+                  return text.left < box.left - 1 || text.right > box.right + 1 ||
+                    text.bottom > row.nextElementSibling.getBoundingClientRect().top + 1 ||
+                    (el.localName === 'span' && text.height > box.height + 1);
+                }).map(el => el.textContent);
+            """)
+            self.assertEqual(clipped, [], f"memory text at double size, {width}px wide")
+        m.execute_script("window.browsingContext.textZoom = 1")
 
         m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
         self.real_type(m, "[data-testid=memory-more]", Keys.ENTER)
@@ -16419,14 +16437,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         open_list()
         self.assertEqual([rows()[0], rows()[1][0]], [["The side door is 4417.", only], "I like wool hats."])
         self.assertTrue(rows()[1][1].startswith("You said this on "), rows())
-        self.assertIn("except that Otari only gets what’s been checked for passwords", intro())
+        self.assertIn("What Skink remembers is stored on this Mac. When it's relevant, Skink can send it to the online AI you choose.", intro())
         for width in (1280, 390):
             m.set_window_rect(width=width, height=820)
             time.sleep(0.5)
             self.screenshot(m, f"{self._testMethodName}-{width}")
         m.set_window_rect(width=1280, height=820)
         edit("The side door has a password.")
-        self.assertEqual(rows()[0][1], only, "nobody could say it's safe")
+        self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
         edit("The side door sticks in winter.")
         self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
         edit("The side door has a password.")

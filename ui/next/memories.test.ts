@@ -67,8 +67,8 @@ test("new words are shown at once, in the same row, and saved under a new id", a
   const row = key(1);
   memories.edit(row);
   const saving = memories.save(row, "  Other words ");
-  assert.deepEqual([state().rows[1]!.draft, state().rows[1]!.busy, state().rows[1]!.editing], ["Other words", true, false]);
-  answer({ ...said("9", "Other words"), checked: undefined });
+  assert.deepEqual([state().rows[1]!.draft, state().rows[1]!.busy, state().rows[1]!.editing], ["  Other words ", true, false]);
+  answer({ ...said("9", "  Other words "), checked: undefined });
   await saving;
   assert.deepEqual([state().rows[1]!.key, state().rows[1]!.memory.id, state().rows[1]!.busy], [row, "9", false]);
 });
@@ -106,7 +106,7 @@ test("nothing is sent for no words, the same words or too many", async () => {
   const { memories, state, key } = setup({ edit: async () => assert.fail("sent") });
   memories.open();
   await settled();
-  for (const words of ["", "  ", " Memory 1 "]) {
+  for (const words of ["", "  ", "Memory 1"]) {
     memories.edit(key(0));
     await memories.save(key(0), words);
     assert.deepEqual([state().rows[0]!.memory.content, state().rows[0]!.editing], ["Memory 1", false]);
@@ -114,6 +114,20 @@ test("nothing is sent for no words, the same words or too many", async () => {
   memories.edit(key(0));
   await memories.save(key(0), "x".repeat(MEMORY_LIMIT + 1));
   assert.ok(state().rows[0]!.editing && state().rows[0]!.note.startsWith("That’s too long."));
+});
+
+test("a longer memory is shown whole, and stays as it was until new words fit", async () => {
+  const { memories, words, state, key, seen } = setup();
+  const long = "x".repeat(MEMORY_LIMIT + 500);
+  seen.all[0]!.memory.content = long;
+  memories.open();
+  await settled();
+  assert.equal(words()[0], long);
+  memories.edit(key(0));
+  await memories.save(key(0), `${long}y`);
+  assert.ok(state().rows[0]!.note.startsWith("That’s too long. 1,000 characters"));
+  memories.edit(key(0), false);
+  assert.deepEqual([words()[0], seen.all[0]!.shown], [long, true]);
 });
 
 test("characters are counted as skink-memory counts them", async () => {
@@ -308,6 +322,18 @@ test("the same words that were said in a task aren't taken for the saved ones", 
   assert.deepEqual([state().rows[1]!.memory.id, state().rows[1]!.note], ["2", "Skink couldn’t save this. Try again."]);
 });
 
+test("a save that failed isn't taken for another memory with the same words", async () => {
+  const { memories, state, key, seen } = setup({ edit: async () => { throw new Error("no answer"); } });
+  const other = said("6", "Other words");
+  other.provenance = { ...other.provenance!, chat_id: "settings" };
+  seen.all.push({ memory: other, shown: true });
+  memories.open();
+  await settled();
+  memories.edit(key(1));
+  await memories.save(key(1), "Other words");
+  assert.deepEqual([state().rows[1]!.memory.id, state().rows[1]!.note], ["2", "Skink couldn’t save this. Try again."]);
+});
+
 test("an answer that comes after the list closed brings nothing back", async () => {
   let answer = () => {};
   const wait = new Promise<void>(resolve => { answer = resolve; });
@@ -413,5 +439,8 @@ test("a line says where a memory is from, or that the AI in use isn't given it",
   assert.match(line({ source: "user_turn", at: "2025-12-11T12:00:00Z" }), /2025/);
   assert.equal(line(null), "");
   assert.equal(line({ source: "user_turn", at }, "Otari"), "Only used on this computer");
+  const correction = { ...said("7"), checked: undefined, provenance: { ...said("7").provenance!, chat_id: "settings", at } };
+  assert.equal(memoryLine(correction, "Otari", now), "Only used on this computer");
+  assert.equal(memoryLine({ ...correction, edited: true }, "Otari", now), `You wrote this on ${day}`);
   assert.equal(line({ source: "user_turn", at }, "Otari", true), `You said this on ${day}`);
 });

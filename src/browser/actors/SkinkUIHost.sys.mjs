@@ -76,8 +76,7 @@ function memoryDownload() {
 
 // The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
-// The person's own list, in Settings. An edit can wait for an AI that looks for
-// passwords in it, as long as a message being saved can.
+// The person's own list, in Settings. Edits wait for earlier saves.
 const MEMORY_LIST = ["memory_list", "memory_edit"];
 
 // The agent reads this file once, when it starts. The old UI's setting is the

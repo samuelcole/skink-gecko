@@ -26,7 +26,7 @@ def save():
 
 
 def view(memory):
-    return {key: memory[key] for key in ("id", "content", "provenance", "checked") if key in memory}
+    return {key: memory[key] for key in ("id", "content", "provenance", "checked", "edited") if key in memory}
 
 
 def person_list(name, args, meta):
@@ -45,9 +45,7 @@ def person_list(name, args, meta):
     if args["content"] == memory["content"]:
         return {"memory": view(memory)}
     memory["replaced"] = True
-    # As if an AI had found one.
-    checked = {} if "password" in args["content"] else {"checked": True}
-    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], **checked})
+    memories.append({"id": f"m{len(memories)}", "content": args["content"], "provenance": meta["skink/provenance"], "edited": True})
     save()
     return {"memory": view(memories[-1])}
 

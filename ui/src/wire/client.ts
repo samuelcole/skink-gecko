@@ -158,6 +158,7 @@ export interface Memory {
   provenance?: { source?: string; chat_id?: string; at?: string; site?: string | null } | null;
   /** An AI looked for passwords in it. Online AIs get no others. */
   checked?: true;
+  edited?: true;
 }
 export interface MemoryPage {
   memories: Memory[];

@@ -47,8 +47,9 @@ export interface MemoriesState {
   note: string;
 }
 
-/** skink-memory counts characters as Python does, not as JavaScript does. */
-export const MEMORY_LIMIT = 4000;
+/** The agent skips memories over 1,000 code points. Show older, longer
+ * memories in full but don't save corrections the agent can't use. */
+export const MEMORY_LIMIT = 1000;
 const characters = (text: string) => [...text].length;
 /** The most it looks for at once. */
 const QUERY_LIMIT = 1000;
@@ -57,8 +58,8 @@ const CLOSED: Omit<MemoriesState, "count"> = { open: false, status: "reading", q
 
 /** Where a memory is from, or why the AI in use isn't given it. `online` is the
  * name of that AI, or "" for the one on this computer. */
-export function memoryLine({ provenance, checked }: Memory, online: string, now = new Date()): string {
-  if (online && !checked) return "Only used on this computer";
+export function memoryLine({ provenance, checked, edited }: Memory, online: string, now = new Date()): string {
+  if (online && !checked && !edited) return "Only used on this computer";
   const at = new Date(provenance?.at ?? "");
   if (Number.isNaN(at.getTime())) return "";
   const day = at.toLocaleDateString(undefined, { day: "numeric", month: "long", ...(at.getFullYear() !== now.getFullYear() && { year: "numeric" }) });
@@ -232,9 +233,10 @@ export class Memories {
     }
   }
 
-  /** An edit can be saved though its answer never came. Then these words are in
-   * the list already, written there. */
-  async #written(words: string): Promise<Memory | undefined> {
+  /** An edit can be saved though its answer never came. Then the old memory has
+   * left the list, and these words are in it, written there. */
+  async #written(old: Memory, words: string): Promise<Memory | undefined> {
+    if ((await this.#listed(old).catch(() => null)) !== false) return undefined;
     const found = await this.#find(words, one => one.content === words && one.provenance?.chat_id === "settings").catch(() => null);
     return found && found !== "none" ? found : undefined;
   }
@@ -262,20 +264,17 @@ export class Memories {
     this.#change(key, { draft });
   }
 
-  /** The row says the new words at once: an AI may look for passwords in them
-   * before the answer comes. */
-  async save(key: number, text: string): Promise<void> {
+  async save(key: number, words: string): Promise<void> {
     const row = this.#state.rows.find(one => one.key === key && !one.busy);
-    const words = text.trim();
     if (!row) return;
-    if (!words || words === row.memory.content) return this.edit(key, false);
+    if (!words.trim() || words === row.memory.content) return this.edit(key, false);
     if (characters(words) > MEMORY_LIMIT) return this.#change(key, { draft: words, note: `That’s too long. ${MEMORY_LIMIT.toLocaleString()} characters is the most.` });
     const saving = { ...row, busy: true, editing: false, note: "", draft: words };
     const failed = { busy: false, editing: true, note: "Skink couldn’t save this. Try again." };
     this.#change(key, saving);
     // undefined when it failed, null when the old one had changed or gone.
     const answer = await this.#host.edit(row.memory.id, words).catch(() => undefined);
-    const memory = answer ?? (await this.#written(words)) ?? answer;
+    const memory = answer ?? (await this.#written(row.memory, words)) ?? answer;
     if (!this.#state.rows.some(one => one.key === key)) {
       // The list closed. What was typed is there the next time.
       if (memory !== undefined) return;
