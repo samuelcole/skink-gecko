@@ -17196,6 +17196,54 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.add_item(m, "say dan")
         self.wait(lambda: any("say dan" in r["body"] for r in server.requests), "dan to go without a question", 30)
 
+    def test_only_the_task_that_lost_its_ai_ends(self):
+        """Two tasks at work. One reads its page, for a look, and meanwhile its
+        AI turns out to store what it's sent. That task ends, can go on after a
+        yes, and the other never notices."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.run_item(m, "visit ann")
+        self.wait(lambda: "ann" in server.thinking, "ann at work", 60)
+        self.let_go(server, "ann")
+        self.wait(lambda: "For ann: ann keeps herons." in self.conversation(m, "ann"), "ann's answer", 30)
+        self.add_item(m, "hold bob")
+        self.wait(lambda: "bob" in server.thinking, "bob at work", 30)
+        self.conversation(m, "ann")
+        look = "[data-testid=conversation] [data-testid=look]"
+        self.wait(lambda: m.execute_script("const b = document.querySelector(arguments[0]); return !!b && !b.disabled", script_args=[look]), "the offer to look")
+        time.sleep(0.6)  # a press right after the work ends was meant for Stop
+        m.execute_script("""
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage"), real = actor.sendQuery;
+            const { promise, resolve } = Promise.withResolvers();
+            window.readOn = resolve;
+            actor.sendQuery = async function (name, ...rest) {
+              if (name !== "Skink:Read") return real.call(this, name, ...rest);
+              delete this.sendQuery;
+              window.reading = true;
+              await promise;
+              return real.call(this, name, ...rest);
+            };
+        """)
+        before = len(server.requests)
+        self.real_click(m, look)
+        self.wait(lambda: m.execute_script("return !!window.reading"), "the page to be read")
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+            window.readOn();
+        """)
+        self.wait(lambda: "Not sent" in (self.row(m, "ann")["status"] or ""), "ann to say it wasn't sent", 20)
+        self.assertEqual(len(server.requests), before, "ann's page went to an AI that may store it")
+        self.assertIn("bob", server.thinking)
+        # It has ended: the next message is taken, and asks.
+        self.real_type(m, "[data-testid=composer-input]", "say ann" + Keys.ENTER)
+        self.wait(lambda: "This AI may store" in (self.question(m) or ""), "ann to ask", 20)
+        self.accept_storage_warning(m)
+        self.wait(lambda: "For ann: done." in self.conversation(m, "ann"), "ann's next answer", 30)
+        self.assertIn("bob", server.thinking)
+        self.let_go(server, "bob")
+        self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
+
     def test_a_press_as_another_task_is_opened(self):
         """After Allow, opening another task must neither cancel the press
         nor send it to the newly opened page."""
