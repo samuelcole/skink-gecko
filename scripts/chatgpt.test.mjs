@@ -241,6 +241,32 @@ test("a sign-in clears an earlier mark", async () => {
   assert.equal((await ChatGPT.accounts()).find(a => a.id === account.id).refused, false);
 });
 
+test("only the exact input length code crosses the ChatGPT bridge", async () => {
+  const account = await freshAccount();
+  const route = { provider: "ChatGPT", account: account.id, model: "gpt-fixture" };
+  const service = await ChatGPT.start(() => route);
+  const server = instances.at(-1);
+  const handle = server.handlers.get("/" + account.id + "/chat/completions");
+  const headers = { Host: "127.0.0.1:" + server.identity.primaryPort, Authorization: "Bearer " + service.gateway.key };
+  const error = { code: "context_length_exceeded", message: "private detail" };
+  const length = {error: "ChatGPT unavailable", status: 400, code: error.code};
+  const generic = {error: "ChatGPT unavailable", status: 400};
+  for (const [reply, expected] of [
+    [new Response(JSON.stringify({error}), {status: 400}), length],
+    [new Response(`data: ${JSON.stringify({type: "response.failed", response: {error}})}\n\n`), length],
+    [new Response(`data: ${JSON.stringify({type: "error", ...error})}\n\n`), length],
+    [new Response(JSON.stringify({error: {message: error.code}}), {status: 400}), generic],
+    [new Response(JSON.stringify({error}), {status: 429}), {...generic, status: 429}],
+  ]) {
+    ChatGPT.fetch = async () => reply;
+    const out = [];
+    await new Promise(finish => handle({ method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
+      bodyInputStream: new TextEncoder().encode(JSON.stringify({ messages: [{ role: "user", content: "hi" }] })) },
+      { processAsync() {}, setHeader() {}, finish, bodyOutputStream: out }));
+    assert.deepEqual(JSON.parse(out.join("").slice(5)), expected);
+  }
+});
+
 test("only a 401 from /responses marks the account", async () => {
   for (const [status, failOnce] of [[429, false], [401, false], [401, true]]) {
     const account = await freshAccount();

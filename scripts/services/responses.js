@@ -22,7 +22,31 @@ function input({messages, tools = []}, model) {
     tools:tools.map(t => ({...t.function, type:"function", strict:false}))};
 }
 
-async function stream(response, write, resetIdle) {
+const TOO_LONG = "context_length_exceeded";
+
+// Read only a small, complete validation error. No service text crosses
+// the bridge, even if it echoes a prompt or a credential.
+async function inputTooLong(body) {
+  if (!body) return false;
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", {fatal:true});
+  let text = "", size = 0;
+  try {
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode())?.error?.code === TOO_LONG;
+      size += value.byteLength;
+      if (size > 4096) return false;
+      text += decoder.decode(value, {stream:true});
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+async function stream(response, write, resetIdle, fail) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -50,6 +74,9 @@ async function stream(response, write, resetIdle) {
           chunk({}, calls.length ? "tool_calls" : "stop");
           write("data: [DONE]\n\n");
           return;
+        } else if ((event.type === "response.failed" && event.response?.error?.code === TOO_LONG) ||
+                   (event.type === "error" && event.code === TOO_LONG)) {
+          return fail(400, true);
         } else if (["response.failed", "response.incomplete", "error"].includes(event.type)) {
           throw new Error("ChatGPT did not complete this turn");
         }
@@ -108,14 +135,16 @@ export function serveResponses(account, send) {
       }
     }, 1000);
     // A heartbeat may already have committed HTTP 200. Send just the
-    // refusal status, never OpenAI's response body, in the error frame.
-    const fail = status => {
+    // refusal status and the one recognized input error in the frame.
+    const fail = (status, tooLong = false) => {
       const frame = {error:"ChatGPT unavailable"};
+      if (tooLong) frame.code = TOO_LONG;
       if (Number.isInteger(status) && status >= 400 && status < 500) frame.status = status;
       write("data: " + JSON.stringify(frame) + "\n\n");
     };
-    send(asked, controller.signal).then(response => {
-      if (response.ok) return stream(response, write, resetIdle);
+    send(asked, controller.signal).then(async response => {
+      if (response.ok) return stream(response, write, resetIdle, fail);
+      if (response.status === 400) return fail(400, await inputTooLong(response.body));
       response.body?.cancel().catch(() => {});
       fail(response.status);
     }).catch(error => {
