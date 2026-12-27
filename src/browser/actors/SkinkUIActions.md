@@ -405,7 +405,7 @@ is `{channel, type, text}`.
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
-| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
+| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
