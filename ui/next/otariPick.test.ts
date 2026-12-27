@@ -183,6 +183,24 @@ test("a pick whose mark still holds is looked at on its own, and kept", async ()
   assert.deepEqual(asked.map(a => a.url), [API + "/models", API + "/catalog/models/" + LARGE]);
 });
 
+test("a lost mark holds an explicit conversation during and after a replacement search", async () => {
+  saved = PINNED;
+  const route = await onlineRoute({ provider: "Otari", destination: API, model: "mistral:mistral-large-4", name: LARGE });
+  const seen: boolean[] = [];
+  server({ [LARGE]: [offering(route.model, false)], [GLM]: [offering("nebius:glm", true)] }, () => seen.push(mayKeep(route)));
+  const next = await pickAgain(globalThis);
+  assert.equal(next.model, "nebius:glm");
+  assert.deepEqual([seen.at(-1), mayKeep(route)], [true, true]);
+  useModelAnyway(route);
+  assert.equal(mayKeep(route), false);
+  assert.equal(JSON.parse(saved).model, next.model, "consenting to the earlier model doesn't restore it");
+});
+
+test("an explicit conversation needn't have a default Otari model", () => {
+  saved = "";
+  assert.equal(mayKeep({ provider: "Otari", destination: API, model: FIRST }), false);
+});
+
 test("a mark that's gone, or a model that is, moves Skink to another that's marked", async () => {
   const glm = { [GLM]: [offering("nebius:zai-org/GLM-5.3", true)] };
   for (const models of [{ [LARGE]: [offering("mistral:mistral-large-4", false)], ...glm }, { [LARGE]: [], ...glm }, glm]) {
