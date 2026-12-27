@@ -1294,6 +1294,10 @@
       font-size: 13px;
     }
 
+    & .skink-may-store {
+      padding-inline: 52px;
+    }
+
     & .skink-row-memory {
       padding: 8px 54px 8px 52px;
       font-size: 14px;
@@ -2188,6 +2192,28 @@
   font-weight: 500;
 }
 
+/* A message is held until this is answered. */
+.skink-rows > .skink-may-store,
+.skink-permission .skink-may-store {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+/* In line with the rows' words, with as much room on the right. */
+.skink-rows > .skink-may-store {
+  padding-inline: 32px;
+}
+#skink-choice-unmarked {
+  margin: 0;
+  font: 17px / 24px var(--serif);
+  color: var(--needs-you);
+}
+#skink-choice-unsure {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--needs-you);
+  overflow-wrap: anywhere;
+}
 .skink-choice-server label {
   display: block;
   font-size: 14px;
@@ -2474,6 +2500,10 @@
       min-height: 30px;
       margin-block-start: 8px;
       font-size: 13px;
+    }
+
+    & .skink-rows > .skink-may-store {
+      padding-inline: 50px;
     }
 
     & .skink-row-memory {
