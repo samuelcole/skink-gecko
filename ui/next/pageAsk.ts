@@ -159,10 +159,8 @@ const keyName = (key: string) => KEYS[key] ?? key;
  * from the next. */
 const under = (step: AskedStep): Part[] => (step.under && !step.near ? ["under ", { quote: step.under }] : []);
 
-/** PLACEHOLDER words, pending the maintainer: the entry a step chooses, with
- * its own optgroup named beside it when it has one, as "from", since "under"
- * already names the heading above the list. Kept in one place so the wording
- * is easy to change. */
+/** The entry a step chooses, with its own optgroup beside it when it has one:
+ * "from", since "under" already names the heading above the list. */
 const chosen = (step: AskedStep): Part[] => [{ quote: step.option }, ...(step.group ? [" from ", { quote: step.group }] : [])];
 
 /** One step on its own, as a sentence. */
