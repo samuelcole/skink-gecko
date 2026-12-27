@@ -1980,7 +1980,8 @@ export function connect(window) {
     if (turn) return refuse("Skink is still working on something else.");
     const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion,
-      unsaved: addresses.get(params.sessionId)?.close }; // a close from before it
+      // A close from before it. A look leaves no offer of its own: it repeats the last.
+      unsaved: params._meta.skinkLook ? null : addresses.get(params.sessionId)?.close };
     delete params.closeVersion; // local to this window, not an agent field
     tellHolder();
     const { choice } = params;

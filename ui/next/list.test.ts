@@ -621,7 +621,7 @@ test("closing the last page cancels a waiting hand-back but keeps an ordinary re
 
 for (const loading of [false, true]) {
   test(`closing the last page keeps a follow-up behind a waiting hand-back${loading ? " while the model loads" : ""}`, async () => {
-    const { list, finish, prompts } = fakeAgent([{ text: "a", sessionId: "s1" }, { text: "b" }], loading ? "loading" : undefined);
+    const { list, finish, prompts, sent } = fakeAgent([{ text: "a", sessionId: "s9" }, { text: "b" }], loading ? "loading" : undefined);
     await list.start();
     const returned: string[] = [];
     list.returned = (_id, text) => { returned.push(text); };
@@ -636,6 +636,7 @@ for (const loading of [false, true]) {
     finish("ok");
     await settle();
     assert.deepEqual([prompts(), returned], [["b", "something else"], []]);
+    assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.sessionId), ["s1", "s9"]);
     finish("done");
     await settle();
     assert.deepEqual([list.getSnapshot().running, list.getSnapshot().next], [null, {}]);

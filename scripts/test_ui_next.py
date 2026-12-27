@@ -506,6 +506,13 @@ while True:
         if not resumed:
             update({"sessionUpdate": "user_message_chunk", "content": p["prompt"][0]})
             task(status="running")
+        if p.get("_meta", {}).get("skinkLook") and os.path.exists(data + "/offer"):
+            # As the real agent does, a look repeats what was left before it.
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Looked."},
+                    "_meta": {"skink": {"handBack": {"doing": "Opening the next one"}}}})
+            task(status="idle", stopReason="end_turn")
+            out(id=turn, result={"stopReason": "end_turn"})
+            continue
         if text == "Read all the pages":
             task(status="failed", stopReason="context_too_long")
             out(id=turn, error={"code": -32603, "message": "Unsupported or failed agent request",
@@ -7170,7 +7177,7 @@ class UINext(unittest.TestCase):
 
     def start_close_page(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "draft.html").write_text("<!doctype html><title>Draft</title><textarea></textarea>")
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title><p>Write to us.</p><textarea></textarea>")
         url = self.pages_server(folder).rstrip("/") + "/draft.html"
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         (self.data_root / "go").touch()
@@ -7256,6 +7263,30 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, "history.pushState(null, '', '?later')")
         self.wait(lambda: (saved() or "").endswith("?later"), "the next page to be saved", 5)
         self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
+
+    def test_close_page_saved_late_after_a_look(self):
+        """A look only repeats the offer from before the close, so the close still withdraws it."""
+        m = self.close_with_save_errors(99)
+        url = json.loads((self.data_root / "items.json").read_text())[0]["page"]
+        self.real_type(m, "[data-testid=composer-input]", f"say [that page]({url})" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text] .skink-link') && !document.querySelector('[data-testid=item-stop]')"), "a link to a page", 20)
+        (self.data_root / "offer").touch()
+        self.real_click(m, "[data-testid=turn-text] .skink-link")
+        self.wait(lambda: m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            return b?.currentURI.spec === arguments[0] && !b.webProgress.isLoadingDocument && !!document.querySelector('[data-testid=look]');
+        """, [url]), "a page to look at", 20)
+        self.columns_settled(m)
+        time.sleep(1)  # a press just after a turn ends isn't taken
+        self.real_click(m, "[data-testid=look]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "the offer again", 20)
+        attempts = self.data_root / "close-attempts"
+        told = attempts.stat().st_size
+        (self.data_root / "fail-close").write_text("0")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "history.pushState(null, '', '?later')")
+        self.wait(lambda: (json.loads((self.data_root / "items.json").read_text())[0].get("page") or "").endswith("?later"), "the page to be saved", 5)
+        self.assertGreater(attempts.stat().st_size, told, "the person's own close was never told")
 
     def test_close_page_key(self):
         m = self.start_close_page()
