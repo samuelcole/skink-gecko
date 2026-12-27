@@ -18137,8 +18137,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
                 self.screenshot(m, self._testMethodName)
             self.assertTrue(unchanged(), "opening the chooser changed the saved choice")
             self.assertEqual(requests(), first)
-            if not removed:
-                self.assertTrue(matches)
+            self.assertTrue(matches)
             if cancel:
                 if cancel == 'escape':
                     self.real_type(m, "[data-testid=choice-server]", Keys.ESCAPE)
@@ -18158,7 +18157,6 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             request = chat.requests[1]
             self.assertEqual(urlsplit(request['path']).path, '/v1/oauth/apps/authorize')
             self.assertTrue(request['key'] is None)
-            self.assertTrue(matches)
             self.wait(lambda: any(r['path'] == '/v1/models' for r in chat.requests), 'the replacement sign-in')
             self.assertFalse(any(r['path'].startswith('/api/') for r in chat.requests))
             return
