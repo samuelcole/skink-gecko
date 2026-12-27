@@ -32,10 +32,18 @@ test("what must ask runs only with its own yes", () => {
 
 test("nothing is typed into a private field, whoever said yes", () => {
   const secret = { ...plain, role: "textbox", secret: true };
-  for (const step of [{ do: "type", text: "x" }, ...["Space", "Backspace", "Delete"].map(key => ({ do: "press", key }))]) {
+  for (const step of [{ do: "type", text: "x" }, ...["Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].map(key => ({ do: "press", key }))]) {
     for (const yes of [true, false]) assert.equal(refusal(step, secret, yes), "private");
   }
   assert.equal(refusal({ do: "press", key: "Tab" }, secret, false), "");
+});
+
+test("an arrow moves a list only until it's a card's", () => {
+  const month = { ...plain, role: "combobox", name: "Expiry month" }, down = { do: "press", key: "ArrowDown" };
+  assert.equal(refusal(down, month, true), "");
+  // It became one while the question was up: that isn't what they said yes to, and a yes wouldn't do.
+  assert.ok(!same({ ...month, secret: true }, month));
+  assert.equal(refusal(down, { ...month, secret: true }, true), "private");
 });
 
 test("a malformed step does nothing", () => {
@@ -84,7 +92,8 @@ test("the question says what a button shows, when its label says something else"
   assert.equal(named("Next", "Next"), "Next");
   assert.equal(named("Close dialog", "\u00d7"), "Close dialog", "a sign isn't words");
   assert.ok(named("Show details ".repeat(60), "Buy for $40").startsWith("Buy for $40 ("), "a long label can't push it out");
-  assert.equal(named("Add Moss and Stone to your list", "Add"), "Add Moss and Stone to your list");
+  assert.equal(named("Add Moss and Stone to your list", "Add"), "Add (Add Moss and Stone to your list)");
+  assert.equal(named("Don't pay", "Pay"), "Pay (Don't pay)", "a label with the same words in it can say the opposite");
   assert.equal(named("Menu", ""), "Menu");
   assert.equal(named("Search", "typed words", { localName: "textarea" }), "Search", "what's in a field isn't its name");
   assert.ok(named("Open", "x".repeat(500)).length <= 256);
@@ -139,6 +148,7 @@ test("a label is named with what it presses", () => {
   const box = () => ({ localName: "input", type: "checkbox", closest: () => null });
   assert.equal(shown(label(box()), { accName: "Remember me", more: { control: "Remember me" } }).name, "Remember me");
   assert.equal(shown(label(box()), { accName: "Remember me", more: { control: "Delete account" } }).name, "Remember me (Delete account)");
+  assert.equal(shown(label(box()), { accName: "Remember me", more: { control: "Me" } }).name, "Remember me (Me)", "also when its words are in the label");
 });
 
 test("a field is named by the label people see", () => {

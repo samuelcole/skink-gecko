@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, HandBack, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, HandBack, Passage, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -27,15 +27,21 @@ export interface ToolCallView {
   left?: boolean;
   /** What a call that does several things has done so far, in order. */
   steps?: StepPart[];
+  /** The page's own words that it marked. */
+  passage?: Passage;
 }
 
 export interface TurnView {
   question: string;
+  /** The person typed the question. Absent if that isn't known. */
+  typed?: true;
   text: string;
   toolCalls: ToolCallView[];
   stopReason?: string;
   /** The answer left a step to the person, and it can be taken up again. */
   handBack?: HandBack;
+  /** The answer was cut short, and the person can ask for the rest. */
+  goOn?: true;
 }
 
 export interface TaskView {
@@ -109,9 +115,9 @@ function withLastTurnStopReason(turns: TurnView[], stopReason: string): TurnView
 function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
   switch (update.sessionUpdate) {
     case "user_message_chunk":
-      return applyChunk(view, update.content, appendUserChunk);
+      return applyChunk(view, update.content, (turns, text) => appendUserChunk(turns, text, update._meta?.skink?.typed === true));
     case "agent_message_chunk":
-      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink?.handBack));
+      return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink));
     case "tool_call":
       return { ...view, turns: appendToolCall(view.turns, update.toolCallId, update.title, update.kind, update.status, update._meta?.skink?.step) };
     case "tool_call_update": {
@@ -157,16 +163,18 @@ function turnIsOpenForQuestion(turn: TurnView): boolean {
   return turn.text.length === 0 && turn.toolCalls.length === 0 && turn.stopReason === undefined;
 }
 
-function appendUserChunk(turns: TurnView[], text: string): TurnView[] {
+function appendUserChunk(turns: TurnView[], text: string, typed: boolean): TurnView[] {
   const last = turns[turns.length - 1];
-  if (!last || !turnIsOpenForQuestion(last)) return [...turns, { ...emptyTurn(), question: text }];
+  if (!last || !turnIsOpenForQuestion(last)) return [...turns, { ...emptyTurn(), question: text, ...(typed ? { typed } : {}) }];
   const copy = turns.slice();
-  copy[copy.length - 1] = { ...last, question: last.question + text };
+  const { typed: before, ...rest } = last;
+  // All of it was typed, or it counts as not typed.
+  copy[copy.length - 1] = { ...rest, question: last.question + text, ...(before && typed ? { typed } : {}) };
   return copy;
 }
 
-function appendAgentChunk(turns: TurnView[], text: string, handBack?: HandBack): TurnView[] {
-  const offer = handBack ? { handBack } : {};
+function appendAgentChunk(turns: TurnView[], text: string, meta?: { handBack?: HandBack; goOn?: boolean }): TurnView[] {
+  const offer = { ...(meta?.handBack ? { handBack: meta.handBack } : {}), ...(meta?.goOn ? { goOn: true as const } : {}) };
   if (turns.length === 0) return [{ ...emptyTurn(), text, ...offer }];
   const last = turns[turns.length - 1]!;
   const copy = turns.slice();
@@ -223,7 +231,7 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  { permission, step, left, steps }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } = {},
+  { permission, step, left, steps, passage }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
@@ -232,5 +240,17 @@ function applyToolCallUpdate(
     ...(step !== undefined ? { step } : {}),
     ...(left === true ? { left } : {}),
     ...(steps !== undefined ? { steps } : {}),
+    ...(passage !== undefined ? { passage } : {}),
   }));
+}
+
+/** The passages an answer pointed at, in order, each shown once: a call that
+ * was tried again can mark the same words. */
+export function turnPassages(turn: TurnView): Passage[] {
+  const seen = new Map<string, Passage>();
+  for (const { passage } of turn.toolCalls) {
+    const key = passage && JSON.stringify([passage.text, passage.site, passage.url]);
+    if (key && !seen.has(key)) seen.set(key, passage);
+  }
+  return [...seen.values()];
 }

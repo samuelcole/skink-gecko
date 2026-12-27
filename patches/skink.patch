@@ -542,3 +542,59 @@ diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/
    <key>NSSupportsAutomaticGraphicsSwitching</key>
    <true/>
    <key>NSRequiresAquaSystemAppearance</key>
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+index b3ceb31..d259799 100644
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -3318,8 +3318,22 @@ with only_when(target_is_android):
+                 return "unknown"
+ 
+ 
+-@depends("MOZ_APP_DISPLAYNAME", mangled_username)
+-def moz_app_displayname(value, username):
++# Skink: the name people see on a Mac. The app's file and its helpers' bundle IDs
++# keep the branding's name, which updates and macOS know them by.
++option(env="SKINK_DISPLAY_NAME", nargs=1, help="Name shown to people")
++
++
++@depends("MOZ_APP_DISPLAYNAME")
++def skink_file_name(value):
++    if value:
++        return value[0]
++
++
++@depends("MOZ_APP_DISPLAYNAME", mangled_username, "SKINK_DISPLAY_NAME")
++def moz_app_displayname(value, username, shown):
++    if shown:
++        return shown[0]
++
+     if not value:
+         return
+ 
+@@ -3967,7 +3981,7 @@ with only_when(target_is_osx):
+         help="Prefix for the mac bundle name",
+     )
+ 
+-    @depends(moz_app_displayname, "--with-macbundlename-prefix", moz_debug)
++    @depends(skink_file_name, "--with-macbundlename-prefix", moz_debug)
+     def mac_bundle_name(moz_app_displayname, mac_bundle_name_prefix, moz_debug):
+         suffix = "Debug" if moz_debug else ""
+         prefix = mac_bundle_name_prefix[0] if mac_bundle_name_prefix else ""
+@@ -4012,7 +4026,7 @@ with only_when(target_is_osx):
+ 
+     # Generate a lower case string with no spaces to be used as the bundle ID
+     # for the EME helper .app of the form org.mozilla.<executable-name>.
+-    @depends(moz_app_displayname, moz_eme_process_name, "--with-distribution-id")
++    @depends(skink_file_name, moz_eme_process_name, "--with-distribution-id")
+     def moz_eme_process_bundle_id(app_displayname, eme_process_name, distribution_id):
+         if not app_displayname:
+             return
+@@ -4046,7 +4060,7 @@ with only_when(target_is_osx):
+ 
+     # Generate a lower case string with no spaces to be used as the bundle ID
+     # for the GPU helper .app of the form org.mozilla.<executable-name>.
+-    @depends(moz_app_displayname, moz_gpu_process_name, "--with-distribution-id")
++    @depends(skink_file_name, moz_gpu_process_name, "--with-distribution-id")
+     def moz_gpu_process_bundle_id(app_displayname, gpu_process_name, distribution_id):
+         if not app_displayname:
+             return

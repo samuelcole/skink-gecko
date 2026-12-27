@@ -3,7 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The one button at the end of the reply, and Skink's place in it. It sends
-// what you wrote, stops Skink, or gives Skink the page back. Its right end and
+// what you wrote, stops Skink, gives Skink the page back, or has it look at the
+// page. Its right end and
 // the spiral never move; it opens to the left when there's a word (shell.css).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -22,6 +23,7 @@ export function WorkButton({
   testId,
   onStop,
   onHandBack,
+  onLook,
   onGone,
 }: {
   /** "waiting": started, but Skink isn't on it (it's queued, or it asked
@@ -41,12 +43,14 @@ export function WorkButton({
   onStop: () => void;
   /** With nothing to send, and something Skink left when you took the page. */
   onHandBack?: () => void;
+  /** With nothing to send or hand back, and a page open. */
+  onLook?: () => void;
   /** It can't be pressed any more while it has the keyboard, which needs
    * another place. */
   onGone: () => void;
 }) {
   const busy = state !== "idle";
-  const now = sendable ? "send" : busy ? (asking ? "rest" : "stop") : onHandBack ? "back" : "rest";
+  const now = sendable ? "send" : busy ? (asking ? "rest" : "stop") : onHandBack ? "back" : onLook ? "look" : "rest";
   // It doesn't change under a finger. Let go, and it's what it is by then.
   const [held, setHeld] = useState<typeof now | null>(null);
   const does = held ?? now;
@@ -76,14 +80,14 @@ export function WorkButton({
     <button
       ref={buttonRef}
       type={does === "send" || does === "rest" ? "submit" : "button"}
-      data-testid={{ stop: "item-stop", send: testId, back: "hand-back", rest: testId }[does]}
+      data-testid={{ stop: "item-stop", send: testId, back: "hand-back", look: "look", rest: testId }[does]}
       className="skink-work"
       data-does={does}
       data-thinks={thinks || undefined}
       data-asking={asking || undefined}
       disabled={does === "rest"}
-      aria-label={{ stop: "Stop", send: "Send", back: "Hand back the page", rest: "Send" }[does]}
-      title={does === "back" ? "Hand back the page" : does === "send" && busy ? "Skink answers this next. Escape stops Skink." : undefined}
+      aria-label={{ stop: "Stop", send: "Send", back: "Hand back the page", look: "Look at this page", rest: "Send" }[does]}
+      title={does === "back" ? "Hand back the page" : does === "look" ? "Look at this page" : does === "send" && busy ? "Skink answers this next. Escape stops Skink." : undefined}
       onPointerDown={() => {
         pressedRef.current = now;
         setHeld(now);
@@ -95,6 +99,7 @@ export function WorkButton({
         if (other || performance.now() - changedRef.current < PRESS_GUARD_MS) event.preventDefault();
         else if (does === "stop") onStop();
         else if (does === "back") onHandBack?.();
+        else if (does === "look") onLook?.();
       }}
     >
       <span className="skink-work-words" aria-hidden="true">

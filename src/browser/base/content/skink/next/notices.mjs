@@ -11,10 +11,9 @@
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 
 const SECONDS = 8;
-// Lines at once. A task keeps no more than this about failures, the last of
-// them counting any that follow, and a newer line about anything else pushes an
-// old one out: a page that downloads without end can't fill the window or a queue.
+// Keep room for a timed line even when nobody dismisses a failure.
 const MOST = 3;
+const MAX_FAILURES = MOST - 1;
 
 function html(name, text = "") {
   const element = document.createElementNS("http://www.w3.org/1999/xhtml", name);
@@ -73,7 +72,9 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   }
 
   function update(inFront = Services.focus.activeWindow === window) {
-    const showing = notices.filter(here).slice(0, MOST);
+    // Closed tasks can bring their own failures alongside this task's.
+    let failures = 0;
+    const showing = notices.filter(n => here(n) && (!n.failed || ++failures <= MAX_FAILURES)).slice(0, MOST);
     for (const n of notices) {
       // Out of sight, its time stops, and starts again in full.
       if (!inFront || !showing.includes(n)) {
@@ -101,7 +102,7 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   function add({ task, name, text, failed = false }) {
     const own = notices.filter(n => n.task === task);
     const failures = own.filter(n => n.failed);
-    if (failed && failures.length >= MOST) {
+    if (failed && failures.length >= MAX_FAILURES) {
       const last = failures.at(-1);
       last.more = (last.more ?? 0) + 1;
       last.line?.querySelector("span").replaceChildren(...wordsFor(last));
@@ -120,8 +121,13 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   // Downloads save to the person's download folder, where Firefox would open its downloads panel.
   const pages = new WeakMap(); // each unfinished download's page
   let before; // the downloads already there when the window opened
+  // A download may have no browser we can identify. Keep every page until it stops.
+  const active = new Set();
+  let watching = false;
   const view = {
+    onDownloadRemoved(d) { active.delete(d); },
     onDownloadAdded(d) {
+      if (!d.stopped) active.add(d);
       if (before.has(d)) {
         return;
       }
@@ -129,6 +135,8 @@ export function createNotices({ viewing, focusPage, paneOf }) {
       this.onDownloadChanged(d);
     },
     onDownloadChanged(d) {
+      if (d.stopped) active.delete(d);
+      else active.add(d);
       if (!d.stopped || !pages.has(d)) {
         return;
       }
@@ -146,12 +154,15 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   };
   Downloads.getList(Downloads.ALL).then(async list => {
     before = new Set(await list.getAll());
-    list.addView(view);
+    const ready = list.addView(view);
     window.addEventListener("unload", () => list.removeView(view), { once: true });
+    await ready;
+    watching = true;
   });
 
   return {
     add,
+    downloadsIdle: () => watching && !active.size,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
     adopt(from, task) {
       for (const n of notices) {

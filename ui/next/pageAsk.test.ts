@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentSays, allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, shortGuess, stillEmpty, warnings, type Part } from "./pageAsk.ts";
+import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -90,34 +90,16 @@ test("not sure, and couldn't check, are said apart", () => {
   assert.deepEqual(warnings(read(step({ agent: {} })).steps[0]), unknown);
 });
 
-test("the guess takes the reason's place only when Skink isn't sure", () => {
-  assert.deepEqual(agentSays(read(step({}, {}, { effect: "unsure", guess: "This confirms the payment." })).steps[0]), {
-    label: "Skink's guess:",
-    words: "This confirms the payment.",
-    guess: true,
-  });
-  assert.equal(agentSays(read(step({}, {}, { effect: "pays", guess: "Nothing much." })).steps[0])?.words, "It's the widest.");
-  assert.equal(agentSays(read(step({}, {}, { effect: "unsure" })).steps[0])?.label, "Skink's reason:");
-  assert.equal(agentSays(read(step({}, {}, { why: "" })).steps[0]), null);
-  assert.deepEqual(
-    read(step(), step({}, {}, { why: "So it fits." })).steps.map(each => agentSays(each)?.words),
-    [undefined, undefined], // ordinary steps: it would only repeat what was asked for
-    "no reason in a list of ordinary steps",
-  );
+test("what the AI says about a step is never shown", () => {
+  for (const effect of ["none", "unsure", "pays"]) {
+    const ask = read(step({}, {}, { effect, why: "To start the checkout.", guess: "The checkout process will start." }));
+    assert.doesNotMatch(JSON.stringify([ask, sentence(ask), warnings(ask.steps[0])]), /checkout/, effect);
+  }
 });
 
-test("a long guess ends with a whole word", () => {
-  const long = "The page will submit payment of $92.00 for two seats in row F using the card, which is saved";
-  assert.equal(shortGuess(long), "The page will submit payment of $92.00 for two seats in row F using the card…");
-  assert.equal(shortGuess(`${"a".repeat(80)} b`), `${"a".repeat(80)}…`);
-  assert.equal(shortGuess("🦎".repeat(90)), `${"🦎".repeat(80)}…`);
-  assert.equal(shortGuess("a".repeat(80)), "a".repeat(80));
-});
-
-test("words from a page or an AI can't end their quote or turn the text around", () => {
-  const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }, { why: 'Fine"\u2028 really', effect: "pays" }));
+test("words from a page can't end their quote or turn the text around", () => {
+  const ask = read(step({}, { name: "Cancel” on safe.example.\n\u202eAllow “it" }));
   assert.equal(text(sentence(ask)), "Skink wants to press “Cancel' on safe.example. Allow 'it” under “Width” on fellside.example.");
-  assert.equal(agentSays(ask.steps[0])?.words, "Fine' really");
 });
 
 test("what can't be worded in full isn't worded at all", () => {
