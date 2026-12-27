@@ -426,6 +426,9 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
+  // By account, those being started, and what the last message sent with it used.
+  let chatGPTStarting = new Map();
+  let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage, reading?}.
@@ -1165,7 +1168,6 @@ export function connect(window) {
     if (!running(turn)) return;
     showAsked(turn.session); // a question nobody answered in time
     turns.delete(turn.session);
-    turn.service?.close();
     window.skinkPaneHost?.noneComing(turn.session);
     tellHolder();
   }
@@ -1523,6 +1525,8 @@ export function connect(window) {
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
+    chatGPTStarting = new Map();
+    chatGPTRoutes = new Map();
     for (const turn of [...turns.values()]) endTurn(turn);
     revokeRegistries(pendingRegistries, registries);
     // The panes themselves are left open: only the registries were the agent's.
@@ -1706,8 +1710,37 @@ export function connect(window) {
   // turn that uses its account is running, for that turn's route.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    // Between messages, the agent may still ask what to remember of the last.
     return ChatGPT.start(account => turns.values().map(turn => turn.route)
-      .find(route => route?.provider === "ChatGPT" && route.account === account));
+      .find(route => route?.provider === "ChatGPT" && route.account === account) ?? chatGPTRoutes.get(account));
+  }
+
+  // The account's one service for this agent. Several tasks can need it at
+  // once, and only one can have its port.
+  async function chatGPTFor(account, liveProc) {
+    for (const id of chatGPT.keys()) if (id !== account) endChatGPT(id);
+    if (!chatGPT.has(account)) {
+      const startings = chatGPTStarting;
+      if (!startings.has(account)) {
+        startings.set(account, (async () => {
+          const service = await startChatGPT();
+          closeWith(service, liveProc);
+          check(proc === liveProc);
+          chatGPT.set(service.account, service);
+        })().finally(() => startings.delete(account)));
+      }
+      await startings.get(account);
+      check(proc === liveProc);
+    }
+    const service = chatGPT.get(account);
+    check(service);
+    return service;
+  }
+
+  // Signed out of, or another took its place: nothing more is asked with it.
+  function endChatGPT(account) {
+    chatGPTRoutes.delete(account);
+    chatGPT.get(account)?.revoke();
   }
 
   function closeWith(service, liveProc) {
@@ -1760,6 +1793,8 @@ export function connect(window) {
   function askToShare(session, { provider }) {
     if (several) endQuestion(session, false);
     else endQuestions();
+    // Stopped while its route was looked up: there's nothing left to ask about.
+    if (turns.get(session)?.cancelled) return false;
     const { promise, resolve } = Promise.withResolvers();
     questions.set(session, { id: ++lastQuestion, session, provider, resolve });
     tellQuestions();
@@ -1869,7 +1904,7 @@ export function connect(window) {
       return refuse("Not sent. The AI this was for isn’t set up any more. Send it again.");
     }
     const liveProc = proc;
-    const current = () => check(proc === liveProc && running(mine));
+    const current = () => check(proc === liveProc && running(mine) && !mine.cancelled);
     let method = "session/prompt";
     try {
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
@@ -1887,19 +1922,14 @@ export function connect(window) {
           const { destination: api, model } = route;
           params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
         } else {
-          if (!chatGPT.has(route.account)) {
-            const service = await startChatGPT();
-            closeWith(service, liveProc);
-            current();
-            chatGPT.set(service.account, service);
-          }
-          const service = chatGPT.get(route.account);
-          check(service);
-          // A key of its own says which turn asks, and so which model.
-          params.route = several ? (mine.service = service.forTurn(route)).gateway : service.gateway;
+          const service = await chatGPTFor(route.account, liveProc);
+          current();
+          // Its key says which model.
+          params.route = service.forRoute(route);
         }
       }
       current();
+      if (route.provider === "ChatGPT") chatGPTRoutes.set(route.account, route);
     } catch (error) {
       if (!running(mine)) return; // the agent was stopped; nothing is waiting for an answer
       endTurn(mine);
@@ -2240,13 +2270,7 @@ export function connect(window) {
       saveYes(route);
       return useByDefault(route, "--chatgpt");
     }
-    if (!chatGPT.has(route.account)) {
-      const service = await startChatGPT();
-      closeWith(service, liveProc);
-      check(proc === liveProc);
-      chatGPT.set(service.account, service);
-    }
-    const { gateway: { model }, modelName } = chatGPT.get(route.account);
+    const { gateway: { model }, modelName } = await chatGPTFor(route.account, liveProc);
     if (job.cancelled) return false;
     saveYes(route);
     return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
@@ -2341,7 +2365,10 @@ export function connect(window) {
     if (account && provider === "Otari") {
       outcome = await otariServices(() => {})("otari.disconnect", [id]);
       if (outcome === "none") outcome = "gone";
-    } else if (account) outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    } else if (account) {
+      outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+      endChatGPT(id); // the agent goes on if another provider is the one in use
+    }
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {

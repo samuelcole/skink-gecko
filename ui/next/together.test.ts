@@ -19,7 +19,9 @@ function agent(texts: string[]) {
   const turns = new Map<string, number>(); // chat -> the id of its prompt
   const prompts: Message["params"][] = [];
   const cancelled: string[] = [];
-  const slow = { stops: false }; // true: a stopped turn ends only with end()
+  // stops: a stopped turn ends only with end(). lists: how the list was when
+  // asked, each sent only when the test calls it.
+  const slow = { stops: false, lists: null as (() => void)[] | null };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -75,7 +77,10 @@ function agent(texts: string[]) {
       const message = JSON.parse(line) as Message;
       queueMicrotask(() => {
         const result = answer(message);
-        if (result) out({ id: message.id, result });
+        if (!result) return;
+        const reply = structuredClone(result);
+        if (slow.lists && message.method === "skink/items" && message.params.action === undefined) slow.lists.push(() => out({ id: message.id, result: reply }));
+        else out({ id: message.id, result: reply });
       });
     },
     onLine(handler) {
@@ -103,6 +108,24 @@ test("choosing this computer withdraws the fifth task waiting online", async () 
   await settle();
   assert.deepEqual(cancelled, ["s5"]);
   for (let i = 1; i <= 4; ++i) end(`s${i}`);
+});
+
+test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {
+  const { list, items, cancelled, prompts, slow } = agent(["a"]);
+  await list.start();
+  const lists: (() => void)[] = (slow.lists = []);
+  void list.run("i1");
+  await settle();
+  void list.refresh(); // another task's, which overtakes the one with the new chat
+  await settle();
+  assert.equal(lists.length, 2);
+  lists[0]!();
+  await settle();
+  assert.equal(prompts.length, 1);
+  assert.equal(list.getSnapshot().items![0]!.sessionId, undefined, "the race this is about");
+  list.stop("i1");
+  await settle();
+  assert.deepEqual(cancelled, ["s1"]);
 });
 
 test("a second task starts while the first is at work", async () => {

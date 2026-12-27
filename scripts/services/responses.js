@@ -96,6 +96,7 @@ export function serveResponses(account, send) {
   // Each route, including the agent's default, can have a memory request
   // open while a message is being answered.
   const uses = new Map();
+  const routes = new Map(); // by model, what forRoute() gave
   const newKey = route => {
     const key = randomBytes(32).toString("base64url");
     uses.set("Bearer " + key, {route, active:new Set()});
@@ -175,17 +176,21 @@ export function serveResponses(account, send) {
   const port = server.identity.primaryPort;
   return {
     port, label: account.label, modelName: account.modelName,
-    gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key},
-    // For one turn among several, with its own model, until it's closed.
-    forTurn(route) {
-      const key = newKey(route);
-      return {
-        gateway:{api:"http://127.0.0.1:" + port + path, model:route.model, key},
-        close() {
-          end(uses.get("Bearer " + key));
-          uses.delete("Bearer " + key);
-        },
-      };
+    gateway:{api:"http://127.0.0.1:" + port + path, model:account.model, key, account:account.id},
+    // For this account with this model. Memory can ask about a message after
+    // its turn, so the key lasts until revoke() or close(), not the turn's end.
+    forRoute(route) {
+      if (!routes.has(route.model)) {
+        routes.set(route.model, {api:"http://127.0.0.1:" + port + path, model:route.model, key:newKey(route), account:account.id});
+      }
+      return routes.get(route.model);
+    },
+    // Signed out. The agent may still run, on another provider, and the same
+    // account can sign in again, with new keys.
+    revoke() {
+      for (const use of uses.values()) end(use);
+      for (const {key} of routes.values()) uses.delete("Bearer " + key);
+      routes.clear();
     },
     cancel() { end(own); },
     close() {

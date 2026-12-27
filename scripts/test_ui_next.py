@@ -1018,8 +1018,10 @@ class Errands(StandIn):
     def do_POST(self):
         if "/oauth/" in self.path:
             return super().do_POST()
-        self.keep(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        server, messages = self.server, json.loads(self.server.requests[-1]["body"])["messages"]
+        # Its own body: another task's request can be the last one kept.
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self.keep(body)
+        server, messages = self.server, json.loads(body)["messages"]
         plain = lambda message: message["content"] if isinstance(message["content"], str) else json.dumps(message["content"])
         asked = max(i for i, message in enumerate(messages) if message["role"] == "user")
         task = plain(messages[asked])
@@ -14888,6 +14890,21 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_remembering_leaves_a_chatgpt_answer_alone(self):
         self.check_chatgpt_memory_overlap()
 
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_chatgpt_says_what_to_remember_between_messages(self):
+        """Nothing is being answered when memory gets to ask about the first
+        task. With one task at a time, and with several."""
+        for several in (False, True):
+            with self.subTest(several=several):
+                self.public_prefs = {"skink.tasks.several": several}
+                m = self.chatgpt_while_memory_starts("Name a flower, and hold on.")
+                self.wait(lambda: self.held(m, "hold on"), "ChatGPT to get the message", timeout=30)
+                self.let_chatgpt_say(m, "hold on", "An orchid.")
+                self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the answer to end", timeout=30)
+                self.memory_ready(m)
+                self.assertEqual(self.held(m, "marigold"), [{"aborted": False, "closed": False}])
+                self.quit_app(m)
+
     def check_chatgpt_memory_overlap(self):
         """Skink asks ChatGPT what to remember of one message while it answers
         the next. Neither ends the other, Stop ends only the answer, and signing
@@ -16606,8 +16623,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is
-        stopped, one is completed and one is deleted, and none of that touches
-        the others."""
+        stopped, one is completed while at work and then deleted, and none of
+        that touches the others."""
         m, server, _ = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.run_item(m, "visit ann")
@@ -16641,10 +16658,15 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent === name)
               .querySelector(`[data-testid=${button}]`).click();
         """, script_args=[name, button])
-        press("visit dan", "item-remove")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-delete]')"), "the question about deleting")
-        m.execute_script("document.querySelector('[data-testid=item-delete]').click()")
+        press("visit dan", "item-check")
+        self.point_away(m)
         self.wait(lambda: self.row(m, "dan") is None, "dan to go without waiting for ann", 20)
+        self.assertIn("ann", server.thinking)
+        self.real_type(m, "[data-testid=add-input]", "dan")
+        self.remove_item(m)
+        self.wait(lambda: not m.execute_script(self.FOUND), "dan to be deleted")
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACKSPACE)
         press("visit bob", "item-check")
         self.wait(lambda: self.row(m, "bob") is None or self.row(m, "bob")["state"] == "done", "bob to be completed")
         self.assertIn("ann", server.thinking)
@@ -17415,6 +17437,77 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         # One that no model has seen has nothing to share yet.
         self.assertEqual(self.request(m, "selectChatModel", self.new_session(m), there)(), {"value": "Otari · fixture"})
         self.assertIsNone(self.question(m))
+
+    def test_several_tasks_share_one_chatgpt(self):
+        """Otari is the one in use, and two conversations are ChatGPT's. Both
+        need its service at once, for the first time. Then one is stopped while
+        its account is looked up, and signing out ends only what ChatGPT has."""
+        m = self.run_app(ui_next=True, extra_prefs={"skink.tasks.several": True})
+        self.wait_agent_ready(m)
+        fixture = """
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+        """
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        account = m.execute_async_script(fixture + """
+            const done = arguments[0];
+            fixture.mode = "ok";
+            ChatGPT.connect(null, new AbortController().signal).then(({id}) => done(id), error => done("failed: " + error));
+        """)
+        self.assertNotIn("failed", account)
+        server = self.stand_in()
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        sessions = [self.new_session(m) for _ in range(3)]
+        m.execute_async_script("""
+            const [ours, other, done] = arguments;
+            const {onlineRoute, saveChatRoute} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            onlineRoute({provider: "ChatGPT", model: "second"}).then(route => {
+              for (const session of ours) saveChatRoute(session, route);
+              saveChatRoute(other, {...route, account: "another"});
+              done();
+            });
+        """, script_args=[sessions[:2], sessions[2]])
+        replies = [self.say(m, session, "Name flower " + name) for session, name in zip(sessions, ("one", "two"))]
+        for reply in replies:
+            self.assertIn("result", reply())
+        sent = lambda: m.execute_script(fixture + "return JSON.stringify(fixture.requests)")
+        self.assertIn("flower one", sent())
+        self.assertIn("flower two", sent())
+        self.assertEqual({request["model"] for request in json.loads(sent())}, {"second"})
+        self.assertEqual(server.requests, [], "neither was Otari's")
+
+        # Stopped before its account is known: no question comes up afterwards.
+        m.execute_script(fixture + """
+            const real = ChatGPT.accounts, {promise, resolve} = Promise.withResolvers();
+            window.lookedUp = resolve;
+            ChatGPT.accounts = async () => { window.looking = true; await promise; ChatGPT.accounts = real; return real.call(ChatGPT); };
+        """)
+        stopped = self.say(m, sessions[2], "Must stay private")
+        self.wait(lambda: m.execute_script("return !!window.looking"), "the lookup")
+        self.request(m, "send", 1, json.dumps({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sessions[2]}}))()
+        m.execute_script("window.lookedUp()")
+        self.assertEqual(stopped()["result"]["stopReason"], "cancelled")
+        self.assertIsNone(self.question(m))
+        self.assertNotIn("Must stay private", sent())
+
+        # Signing out ends what ChatGPT is answering. Otari's goes on.
+        m.execute_script(fixture + 'fixture.mode = "stream"')
+        ended = self.say(m, sessions[0], "Name another")
+        self.wait(lambda: "Name another" in sent(), "ChatGPT to have it")
+        self.assertEqual(self.request(m, "settings.signOut", "ChatGPT", account)()["value"]["lost"], False)
+        self.wait(lambda: m.execute_script(fixture + "return !!fixture.stopped"), "signing out to end it", 15)
+        ended()
+        before = sent()
+        self.assertIn("Could not use ChatGPT", self.say(m, sessions[1], "Not after signing out")()["error"]["message"])
+        self.assertEqual(sent(), before)
+        self.assertIn("result", self.say(m, self.new_session(m), "Still here")())
+        self.assertIn("Still here", server.requests[-1]["body"])
 
     def test_chatgpt_asks_first(self):
         m = self.run_app(ui_next=True)

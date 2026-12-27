@@ -71,19 +71,43 @@ const done = one => {
   one.say({ type: "response.completed", response: { output: [] } });
 };
 
-test("each turn has its own route, concurrent requests and lifetime", async () => {
+test("a route has one key for its account and model, which outlives the turn", async () => {
   const { made, sent, ask } = service();
-  const [a, b] = ["small", "large"].map(model => made.forTurn({ model }));
-  const pending = [a, b, a].map(turn => ask(undefined, turn.gateway.key));
+  const [small, large, again] = ["small", "large", "small"].map(model => made.forRoute({ model }));
+  assert.deepEqual([small.model, small.account, large.model], ["small", "one", "large"]);
+  assert.equal(again.key, small.key, "a later turn, or memory after this one, asks with the same");
+  assert.equal(new Set([small.key, large.key, made.gateway.key]).size, 3);
+  assert.equal(made.gateway.account, "one");
+  const pending = [small, large, small].map(route => ask(undefined, route.key));
   assert.deepEqual(sent.map(one => one.route.model), ["small", "large", "small"]);
-  assert.deepEqual(aborted(sent), [false, false, false]);
-  a.close();
-  assert.deepEqual(aborted(sent), [true, false, true]);
-  assert.notEqual(ask(undefined, a.gateway.key).status, 200);
-  assert.equal(sent.length, 3);
+  // Stop closes the agent's side of its own request, and no other's.
+  pending[0].out.gone = true;
+  beat();
+  await pending[0].finished;
+  assert.deepEqual(aborted(sent), [true, false, false]);
   made.close();
   await Promise.all(pending.map(one => one.finished));
   assert.deepEqual(aborted(sent), [true, true, true]);
+  assert.equal(ask(undefined, small.key).status, 403, "the agent it was for has ended");
+});
+
+test("signing out ends every request and each route's key, for good", async () => {
+  const { made, sent, ask } = service();
+  const old = made.forRoute({ model: "small" });
+  const pending = [ask(undefined, old.key), ask()];
+  made.revoke();
+  await Promise.all(pending.map(one => one.finished));
+  assert.deepEqual(aborted(sent), [true, true]);
+  assert.equal(ask(undefined, old.key).status, 403);
+  assert.equal(sent.length, 2);
+  // The same account can sign in again while the agent runs.
+  const next = made.forRoute({ model: "small" });
+  assert.notEqual(next.key, old.key);
+  assert.equal(ask(undefined, old.key).status, 403, "what was asked before it still can't");
+  const after = ask(undefined, next.key);
+  assert.equal(after.status, 200);
+  done(sent[2]);
+  await after.finished;
 });
 
 test("only upstream data resets the wait, even past three minutes", async t => {
