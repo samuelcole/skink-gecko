@@ -867,6 +867,8 @@ class StandIn(BaseHTTPRequestHandler):
                 hold.wait(30)
             return self.answer(json.dumps({"access_token": self.server.issues}))
         if self.path == "/v1/oauth/apps/revoke":
+            if hold := getattr(self.server, "hold_revoke", None):
+                hold.wait(30)
             if getattr(self.server, "refuse_revokes", 0):
                 self.server.refuse_revokes -= 1
                 return self.send_error(503)
@@ -6824,6 +6826,78 @@ class UINext(unittest.TestCase):
         # The registration probe and then the sign-in page both use authorize.
         self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke", "/v1/oauth/apps/authorize",
                                    "/v1/oauth/apps/authorize", "/v1/oauth/apps/token", "/v1/models"])
+
+    def replace_from_a_bare_address(self, *siblings):
+        """What the server was asked for once an expired sign-in at /v1 is
+        chosen by its origin alone, which is all the question offers."""
+        server = self.stand_in()
+        server.issues = "replacement"
+        origin = server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "expired", use="chat")
+        for api in siblings:
+            self.sign_in(m, SimpleNamespace(api=origin + api), "other-key", use="chat")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, SimpleNamespace(api=origin))
+        paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
+        self.wait(lambda: paths().count("/v1/models") == 2 or m.execute_script(
+            "return !!document.querySelector('[data-testid=choice-error]')"), "replacement or refusal")
+        saved = m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.otari.providers")).map(([api]) => api)')
+        self.assertEqual(sorted(saved), sorted([server.api, *(origin + api for api in siblings)]), paths())
+        self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke", "/v1/oauth/apps/authorize",
+                                   "/v1/oauth/apps/authorize", "/v1/oauth/apps/token", "/v1/models"])
+
+    def test_replacing_an_expired_sign_in_keeps_the_path_for_a_bare_address(self):
+        self.replace_from_a_bare_address()
+
+    def test_replacing_an_expired_sign_in_never_uses_another_path(self):
+        self.replace_from_a_bare_address("/api/v1")
+
+    def fail_then_replace(self, *siblings):
+        """The old record is gone by the second try, and a sibling mustn't stand in for it."""
+        server = self.stand_in()
+        server.issues, server.sign_in = "replacement", "no"
+        origin = server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "expired", use="chat")
+        for api in siblings:
+            self.sign_in(m, SimpleNamespace(api=origin + api), "other-key", use="chat")
+        paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, SimpleNamespace(api=origin))
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice-error]')"), "the refusal", 30)
+        self.assertIn("/v1/oauth/apps/revoke", paths())
+        server.sign_in = "yes"
+        server.requests.clear()
+        self.pick_otari(m, SimpleNamespace(api=origin))
+        self.wait(lambda: "/v1/models" in paths() or "/api/v1/models" in paths() or "/api/v1/oauth/apps/authorize" in paths(), "the next try", 30)
+        self.assertFalse([p for p in paths() if p.startswith("/api/")], paths())
+        self.wait(lambda: server.api in m.execute_script('return Services.prefs.getStringPref("skink.otari.providers")'), "the new sign-in")
+
+    def test_stop_as_an_expired_sign_in_goes_starts_no_new_one(self):
+        server = self.stand_in()
+        server.issues, server.hold_revoke = "replacement", threading.Event()
+        self.addCleanup(server.hold_revoke.set)
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "expired", use="chat")
+        paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, SimpleNamespace(api=server.api.removesuffix("/v1")))
+        self.wait(lambda: "/v1/oauth/apps/revoke" in paths(), "the old key to be going")
+        self.real_click(m, "[data-testid=model-cancel]")
+        server.hold_revoke.set()
+        time.sleep(4)
+        self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke"])
+
+    def test_a_failed_replacement_keeps_the_path_for_the_next_try(self):
+        self.fail_then_replace()
+
+    def test_a_failed_replacement_never_turns_to_another_sign_in(self):
+        self.fail_then_replace("/api/v1")
 
     def test_startup_otari_addresses(self):
         m = self.run_app(ui_next=True)
