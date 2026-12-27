@@ -7,6 +7,7 @@ parity.py runs these too. Each uses local pages and a stand-in search service.
 
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -118,6 +119,19 @@ class Journeys(UINext):
             except AssertionError as error:
                 self.fail(f"{error}: {self.highlight(m, '#woods')} after {answer!r}")
             print("highlighted:", self.highlight(m, "#woods")["words"])
+
+        with self.subTest("return to the passage from the answer"):
+            quotes = self.passages(m)
+            matches = [i for i, (words, _) in enumerate(quotes) if "marrow" in words.lower()]
+            self.assertTrue(matches, quotes)
+            tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+            time.sleep(0.6)  # Let the initial scroll settle before moving away.
+            self.ui_in_pane(m, tab, "scrollTo(0, 0)")
+            self.wait(lambda: not self.highlight(m, "#woods")["inView"], "the passage out of view")
+            self.click_passage(m, matches[0])
+            self.wait(marked, "the quotation to bring the highlighted passage back")
+            still_reading(steps)
+            self.screenshot(m, f"{self._testMethodName}-returned")
 
         answer, steps = self.ask(m, "Is he saying we should do more things, or fewer?")
         with self.subTest("follow-up"):

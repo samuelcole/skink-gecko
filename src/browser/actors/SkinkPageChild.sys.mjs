@@ -519,11 +519,12 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
-    const shown = (doc.body.innerText ?? "").replace(/\s+/g, " ");
-    const all = fold(quote).trim();
-    const at = found.range ? fold(shown).indexOf(all) : -1;
-    // Folding changes the length of very few letters. Then it's as it was quoted.
-    const whole = at < 0 ? null : fold(shown).length === shown.length ? shown.slice(at, at + all.length) : String(quote);
+    // Read the selected occurrence, not the first similar words elsewhere.
+    // Folding can change string lengths, so never use folded offsets to slice
+    // the original. A range can include hidden text; require a visible match.
+    const words = found.range?.toString().replace(/\s+/g, " ").trim();
+    const whole = words && fold(words) === fold(quote).trim() &&
+      doc.body.innerText.replace(/\s+/g, " ").includes(words) ? words : null;
     if (requireWhole && !whole) {
       return { ok: false, error: "That passage is not on this page as it was." };
     }

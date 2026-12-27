@@ -7102,6 +7102,25 @@ class UINext(unittest.TestCase):
             return !!document.elementFromPoint(left + width / 2, top + 4)?.closest("[data-testid=quote]");
         """), "the page came up with nothing to see on it")
 
+    def test_a_passage_is_the_pages_plain_text(self):
+        folder = self.woods()
+        page = self.pages_server(folder) + "/woods.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page}]], same_task=False)
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        # The dotted I folds to two code points. It must not change which
+        # letters are read from the original, or give the model the last word.
+        text = '<a href="https://example.invalid/">Open</a> [Go](https://example.invalid/)'
+        self.ui_in_pane(m, tab, "document.getElementById('words').textContent = 'İ ' + arguments[0]", text)
+        self.ask_scripted_calls(m, [["webpane_point", {"text": text.lower()}]])
+        self.assertEqual(self.passages(m), [[f'“{text}”', '127.0.0.1']])
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=quote-words] *')"))
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == text, "the literal words highlighted")
+        self.assertEqual(self.showing(m), page)
+
     def test_a_passage_that_cant_be_shown_says_so(self):
         """Gone, there twice, on a page that doesn't open or leads elsewhere, or
         with no address kept. What was marked before stays marked."""
