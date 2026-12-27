@@ -199,9 +199,9 @@ test("a field marked as required keeps its plain name", () => {
 });
 
 test("a label that's only a mark doesn't hide a list's name, and another name still does", async () => {
-  const label = innerText => ({ innerText, checkVisibility: () => true, contains: () => false });
+  const label = (innerText, picture = null) => ({ innerText, checkVisibility: () => true, contains: () => false, querySelector: () => picture });
   const reason = async (...labels) => {
-    const list = live(listOf(["Peru"], ["Portugal"]), { nodeType: 1, labels: labels.map(label), closest: () => null, getRootNode: () => page, matches: () => false, querySelector: () => null, form: null, hasAttribute: () => false });
+    const list = live(listOf(["Peru"], ["Portugal"]), { nodeType: 1, labels: labels.map(one => typeof one === "string" ? label(one) : one), closest: () => null, getRootNode: () => page, matches: () => false, querySelector: () => null, form: null, hasAttribute: () => false });
     const page = { getConnectedShadowRoots: () => [], getElementById: () => null, querySelectorAll: what => what === "select" ? [list] : [], defaultView: list.ownerDocument.defaultView };
     list.ownerDocument = page;
     return namedChoice(list, "Portugal", nothingPrivate, { getAccessibleFor: () => ({ name: "Country" }) }, "Country").reason;
@@ -211,6 +211,7 @@ test("a label that's only a mark doesn't hide a list's name, and another name st
   assert.equal(await reason("Country", "City"), "private");
   // A picture has no text here, and a sign can mean something.
   for (const other of ["", "€"]) assert.equal(await reason("Country", other), "private", other);
+  assert.equal(await reason("Country", label(" *", {})), "private", "a picture beside the mark");
 });
 
 test("a list whose names are all private isn't called empty", () => {

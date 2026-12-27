@@ -365,8 +365,8 @@ export function namedChoice(el, option, hidden, service, name) {
   if (secretField(el)) return { reason: "private" };
   const called = list => entry(service.getAccessibleFor(list)?.name ?? "");
   if (!name || name !== called(el) || tellsPrivate(service.getAccessibleFor(el)?.name ?? "", hidden) ||
-      // A label that's only "*" names nothing.
-      [...el.labels].some(label => inView(label) && !/^\s*[*\u2217\uff0a][\s*\u2217\uff0a]*$/u.test(label.innerText) && (label.contains(el) ?
+      // A label that's only "*" names nothing, unless there's a picture in it.
+      [...el.labels].some(label => inView(label) && !(/^\s*[*\u2217\uff0a][\s*\u2217\uff0a]*$/u.test(label.innerText) && !label.querySelector("img,svg,[role=img]")) && (label.contains(el) ?
         el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : unmarked(entry(label.innerText)) !== unmarked(name)))) {
     return { reason: "private" };
   }
