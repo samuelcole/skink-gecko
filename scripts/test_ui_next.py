@@ -6273,8 +6273,9 @@ class UINext(unittest.TestCase):
         paths = lambda: [urlsplit(r["path"]).path for r in server.requests]
         self.wait(lambda: paths().count("/v1/models") == 2 or m.execute_script(
             "return !!document.querySelector('[data-testid=choice-error]')"), "replacement or refusal")
+        # The registration probe and then the sign-in page both use authorize.
         self.assertEqual(paths(), ["/v1/models", "/v1/oauth/apps/revoke", "/v1/oauth/apps/authorize",
-                                   "/v1/oauth/apps/token", "/v1/models"])
+                                   "/v1/oauth/apps/authorize", "/v1/oauth/apps/token", "/v1/models"])
 
     def test_startup_otari_addresses(self):
         m = self.run_app(ui_next=True)
