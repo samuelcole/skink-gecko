@@ -11850,14 +11850,20 @@ class UINext(unittest.TestCase):
         more = lambda: js("return document.querySelector('[data-testid=page-question-more]')?.innerText.trim()")
         self.wait(lambda: more() == "More below", "notice above the buttons")
         self.wait(lambda: js("return !document.querySelector('[data-testid=permission-allow]').disabled"), "Allow before scrolling")
-        self.screenshot(m, self._testMethodName + "-top")
+        def both_looks(name):
+            for dark, look in enumerate(("light", "dark")):
+                js("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                time.sleep(0.8)  # for the columns and the panel to come to rest
+                self.screenshot(m, f"{self._testMethodName}-{name}-{look}")
+
+        both_looks("top")
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: js("return innerWidth") == 390, "phone width")
         if js("return document.querySelector('[data-testid=conversation]').dataset.bar") == "away":
             self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: more() == "More below" and js("return !document.querySelector('[data-testid=permission-allow]').disabled"),
                   "Allow with more below at phone width")
-        self.screenshot(m, self._testMethodName + "-phone")
+        both_looks("phone")
         self.assertEqual(js("""
             const list = document.querySelector('.skink-permission dl');
             const top = list.scrollTop;
