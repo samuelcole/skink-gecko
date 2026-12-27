@@ -11823,6 +11823,20 @@ class UINext(unittest.TestCase):
         self.assertNotIn("This pays for something.", text)
         self.assertIn("The site decides what happens next.", text)
         self.assertNotIn("It could book", text)
+        # innerText is there while the panel is still fading in, or covered:
+        # the person must be able to see the question and its buttons.
+        self.wait(lambda: m.execute_script("""
+            return ['.skink-permission p', '[data-testid=permission-allow]'].every(selector => {
+                const el = document.querySelector(selector), r = el.getBoundingClientRect();
+                for (let at = el; at; at = at.parentElement)
+                    if (getComputedStyle(at).opacity !== '1' || getComputedStyle(at).visibility !== 'visible') return false;
+                const x = r.left + Math.min(8, r.width / 2), y = r.top + r.height / 2;
+                return r.width > 0 && r.height > 0 && r.right <= innerWidth && r.bottom <= innerHeight
+                    && el.contains(document.elementFromPoint(x, y));
+            });
+        """), "the question to be on show")
+        time.sleep(0.6)  # and for the columns to come to rest
+        self.screenshot(m, f"{self._testMethodName}-asked")
         return m, text, f"127.0.0.1:{port}"
 
     def test_permission_prompt_names_the_page(self):
