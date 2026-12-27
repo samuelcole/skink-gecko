@@ -149,6 +149,19 @@ To check that a helper is running, leave your own command out of the search: `pg
 
 This repo is public. Keep names, partners, plans and personal details out of it, and never describe how to get around a protection that's still in use.
 
+## Checking that no decision was lost
+
+A ticket session checks this once, in pre-close. The manager lasts for days and hears most of the decisions, so it checks as it goes: at the end of each day, before its history is compacted, and before handing over.
+
+1. Go through everything the maintainer said since the last check, in their own messages, not in your summary of them.
+2. For each decision, request or idea, find where it's written: a ticket, a merged change or `product.md`. A line in your private log, a message to a worker or a prototype doesn't count.
+3. Put what's missing on its ticket, in their words, with the date. If it has no ticket, bring it to them in one list and ask which to file.
+4. If a decision changes what a ticket says, correct the description too. A yes to a release also means adding the ticket to that release's milestone.
+5. When a ticket was parked until something happened, check whether it has happened.
+6. Note in the private file how far you got, so the next check starts there.
+
+This was added after a design for drag handles, agreed in detail with one manager, reached the tickets only as a line in a list of leftovers.
+
 ## Handing over the manager's job
 
 If using Rex Fleet, save the fleet name, harness and coordinator session ID in the private handoff. Follow [manager handover](../.agents/skills/start-session/fleet.md#manager-handover) before closing the original manager. A new session cannot take over just by registering.
@@ -162,4 +175,4 @@ Write the private file for someone who wasn't there:
 - helpers that are running, and anything that stops working when you close
 - where the scripts and evidence are. Move anything you need out of `/tmp` first: a restart can empty it
 
-Then run [pre-close](../.agents/skills/pre-close/SKILL.md), and tell the maintainer what only they can pass on.
+[Check that no decision was lost](#checking-that-no-decision-was-lost). Then run [pre-close](../.agents/skills/pre-close/SKILL.md), and tell the maintainer what only they can pass on.
