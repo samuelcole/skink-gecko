@@ -461,6 +461,8 @@ The default asks for approval of the whole batch. Guide mode blocks actions. If 
 
 ## How it works
 
+When Skink asks to use a page’s own tool, the new window shows the site and what Skink would send. The site chooses the tool’s name and description, so Skink leaves both out. A long list says how many values it holds. You can scroll through them or answer without scrolling to the end.
+
 When Skink asks before a web search, the new window shows the full query. It mentions completed tasks only when the agent confirms it looked in them. Otherwise it explains that the search may include something Skink remembers. Allow once applies to that search alone.
 
 - At startup, Firefox's command-line handler opens Skink's window instead of a tabbed browser window. Pass `--browser` to get a normal window. Setting `skink.ui.next` to `false` opens the old UI (`chrome://browser/content/skink/skink.xhtml`).
