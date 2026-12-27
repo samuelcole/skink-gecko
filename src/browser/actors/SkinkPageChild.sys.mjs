@@ -42,6 +42,17 @@ export class SkinkPageChild extends JSWindowActorChild {
   #acting = false;
   #observing = false;
 
+  // A submit doesn't mean the words were saved. Keep only the fact of an
+  // edit, never the words. document.open() removes the listeners without
+  // replacing this actor: only report clean while our listener is still there.
+  #changed = false;
+  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  get #edited() {
+    if (this.#changed) return true;
+    return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
+      listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
@@ -72,11 +83,15 @@ export class SkinkPageChild extends JSWindowActorChild {
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
-      // PageActionsChild installs the page's WebMCP host; this actor no
-      // longer has anything to do at window creation.
+      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart", "submit"]) {
+        this.contentWindow.addEventListener(type, this.#noteEdit, { capture: true, mozSystemGroup: true });
+      }
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    // A custom editor can consume keydown without ever firing input.
+    if (event.type === "keydown" && !event.ctrlKey && !event.metaKey &&
+        (event.key.length === 1 || ["Backspace", "Delete", "Enter", "Dead"].includes(event.key))) this.#noteEdit(event);
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
@@ -259,7 +274,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   async receiveMessage({ name, data }) {
-    // Embedded documents report takeover only. Inspection and input stay
+    if (name === "Skink:Edited") return this.#edited;
+    // Embedded documents report takeover and the edit flag only. Inspection and input stay
     // on the top-level HTTP(S) page.
     if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
