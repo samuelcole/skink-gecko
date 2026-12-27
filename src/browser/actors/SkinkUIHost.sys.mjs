@@ -1519,6 +1519,13 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
+          if (parsed.method === "_skink/memory" && parsed.id == null) {
+            if (parsed.params?.memorySaveFailed === true && !memorySaveFailed) {
+              memorySaveFailed = true;
+              emit({ pane: "memorySaveFailed", args: [] });
+            }
+            return;
+          }
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
@@ -2044,6 +2051,8 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  // A restart can report a lost message before the list subscribes.
+  let memorySaveFailed = false;
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2507,7 +2516,10 @@ export function connect(window) {
 
       if (action === "cancelModel") return cancelModel();
 
-      if (action === "memory.getState") return memoryState();
+      if (action === "memory.getState") {
+        const state = await memoryState();
+        return memorySaveFailed ? { ...state, memorySaveFailed: true } : state;
+      }
 
       if (action === "memory.retryInstall") {
         if (memoryWorks === false) memoryWorks = null;

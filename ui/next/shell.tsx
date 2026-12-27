@@ -2400,6 +2400,7 @@ function ListScreen({
 const MEMORY_WORDS = {
   installing: "Memory is downloading. Nothing is remembered yet.",
   installed: "", // Keep reporting the state, without a row or an announcement.
+  saveFailed: "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.",
   failed: "Memory didn’t download. Nothing is being remembered.",
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
@@ -2415,6 +2416,8 @@ const MEMORY_WORDS = {
  * whatever changes what there is to say. */
 function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
   const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
   const [tries, setTries] = useState(0);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2422,7 +2425,8 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
     const look = async () => {
       let next: typeof words = "";
       try {
-        const { enabled, install } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, memorySaveFailed } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null; memorySaveFailed?: boolean };
+        if (!over && memorySaveFailed) setSaveFailed(true);
         // Between two tries it's neither, for a moment.
         if (enabled) next = install?.reason === "room" || install?.reason === "start" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
@@ -2439,7 +2443,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       clearTimeout(timer);
     };
   }, [wire, about, tries]);
-  const state = hidden ? "" : words;
+  const state = hidden ? "" : saveFailed && words === "installed" ? "saveFailed" : words;
   const shown = state === "installed" ? "" : state;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
@@ -2460,6 +2464,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }} />
       <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
+        {shown && saveFailed && shown !== "saveFailed" && ` ${MEMORY_WORDS.saveFailed}`}
         {(shown === "failed" || shown === "room" || shown === "start") && (
           <>
             {" "}

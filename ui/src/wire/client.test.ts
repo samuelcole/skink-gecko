@@ -190,6 +190,17 @@ test("memory.receipt is a typed subscription", () => {
   assert.deepEqual(receipts, [["m1", [{ id: "mem1" }]]]);
 });
 
+test("memory save failure is a signal without message contents", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const reports: unknown[][] = [];
+  const stop = client.memory.onSaveFailed((...args) => reports.push(args));
+  fake.respond({ pane: "memorySaveFailed", args: ["not for display"] });
+  stop();
+  fake.respond({ pane: "memorySaveFailed", args: [] });
+  assert.deepEqual(reports, [[]]);
+});
+
 test("chat.route and modelProgress are typed subscriptions", () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);

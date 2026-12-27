@@ -107,12 +107,15 @@ or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
 the page since their message. If so, the page can be handed back. The host answers
 the agent's `_skink/recalled` itself. `memory.getState` answers
-with `{enabled, install}`, and downloads this release's service once a model
+with `{enabled, install, memorySaveFailed?}`, and downloads this release's service once a model
 is chosen (after the local model's own download) if the service isn't there; the shell asks every second during a download.
 `install.state` is `installing`, `checking` (the agent is starting the
 service; messages go ahead meanwhile), `installed`, `failed` (with `reason: "room"` when
 the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
 which the shell replaces once no task is running.
+An agent notification `_skink/memory` with `memorySaveFailed: true` sets that
+flag for the rest of the window's lifetime, even if the list isn't open yet.
+The notification contains no message, task or account details.
 `memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
@@ -414,6 +417,7 @@ is `{channel, type, text}`.
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
+| `memorySaveFailed` | `[]` | A waiting message couldn't be kept or was dropped. New UI only. |
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |

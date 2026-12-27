@@ -12352,6 +12352,36 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "start", 30)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_quit_after_reply_before_memory_starts(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="slow stand-in")
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "checking")
+        words = ["My dentist is Karl.", "Forget Karl."]
+        for message in words:
+            self.ask_scripted(m, message)
+        self.quit_app(m)
+        self.assertEqual(self.facts(), [], "the service started too soon")
+        next(self.data_root.rglob("python3.12")).with_name("slow").unlink()
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed")
+        self.wait(lambda: len(self.facts()) >= 2, "both waiting messages after restart")
+        self.assertEqual(self.facts(), [message + " CALL []" for message in words])
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_memory_cannot_keep_a_waiting_message(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed")
+        (self.data_root / "service/native/memory-waiting.json").mkdir()
+        self.ask_scripted(m, "Forget Karl.")
+        self.wait_memory(m, "saveFailed")
+        self.assertEqual(self.memory_line(m)[1], "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.")
+        self.assertTrue(m.execute_script("return document.querySelector('[data-testid=memory-state]').getBoundingClientRect().height > 0"))
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):
         """The service can take a minute to start. Meanwhile messages are
         answered and items removed, and what was said is remembered after."""
