@@ -485,10 +485,11 @@ function Transcript({
 }
 
 interface PermissionToolCall {
+  title?: string;
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
   // Or who an earlier task would go to, when that's what's asked.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean } } };
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean }; lookedInCompletedTasks?: boolean } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -538,8 +539,10 @@ function PermissionPrompt({
   if (!waiting) return null;
   // Don't offer an answer before the request itself says what it is for.
   if (request?.requestId !== waiting.requestId) return null;
-  const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
+  const { title, rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const query = !page && title === "pages__web_search" && rawInput && typeof rawInput === "object" && "query" in rawInput
+    ? rawInput.query : null;
   const share = _meta?.skink?.share;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
@@ -559,6 +562,15 @@ function PermissionPrompt({
           <LevelQuestion ask={level} />
         ) : share ? (
           <OldTasksQuestion {...share} />
+        ) : typeof query === "string" ? (
+          <div role="alert">
+            <p>Search the web for "<bdi style={{ whiteSpace: "pre-wrap" }}>{query}</bdi>"?</p>
+            <p className="skink-share-what">
+              {_meta?.skink?.lookedInCompletedTasks === true
+                ? "Skink looked in your completed tasks, so it's asking first."
+                : "This search may include something Skink remembers, so it's asking first."}
+            </p>
+          </div>
         ) : (
           <>
             <p role="alert">
