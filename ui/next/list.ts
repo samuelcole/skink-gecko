@@ -224,6 +224,9 @@ export class TaskList {
   #accepted = new Set<string>();
   // Running items that were stopped, perhaps before there was a turn to cancel.
   #stopped = new Set<string>();
+  // A refresh can still show the item as it was before session/new.
+  #activeSession = new Map<string, string>();
+  #awaitingStart = new Set<string>();
   #disposed = false;
   #hushed = 0;
   #stopTask: Unsubscribe;
@@ -238,6 +241,11 @@ export class TaskList {
     this.#cwd = cwd;
     this.#modelReady = model !== "loading";
     this.#stopTask = client.onTask((sessionId, task) => {
+      for (const [id, active] of this.#activeSession) {
+        if (active !== sessionId) continue;
+        if (task.status === "queued") this.#awaitingStart.add(id);
+        else if (task.status === "running") this.#awaitingStart.delete(id);
+      }
       const items = this.#state.items;
       if (task.status === "running" || task.status === "queued") {
         const sent = [...this.#sending.keys()].find(id => this.#item(id)?.sessionId === sessionId);
@@ -354,7 +362,12 @@ export class TaskList {
   settingUp(place: Place): void {
     if (this.#choice !== NEXT_AI) this.#before = this.#choice;
     this.#choice = NEXT_AI;
-    if (place === "local") for (const entry of this.#inLine()) entry.choice = NEXT_AI;
+    if (place === "local") {
+      for (const entry of this.#inLine()) entry.choice = NEXT_AI;
+      // With several tasks the agent also has a queue. Withdraw its waiting
+      // prompts without taking back follow-ups now meant for this computer.
+      if (this.#state.together) for (const id of [...this.#awaitingStart]) this.#cancelTurn(id);
+    }
     // Why the last try failed is old news.
     const runErrors = { ...this.#state.runErrors };
     const old = [...this.#setUpFailed].filter(([id, reason]) => runErrors[id] === reason);
@@ -765,8 +778,12 @@ export class TaskList {
       ticket.giveUp();
       this.#set({ ...cleared, queued: this.#state.queued.filter(other => other !== id) });
     } else if ("runErrors" in cleared) this.#set(cleared);
-    const session = this.#item(id)?.sessionId;
-    if (!this.#state.running.includes(id)) return;
+    this.#cancelTurn(id);
+  }
+
+  #cancelTurn(id: string): void {
+    if (!this.#state.running.includes(id) || this.#stopped.has(id)) return;
+    const session = this.#activeSession.get(id) ?? this.#item(id)?.sessionId;
     this.#stopped.add(id);
     if (session) this.#client.cancel(session);
   }
@@ -953,6 +970,7 @@ export class TaskList {
     if (typeof followUp === "string") this.#sending.set(id, followUp);
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: [...this.#state.running, id], unseen: this.#state.unseen.filter(other => other !== id) });
     this.#stopped.delete(id);
+    this.#awaitingStart.add(id);
     let prompted = false;
     const ran = await this.#tryRun(id, async () => {
       const item = this.#item(id);
@@ -983,6 +1001,7 @@ export class TaskList {
         }
         if (turns.length > 1 && !known && typed) this.retaken?.(id, (unopened = text));
       }
+      this.#activeSession.set(id, sessionId);
       prompted = !this.#client.closed;
       if (!handBack && !look) this.#words.set(id, text);
       try {
@@ -1010,6 +1029,8 @@ export class TaskList {
     if (more) more.answered = answered;
     const unseen = answered && !more;
     this.#stopped.delete(id);
+    this.#activeSession.delete(id);
+    this.#awaitingStart.delete(id);
     this.#words.delete(id);
     const { [id]: _, ...asking } = this.#state.asking;
     this.#set({ running: this.#state.running.filter(other => other !== id), asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });

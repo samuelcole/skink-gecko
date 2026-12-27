@@ -12467,6 +12467,9 @@ class UINext(unittest.TestCase):
         it's still being downloaded: in a new task and in an old one. Both
         wait. Cancelled, neither goes to Otari by itself, and the reply is
         back in its box. Once the download is done, what waits runs here."""
+        self.check_writing_while_switching(*self.paused_model_download())
+
+    def paused_model_download(self):
         content, go = b"not a model" * 40000, threading.Event()
         self.addCleanup(go.set)
 
@@ -12487,11 +12490,13 @@ class UINext(unittest.TestCase):
         download = ThreadingHTTPServer(("127.0.0.1", 0), Model)
         threading.Thread(target=download.serve_forever, daemon=True).start()
         self.addCleanup(download.shutdown)
+        return go, {"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{download.server_port}/model",
+                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})}
+
+    def check_writing_while_switching(self, go, env):
         server = self.stand_in()
         server.issues = "a-key"
-        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.agent.model": ""},
-                         extra_env={"SKINK_TEST_MODEL": json.dumps({"url": f"http://127.0.0.1:{download.server_port}/model",
-                                    "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})})
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.agent.model": ""}, extra_env=env)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.use_otari(m, server)
@@ -14874,7 +14879,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     CONVERSATION = "return document.getElementById('conversation-root').innerText"
 
     @unittest.skipUnless(MAC, "needs a Mac")
+    def test_remembering_after_a_chatgpt_task_ends(self):
+        """The first task's save still reaches its AI after its answer ends."""
+        self.public_prefs = {"skink.tasks.several": True}
+        self.check_chatgpt_memory_overlap()
+
+    @unittest.skipUnless(MAC, "needs a Mac")
     def test_remembering_leaves_a_chatgpt_answer_alone(self):
+        self.check_chatgpt_memory_overlap()
+
+    def check_chatgpt_memory_overlap(self):
         """Skink asks ChatGPT what to remember of one message while it answers
         the next. Neither ends the other, Stop ends only the answer, and signing
         out ends what's left."""
@@ -16537,7 +16551,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             "network.proxy.http_port": site.server_port, "dom.security.https_first": False}, **options)
         self.sign_in(m, server, "first-key")
         self.choose_in_old_ui(m, server)
-        m = self.restart(m)
+        m = self.restart(m, extra_env=options.get("extra_env"))
         self.wait_agent_ready(m)
         return m, server, pressed
 
@@ -16563,6 +16577,32 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 continue
             named = {name for name, kept in self.KEEPS.items() if kept in request["body"] or re.search(rf"(visit|press|hold|say) {name}\b", request["body"])}
             self.assertLessEqual(len(named), 1, request["body"][-1500:])
+
+    def test_choosing_local_with_a_fifth_task_waiting(self):
+        """Release four online slots only after the person has chosen local."""
+        _, env = self.paused_model_download()
+        m, server, _ = self.errands(extra_env=env)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        for i, name in enumerate(self.KEEPS):
+            (self.add_item if i else self.run_item)(m, f"hold {name}")
+            self.wait(lambda: name in server.thinking, f"{name} online")
+        self.add_item(m, "say eve")
+        self.conversation(m, "ann")
+        self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "fifth queued")
+        requests = lambda: [r for r in server.requests if r["path"].endswith("/chat/completions")]
+        self.assertGreaterEqual(len(requests()), 4)
+        self.assertFalse(any("say eve" in r["body"] for r in requests()))
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "Downloading 50%" in self.model_line(m), "local chosen")
+        before = len(requests())
+        for name in self.KEEPS:
+            self.let_go(server, name)
+        self.wait(lambda: not server.thinking, "online slots released")
+        self.wait(lambda: self.row(m, "eve")["status"] != "Waiting for its turn…", "fifth leaves online queue")
+        time.sleep(1)
+        self.assertFalse(any("say eve" in r["body"] for r in requests()), "the fifth task reached Otari")
+        self.assertEqual(len(requests()), before, "nothing further should reach Otari")
 
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is

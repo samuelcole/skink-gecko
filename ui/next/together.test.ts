@@ -93,6 +93,18 @@ function agent(texts: string[]) {
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
+test("choosing this computer withdraws the fifth task waiting online", async () => {
+  const { list, tell, cancelled, end } = agent(["a", "b", "c", "d", "e"]);
+  await list.start();
+  for (let i = 1; i <= 5; ++i) void list.run(`i${i}`);
+  await settle();
+  tell("s5", "queued");
+  list.settingUp("local");
+  await settle();
+  assert.deepEqual(cancelled, ["s5"]);
+  for (let i = 1; i <= 4; ++i) end(`s${i}`);
+});
+
 test("a second task starts while the first is at work", async () => {
   const { list, words, turns } = agent(["a", "b"]);
   await list.start();
