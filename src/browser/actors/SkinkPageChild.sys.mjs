@@ -503,7 +503,7 @@ export class SkinkPageChild extends JSWindowActorChild {
 
   // A saved passage must still be there in full. The ordinary find allows
   // fragments, but a return to “$8” must not mark part of “$8.50”.
-  #whole(range, quote, returning) {
+  #whole(range, quote) {
     if (!range) return null;
     // A line break or a table cell separates words in innerText but not in
     // the range's text. Require the same letters and the visible spelling.
@@ -512,14 +512,17 @@ export class SkinkPageChild extends JSWindowActorChild {
     const shown = this.document.body.innerText.replace(/\s+/g, " ");
     const at = shown.indexOf(quote);
     if (at < 0) return null;
-    if (returning) {
-      const before = shown.slice(0, at), after = shown.slice(at + quote.length);
-      const word = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
-      if ((word.test(quote[0]) && word.test(before.slice(-1))) ||
-          (word.test(quote.at(-1)) && word.test(after[0] ?? ""))) return null;
-      if ((/^\p{N}/u.test(quote) && /(?:\p{N}[.,:/-]|[-−])$/u.test(before)) ||
-          (/\p{N}$/u.test(quote) && /^[.,:/-]\p{N}/u.test(after))) return null;
-    }
+    const before = shown.slice(0, at), after = shown.slice(at + quote.length);
+    const word = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+    if ((word.test(quote[0]) && word.test(before.slice(-1))) ||
+        (word.test(quote.at(-1)) && word.test(after[0] ?? ""))) return null;
+    // The separator may itself be in the quotation (a sentence ending in
+    // “$8.”), or just outside it. Only a following digit continues the price.
+    if ((/^\p{N}/u.test(quote) && /(?:\p{N}[.,:/-]|[-−])$/u.test(before)) ||
+        (/^\p{Sc}\p{N}/u.test(quote) && /[-−]$/u.test(before)) ||
+        (/^[.,:/-]\p{N}/u.test(quote) && /\p{N}$/u.test(before)) ||
+        (/\p{N}$/u.test(quote) && /^[.,:/-]\p{N}/u.test(after)) ||
+        (/\p{N}[.,:/-]$/u.test(quote) && /^\p{N}/u.test(after))) return null;
     return quote;
   }
 
@@ -536,7 +539,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
-    const whole = this.#whole(found.range, String(quote), requireWhole);
+    const whole = this.#whole(found.range, String(quote));
     if (requireWhole && !whole) {
       return { ok: false, error: "That passage is not on this page as it was." };
     }

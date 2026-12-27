@@ -1039,6 +1039,13 @@ export function connect(window) {
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
       const leaves = ["address", "back", "forward", "reload"].includes(input);
+      // Scrolling the old page doesn't cancel a quotation click. Once the
+      // destination is in use, though, never scroll it out from under them.
+      if (clicked && !stillBefore()) {
+        taken ??= inUse(session);
+        goes = true;
+        return;
+      }
       if (!stillBefore() || (clicked && !leaves)) return;
       taken ??= inUse(session);
       if (!taken) return;

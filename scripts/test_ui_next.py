@@ -6866,7 +6866,8 @@ class UINext(unittest.TestCase):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html")
                     self.end_headers()
-                    self.wfile.write(b"<!doctype html><title>Started</title><p>First</p>" + b" " * 9000)
+                    self.wfile.write(b'<!doctype html><title>Started</title><p id="first">First</p>'
+                                     b'<a style="position:fixed;inset:40%" href="#first">First</a>' + b' ' * 9000)
                     self.wfile.flush()
                     slow_requests.append(time.monotonic())
                     slow.wait(60)
@@ -7164,7 +7165,8 @@ class UINext(unittest.TestCase):
         self.ask_scripted_calls(m, [['webpane_open', {'url': page}]], same_task=False)
         tab = m.execute_script('return String(window.skinkPaneHost.selected().browserId)')
         change = lambda text: self.ui_in_pane(m, tab, "document.getElementById('words').textContent = arguments[0]", text)
-        for original, changed in [('$8', ['$85', '$8.50', '$8,000']), ('8', ['8:30', '-8', '1/8']), ('cat', ['cats']), ('日本', [])]:
+        for original, changed in [('$8', ['$85', '$8.50', '$8,000']), ('8', ['8:30', '-8', '1/8']),
+                                  ('Tickets are $8.', ['Tickets are $8.50']), ('cat', ['cats']), ('日本', [])]:
             change(original)
             self.ask_scripted_calls(m, [['webpane_point', {'text': original}]])
             for new in changed:
@@ -7179,6 +7181,30 @@ class UINext(unittest.TestCase):
             change('日本語' if original == '日本' else 'It costs ' + original + '.')
             self.click_passage(m)
             self.wait(lambda: self.marked(m) == original, 'the same passage in a sentence')
+
+        change('Tickets are $85')
+        before = self.passages(m)
+        self.ask_scripted_calls(m, [['webpane_point', {'text': '$8'}]])
+        self.assertEqual(self.passages(m), before, 'a partial price is not a quotation')
+
+    def test_a_passage_does_not_override_a_later_click_in_the_destination(self):
+        base = self.pages_server(self.woods())
+        page = base + '/partial.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.slow.set()
+        self.ask_scripted_calls(m, [['webpane_open', {'url': page}], ['webpane_point', {'text': 'Second paragraph'}],
+                                    ['webpane_open', {'url': base + '/other.html'}]], same_task=False)
+        self.slow.clear()
+        self.click_passage(m)
+        self.wait(lambda: self.showing(m) == page and m.execute_script('return !window.skinkPaneHost.selected().skinkCovered'), 'destination visible')
+        self.press_page(m)
+        self.wait(lambda: self.showing(m) == page + '#first', 'the in-page link')
+        self.slow.set()
+        self.wait(lambda: m.execute_script('return !window.skinkPaneHost.selected().skinkHeld'), 'the click finished')
+        time.sleep(0.5)
+        self.assertIsNone(self.marked(m), 'the person chose another section')
 
     def test_a_failed_passage_reopen_leaves_no_empty_pane(self):
         folder = self.woods()
