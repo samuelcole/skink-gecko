@@ -275,8 +275,18 @@ const NO_SUCH_PAGE = new Set([404, 410]);
 // One response across all windows, never a periodic sweep. On Mac, mask 2
 // asks Gecko's watcher for low-memory notifications instead of Firefox tabs.
 const idleWindows = new Set();
+// An embedded editor may disappear after handing its draft to the outer page.
+// Keep that document even if its last child has since been detached.
+const hadFrames = new WeakSet();
 let checking = false, lastDrop = 0, pressure = 0;
 function memoryPressure(subject, topic, reason) {
+  if (topic === "browsing-context-attached") {
+    if (subject.parent && subject.top.embedderElement?.skinkChat) {
+      const global = subject.top.currentWindowGlobal;
+      if (global) hadFrames.add(global);
+    }
+    return;
+  }
   if (topic === "memory-pressure-stop") {
     pressure++;
     return;
@@ -303,7 +313,7 @@ function memoryPressure(subject, topic, reason) {
 
 function watchPressure(window, candidates) {
   if (Services.appinfo.OS !== "Darwin") return;
-  const topics = ["memory-pressure", "memory-pressure-stop"];
+  const topics = ["memory-pressure", "memory-pressure-stop", "browsing-context-attached"];
   if (!idleWindows.size) {
     for (const topic of topics) Services.obs.addObserver(memoryPressure, topic);
     Services.prefs.getDefaultBranch("").setIntPref("browser.lowMemoryResponseMask", 2);
@@ -599,11 +609,15 @@ export function connect(window) {
     function safe() {
       if (!current() || window.closed || browser.skinkIdleSince !== since || browser.skinkTask !== session ||
           pane.browser !== browser || pane.restoring || pane.onUse || pane.pointed || pane.outline ||
-          turn?.session === session || pendingAgentRequests.size || !host.canPutAway(browser) ||
+          turn?.session === session || !host.canPutAway(browser) ||
           webDocument(browser)?.global !== global || !uri.equals(browser.currentURI) ||
           record.want !== uri.spec || addresses.get(session) !== record || browser.webProgress.isLoadingDocument) return false;
       const bc = browser.browsingContext, history = bc.sessionHistory;
-      if (history?.count !== 1 || history.index !== 0 || bc.opener || bc.children.length) return false;
+      if (history?.count !== 1 || history.index !== 0 || bc.opener || bc.children.length || hadFrames.has(global)) return false;
+      // Restart will refuse a public name resolving to a private address,
+      // even when the person could open it in the original pane.
+      const local = SkinkAgent.localAddresses;
+      if (!local.onlyLocal(uri) && (local.wasShown(browser, uri) || local.strayed(browser, uri))) return false;
       const entry = history.getEntryAtIndex(0), media = bc.mediaController;
       return entry.URI.equals(uri) && entry.hasPostData === false && global.hasBeforeUnload === false &&
         media?.isAudible === false && media.isPlaying === false && !webrtcUI.browserHasStreams(browser) &&

@@ -3168,12 +3168,15 @@ class UINext(unittest.TestCase):
         site = f"http://127.0.0.1:{server.server_port}"
         m = self.run_app(True, agent=SCRIPTED_AGENT_MODEL, extra_env={"MOZ_LOG": "MemoryPressure:5"},
                          extra_prefs={"media.autoplay.default": 0, "media.navigator.streams.fake": True,
+                                      "network.dns.localDomains": "named.example.com", "dom.security.https_first": False,
                                       "media.navigator.permission.fake": True},
                          files={"model-state": {"state": "failed", "reason": "model_missing"}})
         self.wait_agent_ready(m)
         ids = {}
-        for name in ("draft", "music", "camera", "call", "post", "first", "second", "recent", "shown"):
+        for name in ("draft", "music", "camera", "call", "post", "frame", "local", "recent", "second", "first", "shown"):
             url = f"{site}/{name}.html"
+            if name == 'local':
+                url = url.replace('127.0.0.1', 'named.example.com')
             (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>" +
                 "".join(f"<p>{name}: {n}</p>" for n in range(200)) +
                 ('''<script>navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s => {
@@ -3186,6 +3189,14 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script(self.PAGE)["at"] == url and not m.execute_script(
                 "return window.skinkPaneHost.selected().webProgress.isLoadingDocument"), url)
             ids[name] = str(m.execute_script(self.PAGE)["id"])
+            if name == "frame":
+                self.ui_in_pane(m, ids[name], """
+                    const f = document.body.appendChild(document.createElement('iframe'));
+                    const t = f.contentDocument.body.appendChild(f.contentDocument.createElement('input'));
+                    t.focus(); f.contentDocument.execCommand('insertText', false, 'from frame');
+                    document.title = t.value; f.remove();
+                """)
+                self.assertEqual(self.ui_in_pane(m, ids[name], 'return document.title'), 'from frame')
             if name == "draft":
                 self.ui_in_pane(m, ids[name], """
                     const t = document.body.appendChild(document.createElement('input'));
@@ -3220,7 +3231,9 @@ class UINext(unittest.TestCase):
         m.execute_script("""
             const pages = [...document.querySelectorAll('#panes browser')];
             for (const [i,b] of pages.entries()) {
-                if (!b.currentURI.spec.endsWith('/recent.html')) b.skinkIdleSince = Date.now() - 3600000 + i;
+                const path = b.currentURI.filePath;
+                if (path !== '/recent.html') b.skinkIdleSince = Date.now() -
+                    (path === '/second.html' ? 2400000 : path === '/shown.html' ? 7200000 : 3600000) + i;
             }
             Services.obs.notifyObservers(null, 'memory-pressure', 'heap-minimize');
         """)
@@ -3232,8 +3245,9 @@ class UINext(unittest.TestCase):
         m.execute_script('''
             const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
             Downloads.createDownload({source: arguments[0], target: arguments[1]}).then(async d => {
+                const done = d.start();
                 await (await Downloads.getList(Downloads.PUBLIC)).add(d);
-                await d.start();
+                await done;
                 window.heldDone = true;
             });
         ''', script_args=[site + '/held', str(self.data_root / 'held')])
@@ -3281,6 +3295,17 @@ class UINext(unittest.TestCase):
         m.execute_script(pressure + "; Services.obs.notifyObservers(null, 'memory-pressure-stop')")
         time.sleep(.5)
         self.assertTrue(present(), 'pressure ended before the document answered')
+        m.execute_script(pressure + ''';
+            const host = window.skinkPaneHost, shown = host.selected();
+            host.view(host.find(String(arguments[0])).skinkTask);
+            host.view(shown.skinkTask);
+        ''', script_args=[first])
+        time.sleep(.5)
+        self.assertTrue(present(), 'a visit while the document answered resets the clock')
+        m.execute_script(pressure)
+        time.sleep(.5)
+        self.assertTrue(present(), 'a recent task stays')
+        m.execute_script('window.skinkPaneHost.find(String(arguments[0])).skinkIdleSince = Date.now() - 3600000', script_args=[first])
         m.execute_script(pressure)
         self.wait(lambda: not present(), 'idle page put away')
         self.open_row(m, a)
@@ -3288,6 +3313,36 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(m.execute_script(self.PAGE)['id'], first)
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText"), 'slow')
         self.screenshot(m, 'idle-conversation')
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_pressure_picks_one_page_across_windows(self):
+        site = self.two_pages()
+        items = [dict(identifier=f'i{i}', state='open', text=name, page=f'{site}/{name}.html',
+                      created_at='', updated_at='') for i, name in enumerate('ab')]
+        m = self.run_app(True, agent=SCRIPTED_AGENT, files={'items.json': items})
+        first = m.current_chrome_window_handle
+        for age in (40, 60):
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(m.execute_script(self.PAGE)['rows']) == 2, 'both tasks')
+            for name in 'ab':
+                self.open_row(m, name)
+                self.wait(lambda: m.execute_script(self.PAGE)['at'] == f'{site}/{name}.html', name)
+            m.execute_script('''
+                const b = [...document.querySelectorAll('#panes browser')].find(p => p.currentURI.spec.endsWith('/a.html'));
+                b.skinkIdleSince = Date.now() - arguments[0] * 60000;
+            ''', script_args=[age])
+            if age == 40:
+                m.execute_script("window.openDialog(document.documentURI, '_blank', 'chrome,width=1000,height=750')")
+                self.wait(lambda: len(m.chrome_window_handles) == 2, 'second window')
+                m.switch_to_window(next(w for w in m.chrome_window_handles if w != first))
+        count = lambda: m.execute_script("return document.querySelectorAll('#panes browser').length")
+        m.execute_script("Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory')")
+        self.wait(lambda: count() == 1, 'the oldest page, in the second window, went')
+        m.execute_script("Services.obs.notifyObservers(null, 'memory-pressure', 'low-memory-ongoing')")
+        time.sleep(.5)
+        self.assertEqual(count(), 1)
+        m.switch_to_window(first)
+        self.assertEqual(count(), 2, 'only one across both windows, even for two rapid signals')
 
     def test_an_address_opens_with_no_ai_chosen(self):
         """On a new computer, with no AI chosen, an address opens its page at
