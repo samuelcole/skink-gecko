@@ -426,6 +426,8 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
+  // The ChatGPT route a message last went out with, by account.
+  let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
@@ -1503,6 +1505,7 @@ export function connect(window) {
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
+    chatGPTRoutes = new Map();
     endTurn();
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
@@ -1687,7 +1690,9 @@ export function connect(window) {
   // route of the turn that is running.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    return ChatGPT.start(() => turn?.route);
+    // Between messages, the agent may still ask what to remember of the last.
+    return ChatGPT.start(account => [turn?.route, chatGPTRoutes.get(account)]
+      .find(route => route?.provider === "ChatGPT" && route.account === account));
   }
 
   function closeWith(service, liveProc) {
@@ -1905,6 +1910,8 @@ export function connect(window) {
         !!pageToBringBack(params.sessionId);
     }
     mine.sent = true;
+    // Only this account's: another one takes its place.
+    if (mine.route.provider === "ChatGPT") chatGPTRoutes = new Map([[mine.route.account, mine.route]]);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2306,7 +2313,10 @@ export function connect(window) {
     if (account && provider === "Otari") {
       outcome = await otariServices(() => {})("otari.disconnect", [id]);
       if (outcome === "none") outcome = "gone";
-    } else if (account) outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    } else if (account) {
+      chatGPTRoutes.delete(id); // nothing more is asked with it
+      outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+    }
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {

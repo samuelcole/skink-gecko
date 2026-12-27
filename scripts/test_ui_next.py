@@ -14850,6 +14850,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=settings-chatgpt] button")
         self.wait(lambda: self.held(m, "marigold")[0]["aborted"], "signing out to end it", timeout=30)
 
+    def real_agent(self) -> str | None:
+        """SKINK_REAL_AGENT: a finished skink-agent to use in place of the
+        app's own. None without it."""
+        real = os.environ.get("SKINK_REAL_AGENT")
+        return real and f"#!PYTHON -u\nimport os, sys\nos.execv({real!r}, [{real!r}, *sys.argv[1:]])\n"
+
     def judging_chatgpt(self, m) -> None:
         """A stand-in ChatGPT that notes each message memory asks it about, as
         [words, account], and gives no answer while judgeFails is true. `sent`
@@ -14877,9 +14883,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         return m.execute_script("return judged")
 
     def say_and_wait(self, m, words) -> None:
-        before = len(self.typed_turns())
+        # An online AI that started the agent has a folder of its own there.
+        turns = lambda: sum(len(chat["turns"]) for chats in self.data_root.rglob("chats.json") for chat in json.loads(chats.read_text()).values())
+        before = turns()
         self.run_item(m, words)
-        self.wait(lambda: len(self.typed_turns()) > before, "the answer to: " + words, timeout=30)
+        self.wait(lambda: turns() > before, "the answer to: " + words, timeout=30)
 
     def use_chatgpt_account(self, m, client, label) -> None:
         self.assertEqual(m.execute_async_script("""
@@ -14919,25 +14927,54 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: "I like oak tables." in self.facts(), "the second message to be remembered", timeout=30)
         self.assertEqual(self.judged(m), [["I like birch spoons.", "first"], ["I like oak tables.", "first"]])
         self.assertEqual(self.facts(), ["I like birch spoons.", "I like oak tables."])
+        # Which account it is goes to the agent, and nowhere else.
+        account, window, bodies = m.execute_async_script("""
+            const [done] = arguments;
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            ChatGPT.accounts().then(all => done([all.find(a => a.active).id, document.documentElement.outerHTML, JSON.stringify(fixture.requests)]));
+        """)
+        self.assertGreater(len(account), 20)
+        self.assertIn("oak tables", bodies)
+        self.assertNotIn(account, window)
+        self.assertNotIn(account, bodies)
+        self.assertNotIn(account, (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_chatgpt_by_default_is_asked_again_what_to_remember(self):
-        """The same when ChatGPT started the agent, from the first message on."""
-        m = self.run_app(ui_next=True, memory="stand-in", extra_prefs={"skink.agent.model": ""})
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        """The same when ChatGPT started the agent, as after a restart. Until
+        then it's this computer's AI that did, and ChatGPT has a route."""
+        m = self.run_app(ui_next=True, memory="stand-in", agent=self.real_agent())
         self.wait_agent_ready(m)
         self.judging_chatgpt(m)
-        self.add_item(m, "I like birch spoons.")
+        self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: self.judged(m), "ChatGPT to be asked about the first message", timeout=60)
-        self.wait(lambda: len(self.typed_turns()) == 1, "its answer", timeout=30)
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "the shell without a choice")
+        m.execute_script("""
+            window.oldDocument = true;
+            Services.prefs.setStringPref("skink.agent.model", "--chatgpt");
+            Services.tm.dispatchToMainThread(() => window.location.reload());
+        """)
+        self.wait(lambda: m.execute_script("return !window.oldDocument && !!document.querySelector('[data-testid=add-input]')"), "the shell with ChatGPT")
+        self.judging_chatgpt(m)
+        self.wait_agent_ready(m)
         self.wait_memory(m, "installed", 60)
+        running = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.splitlines()
+        self.assertTrue([line for line in running if "gecko --gateway" in line and str(self.data_root) in line],
+                        "ChatGPT has to be what the agent was started with")
+        kept = ["I like birch spoons.", "I like oak tables.", "I like pine shelves."]
+        self.say_and_wait(m, kept[0])
+        self.wait(lambda: self.judged(m), "ChatGPT to be asked about the first message", timeout=60)
+        time.sleep(2)
         self.assertEqual(self.facts(), [])
         m.execute_script("judged.length = 0; window.judgeFails = false")
-        kept = ["I like birch spoons.", "I like oak tables.", "I like pine shelves."]
         for words in kept[1:]:
             self.say_and_wait(m, words)
-            self.wait(lambda: words in self.facts(), f"{words!r} to be remembered", timeout=30)
+            time.sleep(8)
         self.assertEqual(self.facts(), kept)
         self.assertEqual(self.judged(m), [[words, "first"] for words in kept])
 
