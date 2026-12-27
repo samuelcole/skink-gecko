@@ -151,6 +151,7 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
     const learn = browser && learners.get(browser.documentGlobal);
     if (!learn || browsingContext.parent || browsingContext.usePrivateBrowsing ||
         manager !== browsingContext.currentWindowGlobal) return;
+    waiting.get(browser)?.();
     const words = data?.words;
     if (typeof words !== "string" || !words || words.length > 200) return;
     const principal = manager.documentPrincipal;

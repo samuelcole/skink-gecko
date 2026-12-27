@@ -66,7 +66,13 @@ SITES = {
     "number": (form(), None),
     "card": (form("q", "/search", more="<input name=n autocomplete=cc-number>"), None),
     "address": (form("q", "/search", box='<input id=box name={name} autocomplete=street-address>'), None),
-    "failed": (form("q", "/broken"), None),
+    # A sign-in that asks for the name first.
+    "name-first": (form("username", "/"), None),
+    "with-number": (form(more="<input id=age name=age type=number>"), None),
+    # The page stops the first search, and then more is filled in.
+    "stopped": (form(more="<input id=town name=town>") + "<script>document.forms[0].addEventListener('submit', e => e.preventDefault(), {once: true})</script>", None),
+    # The agent would take this address, so only its failing rules it out.
+    "failed": (form("q", "/find"), None),
     "elsewhere": (form("q", "https://post.example/search"), None),
     "home": (form("q", "/search"), None),
     # The person clicks, and later the page submits by itself.
@@ -94,7 +100,7 @@ class Shops(BaseHTTPRequestHandler):
         if url.path == "/tag":
             words = parse_qs(url.query)["q"][0]
             self.answer(302, Location=f"/tag/{words.split()[0]}?q={quote_plus(words)}")
-        elif url.path == "/broken":
+        elif self.headers["Host"].startswith("failed.") and url.path == "/find":
             self.answer(500, "Something went wrong")
         elif self.path == "/":
             self.answer(200, SITES[self.headers["Host"].split(".")[0]][0])
@@ -178,6 +184,13 @@ class UISearches(UIPages):
             words = {"email": "reader@example.org", "number": "81726354"}.get(name, WORDS)
             self.press(m, *words)
             self.wait(lambda: self.value(m, "#box") == words, f"the words in {name}'s box")
+            if name == "stopped":
+                self.click_page(m, "#go")
+                time.sleep(0.5)
+            for box, more in {"with-number": [("#age", "42")], "stopped": [("#town", "Oslo")]}.get(name, []):
+                self.click_page(m, box)
+                self.press(m, *more)
+                self.wait(lambda: self.value(m, box) == more, f"{more} in {name}'s other box")
             if name == "enter":
                 self.press(m, "Enter")
             else:
@@ -236,6 +249,9 @@ class UISearches(UIPages):
             told = [r["params"] for r in requests if r.get("method") == "skink/site-guides"]
             print("told:", json.dumps(told))
             self.assertTrue(told and all(set(t) == {"action", "site", "path", "key"} for t in told))
+            # What the window sends, whatever the agent would then refuse. The
+            # words "ana-lee" weren't typed, so only the agent can tell.
+            self.assertEqual({t["site"][8:-8] for t in told}, {name for name, (_, known) in SITES.items() if known} | {"account"})
         self.screenshot(m, self._testMethodName)
         self.quit_app(m)
         self.running = False
