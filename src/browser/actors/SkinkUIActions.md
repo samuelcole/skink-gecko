@@ -142,6 +142,11 @@ It’s just the origin for the sign-in field, or `null` to leave it blank.
 Only on an Otari turn, the host translates `"model_refused"` with
 `error.data.refusal` `"otari_credit"` to reason `"otari_credit"`. Older hosts
 ignore the extra field and still offer another AI.
+`"context_too_long"` means even the newest turn would not fit. The window
+asks the person to ask for less. The ChatGPT bridge signals an explicit
+`context_length_exceeded` with that fixed code and status 400 in its error
+frame, not OpenAI's message. The agent can retry with fewer earlier turns
+before it shows an error; the saved conversation stays complete.
 The host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a

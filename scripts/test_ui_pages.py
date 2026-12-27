@@ -2,6 +2,8 @@
 
 Same app, helpers and arguments as test_ui_next.py; needs no model:
 
+- test_pages_server_auth: the server accepts only the current task's exact
+  token, and refuses requests from a web origin even with that token.
 - test_a_form_offers_earlier_entries: a field offers what was typed there
   before, by keyboard and by mouse, and an entry can be deleted.
 - test_a_form_offers_saved_passwords: a sign-in form offers the saved names,
@@ -19,6 +21,8 @@ import sys
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -150,6 +154,57 @@ class UIPages(UINext):
 
     def on(self, m: Marionette, title: str) -> None:
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == title, f"the {title} page")
+
+    def test_pages_server_auth(self):
+        """Each task gets its own page server token. Even with it, a web
+        origin cannot use the server, and the next task retires the token."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.testBindings = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const bound = bind.apply(this, args);
+              window.testBindings.push([bound.url, bound.token]);
+              return bound;
+            };
+        """)
+
+        def task(words, count):
+            self.run_item(m, words)
+            self.wait(lambda: m.execute_script("return window.testBindings.length") >= count, "the task's page server")
+            return m.execute_script("return window.testBindings.at(-1)")
+
+        # Send Origin on the wire: the browser's fetch strips this header.
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def ping(url, token=None, origin=None):
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = "Bearer " + token
+            if origin:
+                headers["Origin"] = origin
+            request = urllib.request.Request(url, b'{"jsonrpc":"2.0","id":1,"method":"ping"}', headers)
+            try:
+                with client.open(request, timeout=5) as reply:
+                    return reply.status
+            except urllib.error.HTTPError as error:
+                error.close()
+                return error.code
+
+        # Give the scripted agent two completed turns, not a pending approval
+        # that would keep the second task in the queue.
+        (self.data_root / "go").touch()
+        first = task("say First task", 1)
+        self.assertEqual(ping(*first), 200)
+        self.assertEqual(ping(first[0]), 401)
+        self.assertEqual(ping(first[0], "unknown"), 401)
+        self.assertEqual(ping(first[0], first[1] + "-not-it"), 401)
+        self.assertEqual(ping(*first, origin="https://example.org"), 403)
+        second = task("say Second task", 2)
+        self.assertEqual(ping(*second), 200)
+        self.assertEqual(ping(*first), 401)
 
     def test_a_form_offers_earlier_entries(self):
         url = self.serve(form=self.form_page)
