@@ -32,6 +32,11 @@
 // something up and the words for each step are the agent's, and so is the
 // search, unless an Otari server is set up for it. Then web_search is offered
 // here too, and wins, because the sign-in key never leaves this process.
+// webpane_point also sends back the words it marked and the page's address, from
+// the live page, for the agent to keep with the answer.
+//
+// "pane.point" is a click on such a passage under an answer. The person asked
+// for it, so there's no question, no agent, and the page is theirs after it.
 //
 // An online model starts only once the person has chosen it in this UI, and a
 // conversation moves to one only after a yes to the question in the
@@ -39,7 +44,7 @@
 // here for every prompt; the bundle can't name one in a prompt.
 
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { agentEnvironment, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
+import { agentEnvironment, CHATGPT_PORT_BUSY, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
@@ -90,9 +95,6 @@ async function turnMemoryOn() {
 
 // Every window's choices under way, which can be the local model's download.
 const modelJobs = new Set();
-
-// What to do when the local model doesn't fit in memory.
-const MEMORY_ADVICE = "Close some apps and try again.";
 
 function check(ok) {
   if (!ok) throw new Error("Invalid Skink request");
@@ -331,6 +333,7 @@ export function connect(window) {
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
+  const passageClicks = new Map(); // session -> the click on a passage still being answered
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
@@ -539,13 +542,17 @@ export function connect(window) {
     if (!url) return;
     addresses.get(session).opened = true;
     try {
-      const { browser: page } = ensurePane(session);
+      const pane = ensurePane(session), { browser: page } = pane;
       // A public name may lead here by now, whoever gave it.
       const { localAddresses } = SkinkAgent;
       localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));
       startLoad(page, url.href);
-      // Refused, it leaves no empty page behind.
-      SkinkAgent._loaded(page).then(() => localAddresses.refused(page) && takeAway(session, page)).catch(() => {});
+      // A document can be visible before the passage has arrived. A click
+      // during restore waits on the same bounded load as the restore itself.
+      pane.restoring = SkinkAgent._loaded(page)
+        .then(() => localAddresses.refused(page) && takeAway(session, page))
+        .catch(() => {})
+        .finally(() => { pane.restoring = null; });
     } catch {
       // The conversation shows without it.
     }
@@ -783,14 +790,21 @@ export function connect(window) {
   }
 
   // Only looks: the agent asks before it decides anything, and again before each step.
+  // A task in the background may ask about its own page: the question waits, and
+  // nothing is pressed until that page is in front. One behind its own popup may not.
   async function describeTargets(session, { refs, options }, signal) {
-    const shown = visibleDocument(panes.get(session)?.browser);
+    const page = () => {
+      const browser = panes.get(session)?.browser;
+      if (viewing === session) return visibleDocument(browser);
+      return browser && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser ? webDocument(browser) : null;
+    };
+    const shown = page();
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
     const wanted = Array.isArray(options) ? refs.map((_, i) => typeof options[i] === "string" ? options[i].slice(0, 1000) : null) : [];
     const found = await askPage(shown.global, "Skink:ActTargets", { refs, options: wanted }, signal);
-    if (!found || visibleDocument(panes.get(session)?.browser)?.global !== shown.global) {
+    if (!found || page()?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
     return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds, choices: found.choices } };
@@ -839,19 +853,80 @@ export function connect(window) {
     if (busy) return busy;
     takePage(session);
     const at = Date.now();
-    const found = await askPage(global, "Skink:Point", { quote, near, checkOnly: deferred, requireVisible: true }, signal);
+    const found = await markWords(pane, global, { quote, near, checkOnly: deferred }, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (webDocument(pane.browser)?.global !== global) {
+    if (found.reason === "stale") {
       return { text: "The page changed before the passage was marked. Read it again.", isError: true };
     }
-    if (!found) return { text: "The page isn't answering.", isError: true };
+    if (found.reason === "cantOpen") return { text: "The page isn't answering.", isError: true };
     if (!found.ok) {
       return { text: (found.error || "That passage is not on this page.") +
-        (found.many ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
+        (found.reason === "many" ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
     pane.pointed = deferred ? { global, quote, near, at } : null;
     if (deferred) pointAgain(pane); // it may have come into view during the check
-    return { text: "Highlighted." };
+    // Kept only if every word of it is on the page: it's shown as the page's own.
+    return { text: "Highlighted.",
+      ...(found.whole ? { structuredContent: { passage: { text: found.whole, url: found.url } } } : {}) };
+  }
+
+  // Marks words on the page that's open in `pane`, for Skink and for a click on
+  // a passage alike.
+  async function markWords(pane, global, words, signal) {
+    const found = await askPage(global, "Skink:Point", { ...words, requireVisible: true }, signal);
+    if (signal.aborted || webDocument(pane.browser)?.global !== global) return { ok: false, reason: "stale" };
+    if (!found) return { ok: false, reason: "cantOpen" };
+    if (!found.ok) return { ok: false, reason: found.many ? "many" : "notFound", error: found.error };
+    return { ok: true, whole: found.whole, url: found.url };
+  }
+
+  // Goes back to a passage: on the page that's open if it's the same one, else
+  // on that page, opened in the task's own pane. A later click in the task, or
+  // leaving it, cancels one that's still loading.
+  async function goToPassage(session, text, url, site) {
+    passageClicks.get(session)?.abort();
+    const controller = new AbortController();
+    passageClicks.set(session, controller);
+    const { signal } = controller;
+    try {
+      const clicked = Date.now();
+      const original = panes.get(session);
+      const covered = () => {
+        const shown = window.skinkPaneHost.selected();
+        return viewing !== session || (shown && shown !== original?.browser);
+      };
+      if (covered()) return { ok: false, reason: "cantOpen" };
+      if (original?.restoring) await original.restoring;
+      // They clicked another passage, left the task or went somewhere else.
+      if (signal.aborted || SkinkAgent.uses.get(session)?.at > clicked) return { ok: false, reason: "stale" };
+      if (covered()) return { ok: false, reason: "cantOpen" };
+      let page = webDocument(original?.browser);
+      // Compared without "?" and "#", which aren't kept with a passage.
+      const here = page && (url ? page.uri.prePath + page.uri.filePath === url.origin + url.pathname
+        : !!site && sameSite(page.uri.host, site));
+      if (!here && !url) return { ok: false, reason: "cantOpen" };
+      const pane = ensurePane(session);
+      // Instead of a page Skink was opening there.
+      SkinkAgent.userInput(pane.browser, here ? "mousedown" : "address");
+      if (!here) {
+        const opened = await showPage(session, pane, url, signal, { given: true, clicked: true });
+        if (signal.aborted || opened.structuredContent?.skink === "page_in_use") return { ok: false, reason: "stale" };
+        page = opened.isError ? null : webDocument(pane.browser);
+        // It may have led to another site, and the passage names this one.
+        if (!page || !sameSite(page.uri.host, url.hostname)) return { ok: false, reason: "cantOpen" };
+      }
+      if (visibleDocument(pane.browser)?.global !== page.global) return { ok: false, reason: "cantOpen" };
+      const { ok, reason } = await markWords(pane, page.global, { quote: text, requireWhole: true }, signal);
+      return ok ? { ok } : { ok, reason };
+    } finally {
+      if (passageClicks.get(session) === controller) passageClicks.delete(session);
+    }
+  }
+
+  // The agent leaves out "www." and keeps an IPv6 address's brackets.
+  function sameSite(one, other) {
+    const plain = host => host.toLowerCase().replace(/^www\./, "").replace(/^\[|\]$/g, "");
+    return plain(one) === plain(other);
   }
 
   function pointAgain(pane) {
@@ -943,10 +1018,19 @@ export function connect(window) {
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
+    return showPage(session, pane, url, signal, { given: typed });
+  }
+
+  // Opens `url` in a task's own pane, whoever asked for it. `given`: the address
+  // is the person's own. `clicked`: so is the opening, and using the page from
+  // before doesn't stop it, unless they go somewhere else from there.
+  async function showPage(session, pane, url, signal, { given, clicked = false }) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
-    window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
+    // Only an agent turn reserves a place between attempts. A click has no
+    // endTurn to release the reservation if the page cannot be opened.
+    if (!clicked) window.skinkPaneHost.expect(session, Services.io.newURI(url.href));
     const settle = window.skinkPaneHost.hold(browser, { covers: true });
     let there;
     // Used while the next page is still on its way: the one on show stays, or
@@ -955,10 +1039,18 @@ export function connect(window) {
     const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
-      if (!stillBefore()) return;
+      const leaves = ["address", "back", "forward", "reload"].includes(input);
+      // Scrolling the old page doesn't cancel a quotation click. Once the
+      // destination is in use, though, never scroll it out from under them.
+      if (clicked && !stillBefore()) {
+        taken ??= inUse(session);
+        goes = true;
+        return;
+      }
+      if (!stillBefore() || (clicked && !leaves)) return;
       taken ??= inUse(session);
       if (!taken) return;
-      if (["address", "back", "forward", "reload"].includes(input)) goes = true;
+      if (leaves) goes = true;
       else if (!goes) browser.stop();
     };
     const kept = () => taken && (goes || stillBefore());
@@ -982,7 +1074,12 @@ export function connect(window) {
         there = !!webDocument(browser);
         return taken;
       }
-      SkinkAgent.localAddresses.opening(browser, url.href, typed);
+      const shown = window.skinkPaneHost.selected();
+      if (clicked && (viewing !== session || (shown && shown !== browser))) {
+        there = !!webDocument(browser);
+        return { isError: true };
+      }
+      SkinkAgent.localAddresses.opening(browser, url.href, given);
       const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
       if (kept()) {
         there = !!webDocument(browser);
@@ -1005,7 +1102,7 @@ export function connect(window) {
     }
   }
 
-  // Opens the page for openPane(). `there` says whether the pane ended up on a
+  // Opens the page for showPage(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
   async function visit(session, pane, url, signal, kept) {
     let browser, before, within;
@@ -1328,6 +1425,22 @@ export function connect(window) {
               void continueHere(turn, procRef);
               return;
             }
+            // The person can change the default before this answer arrives.
+            if (["key_refused", "model_refused", "limit_reached"].includes(parsed.error?.data?.reason)) {
+              const data = parsed.error.data;
+              data.provider = turn.route.provider;
+              if (data.provider === "Otari" && data.reason === "key_refused") {
+                // Only the origin, as for a failed sign-in at startup. Never
+                // take the retry address from the service's error or a later choice.
+                const url = URL.parse(turn.route.destination);
+                data.otariOrigin = url && ["https:", "http:"].includes(url.protocol) ? url.origin : null;
+              }
+              // Older windows read only the general refusal from the agent.
+              if (data.provider === "Otari" && data.reason === "model_refused" && data.refusal === "otari_credit") {
+                data.reason = "otari_credit";
+              }
+              text = JSON.stringify(parsed);
+            }
             // Where it went, so that a later change of model asks first.
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
@@ -1373,7 +1486,7 @@ export function connect(window) {
           }
           const refusal = parsed.method === undefined && memoryRefusal(parsed);
           if (refusal) {
-            parsed.error.message = memoryMessage(refusal, MEMORY_ADVICE);
+            parsed.error.message = refusal.message;
             text = JSON.stringify(parsed);
           } else if (parsed.method === undefined && parsed.error?.data?.reason === "model_missing") {
             // Same plain-language rewrite as the memory refusal above, for
@@ -1404,7 +1517,11 @@ export function connect(window) {
     }
     if (method === "session/prompt") {
       check(typeof params.sessionId === "string" && Array.isArray(params.prompt));
-      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: { skinkTyped: params.typed === true, ...(params.handBack === true ? { skinkHandBack: true } : params.look === true ? { skinkLook: true } : {}) } };
+      const meta = { skinkTyped: params.typed === true };
+      if (params.handBack === true) meta.skinkHandBack = true;
+      else if (params.look === true) meta.skinkLook = true;
+      else if (params.retry === true) meta.skinkRetry = true;
+      return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: meta };
     }
     if (method === "skink/items") {
       const allowed = ["action", "id", "text", "typed", "url", "parent", "state", "sessionId", "archived", "query"];
@@ -1578,7 +1695,7 @@ export function connect(window) {
     const chosen = choice === undefined ? defaultRoute : routes.get(choice);
     if (!chosen) {
       endTurn();
-      return refuse("Not sent. The model this was for isn’t set up any more. Send it again.");
+      return refuse("Not sent. The AI this was for isn’t set up any more. Send it again.");
     }
     const liveProc = proc;
     const current = () => check(proc === liveProc && turn === mine);
@@ -1617,8 +1734,8 @@ export function connect(window) {
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
-        : provider === "Local" ? "Not sent. The local model isn’t installed, or its file is damaged."
-        : error?.name === "ChatGPTPortBusy" ? "Not sent. ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : provider === "Local" ? "Not sent. Skink’s AI isn’t installed, or its file is damaged."
+        : error?.name === "ChatGPTPortBusy" ? "Not sent. " + CHATGPT_PORT_BUSY
         : "Not sent. Could not use " + provider + ". Check your sign-in.");
     }
     if (mine.cancelled) {
@@ -1637,6 +1754,13 @@ export function connect(window) {
       }
       params.prompt = [{ type: "text", text: page.text, annotations: { audience: ["assistant"] } }];
       if (page.selected) params._meta.skinkSelection = true;
+    }
+    // tools/list describes only the selected page. A retry from the list
+    // must also leave a background task's page alone, without describing it.
+    if (params._meta.skinkRetry) {
+      // After a restart, an unselected task's page is still waiting to load.
+      params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true ||
+        !!pageToBringBack(params.sessionId);
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
@@ -1813,17 +1937,26 @@ export function connect(window) {
 
   async function chooseOtari(job, address) {
     check(typeof address === "string" && address.length <= 512);
-    const { otariServices, otariRequestApi } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const { otariServices, otariRequestApi, parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
     const otari = otariServices(async url => {
       closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
       job.progress("Sign in to Otari");
     });
     job.stop = () => void otari("otari.cancelConnect", []);
-    // The sign-in for this server, or one from before Otari's API moved here.
-    const find = apis => apis.find(api => new URL(api).host === hostOf(address)) ??
-      apis.find(api => new URL(otariRequestApi(api)).host === hostOf(address));
+    // An explicit API path names one sign-in. Only a bare server can
+    // resume a sign-in without knowing which prefix it used.
+    const parsed = parseOtariAddress(address);
+    const explicit = parsed.ok && parsed.prefix;
+    const chosenOrigin = explicit ? parsed.origin : originOf(address);
+    const matches = api => parsed.ok && (explicit
+      ? api === chosenOrigin + explicit
+      : new URL(api).host === hostOf(address));
+    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
+    function checkOrigin(origin) {
+      if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+    }
     async function signIn() {
       try {
         // One that was refused is replaced under its own address, because the
@@ -1839,7 +1972,14 @@ export function connect(window) {
     for (let again = false; !models; again = true) {
       api = saved();
       if (!api) {
-        const had = find([...savedGateways().keys()]);
+        const apis = [...savedGateways().keys()];
+        const had = find(apis);
+        // Keep the warning for a sign-in under the other scheme, but only
+        // when there's no exact match. Never try that sign-in instead.
+        if (!again && !had && explicit) {
+          const other = apis.map(api => new URL(api)).find(url => url.host === hostOf(chosenOrigin) && url.pathname === explicit);
+          if (other) checkOrigin(other.origin);
+        }
         const result = await signIn();
         api = saved();
         // Stopped just as it was saved: its key is revoked, and it goes. If that
@@ -1855,7 +1995,7 @@ export function connect(window) {
       route = await onlineRoute({ provider: "Otari", destination: api, model: "unknown" });
       if (job.cancelled) return false;
       const { origin } = new URL(otariRequestApi(api));
-      if (origin !== originOf(address)) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
+      checkOrigin(origin);
       try {
         models = await gatewayModels(window, api);
       } catch (error) {
@@ -1877,7 +2017,11 @@ export function connect(window) {
 
   async function chooseChatGPT(job) {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    if (!(await ChatGPT.accounts()).some(a => a.active && a.connected)) {
+    const account = (await ChatGPT.accounts()).find(a => a.active && a.connected);
+    // OpenAI may have refused this account's saved tokens since it last
+    // signed in: still "connected" (see ChatGPT.accounts()), but worth a
+    // fresh sign-in rather than a silent retry with the same tokens.
+    if (!account || account.refused) {
       const login = new AbortController();
       const timer = setTimeout(() => login.abort(), 300000);
       job.stop = () => login.abort();
@@ -1891,10 +2035,16 @@ export function connect(window) {
       let closePages = null;
       if (job.cancelled) return false;
       try {
-        await ChatGPT.connect(null, login.signal, here && (url => {
+        const signedIn = await ChatGPT.connect(account?.id ?? null, login.signal, here && (url => {
           job.progress("Waiting for you to sign in");
           closePages = window.skinkPaneHost.openSignIn(url, job.cancel);
         }));
+        // Keep the live listener, but use the model offered at this sign-in.
+        const service = chatGPT.get(signedIn.id);
+        if (service) {
+          service.gateway.model = signedIn.model;
+          service.modelName = signedIn.modelName;
+        }
       } catch (error) {
         if (job.cancelled) return false;
         throw new Told(error?.name === "BrowserUnavailable"
@@ -1949,7 +2099,7 @@ export function connect(window) {
     } catch (error) {
       if (job.cancelled) return "cancelled";
       return { error: error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
-        : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+        : error?.name === "ChatGPTPortBusy" ? CHATGPT_PORT_BUSY
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
         : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
         : "Could not connect to ChatGPT. Check your sign-in, then try again." };
@@ -2110,7 +2260,12 @@ export function connect(window) {
         let problem = !!provider;
         try {
           const saved = provider === "Otari" ? asOtari(savedGateway()) : {};
-          if (saved.destination) server = new URL(saved.destination).origin;
+          if (saved.destination) {
+            const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const url = new URL(saved.destination);
+            const parsed = ["https:", "http:"].includes(url.protocol) && parseOtariAddress(url.origin + url.pathname);
+            server = parsed && parsed.ok ? parsed.origin + (parsed.prefix ?? "") : "";
+          }
           if (provider) online = await onlineRoute({ ...saved, provider });
           if (online) problem = false;
         } catch {
@@ -2151,8 +2306,8 @@ export function connect(window) {
           // wording, the one place that text lives): a generic local
           // failure has none of those to give, so it throws empty.
           throw new Error(error instanceof Told ? error.message
-            : error?.name === "SkinkNotEnoughMemory" ? memoryMessage(error, MEMORY_ADVICE)
-            : error?.name === "ChatGPTPortBusy" ? "ChatGPT’s local port is busy. Close other Skink windows and try again."
+            : error?.name === "SkinkNotEnoughMemory" ? memoryMessage()
+            : error?.name === "ChatGPTPortBusy" ? CHATGPT_PORT_BUSY
             : error?.name === "SkinkInUse" ? "Skink is already open. Quit the other copy, then try again."
             : online && !(error instanceof NotStarted) ? cantSignIn()
             : "");
@@ -2241,7 +2396,10 @@ export function connect(window) {
           bringBack(session);
           view(session);
         }
-        else if (viewing === session) view(null);
+        else {
+          passageClicks.get(session)?.abort();
+          if (viewing === session) view(null);
+        }
         return;
       }
 
@@ -2249,6 +2407,7 @@ export function connect(window) {
         const [session] = args;
         check(typeof session === "string" && session);
         if (moved.has(session)) return; // it has a session now, and its pages with it
+        passageClicks.get(session)?.abort();
         // Gone from the list, not closed: an item put back has its page.
         leaving = session;
         try {
@@ -2260,6 +2419,17 @@ export function connect(window) {
         return;
       }
 
+      if (action === "pane.point") {
+        const [task, target] = args;
+        check(typeof task === "string" && task);
+        const { text, url: href, site } = asObject(target);
+        check(typeof text === "string" && text.trim() && text.length <= MAX_PASSAGE);
+        check(site === undefined || typeof site === "string");
+        const url = href === undefined ? null : parseWebUrl(href);
+        check(href === undefined || url);
+        return goToPassage(nowAt(task), text, url, site);
+      }
+
       // A link the person clicked in an answer opens in that item's page, and
       // so does an address typed over it. One typed for a new item names it.
       if (action === "link") {
@@ -2267,6 +2437,8 @@ export function connect(window) {
         const url = parseWebUrl(href);
         check(url && (task === undefined || (typeof task === "string" && task.startsWith("item:"))));
         const pane = ensurePane(task ? nowAt(task) : viewing);
+        // A click waiting for restore has not installed onUse yet.
+        passageClicks.get(pane.task)?.abort();
         // Instead of the page Skink was opening there.
         if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
         SkinkAgent.localAddresses.release(pane.browser);

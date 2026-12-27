@@ -450,6 +450,43 @@ test("an open item needs the person unless Skink is on it, or it waits its turn"
   assert.equal(needsYou({ ...item!, state: "open", status: "waiting" }, asking), true, "a question for the person");
 });
 
+test("only a full disk gets the advice to free space when saving a task", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  const message = "Unsupported or failed agent request";
+  for (const reason of [undefined, "no_space"]) {
+    failNext({ code: -32603, message, data: { reason } });
+    await list.finish("i1");
+    const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+    assert.equal(list.getSnapshot().error, reason ? `Skink couldn’t save that. Free up some space on ${device}, then try again.` : message);
+  }
+});
+
+test("a full disk during removal says what couldn't be removed", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  assert.equal(await list.remove("i1"), false);
+  assert.match(list.getSnapshot().error!, /^Skink couldn’t remove that\. Free up some space/);
+  assert.equal(await list.remove("i1"), true);
+});
+
+test("a failed completion doesn't turn an oversized reply into a retry", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a", sessionId: "s9" }]);
+  await list.start();
+  await list.show("i1");
+  assert.equal(await list.run("i1", "x".repeat(4097)), null);
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  await list.finish("i1");
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
+  assert.match(list.getSnapshot().error!, /Free up some space/);
+  await list.run("i1", "x".repeat(4097));
+  assert.equal(list.getSnapshot().error, null, "the earlier save failure mustn't hide a new warning");
+  await list.finish("i1");
+  await list.tick("i1", false);
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.", "undo restores the draft too");
+});
+
 test("an item that couldn't be finished stays on show, with the reason", async () => {
   const { list, items, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
@@ -682,8 +719,8 @@ test("turn_failed becomes a plain-language message, on the item, cleared by Stop
 test("a service that said no is named, and marked as not worth trying again", async () => {
   const { list, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();
-  const refuse = async (reason: string) => {
-    failNext({ code: -32603, message: "raw words from the service", data: { reason } });
+  const refuse = async (reason: string, provider?: string, otariOrigin?: string) => {
+    failNext({ code: -32603, message: "raw words from the service", data: { reason, provider, otariOrigin } });
     assert.equal(await list.run("i1"), null);
     const { runErrors, refusals } = list.getSnapshot();
     return [runErrors.i1, refusals.i1];
@@ -691,7 +728,19 @@ test("a service that said no is named, and marked as not worth trying again", as
   assert.deepEqual(await refuse("model_refused"), ["The AI turned this down.", "request"]);
   list.ai = "Otari";
   assert.deepEqual(await refuse("model_refused"), ["Otari turned this down.", "request"]);
-  assert.deepEqual(await refuse("key_refused"), ["Otari didn’t accept your key.", "key"]);
+  assert.deepEqual(await refuse("key_refused"), ["Otari needs you to sign in again.", { place: "otari", server: "" }]);
+  const server = "https://eu.api.otari.ai";
+  assert.deepEqual(await refuse("key_refused", "Otari", server), ["Otari needs you to sign in again.", { place: "otari", server }]);
+  assert.deepEqual(await refuse("limit_reached"),
+    ["Otari turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  assert.deepEqual(await refuse("otari_credit", "Otari"), ["Otari says there isn't enough credit for this request.", "request"]);
+  assert.deepEqual(await refuse("otari_credit", "ChatGPT"), ["ChatGPT turned this down.", "request"]);
+  // The host knows which provider took the turn, even after a change of default.
+  assert.deepEqual(await refuse("key_refused", "ChatGPT", server), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
+  assert.deepEqual(await refuse("limit_reached", "ChatGPT"),
+    ["ChatGPT turned this down because of a request limit. Try again later, or choose another AI.", "limit"]);
+  list.ai = "ChatGPT";
+  assert.deepEqual(await refuse("key_refused"), ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }]);
   assert.deepEqual(await refuse("turn_failed"), ["This didn't work. Try again.", undefined]);
   assert.equal((await refuse("constructor"))[1], undefined);
   // Another AI may take it.
@@ -704,18 +753,21 @@ test("a service that said no is named, and marked as not worth trying again", as
 });
 
 test("trying again sends what didn't work, once, and not the task's first words", async () => {
-  const { list, refused, prompts, finish } = fakeAgent([{ text: "first" }]);
+  const { list, refused, prompts, finish, sent } = fakeAgent([{ text: "first" }]);
   await list.start();
   const first = list.run("i1");
   await settle();
   finish("an answer");
   await first;
-  const no = { code: -32603, message: "raw words", data: { reason: "model_refused" } };
+  // Older hosts ignore the optional subtype and still offer another AI.
+  const no = { code: -32603, message: "raw words", data: { reason: "model_refused", refusal: "otari_credit" } };
   refused.set("and then?", no);
   const box: unknown[] = [];
   list.retaken = (id, text) => box.push(["out", id, text]);
   list.returned = (id, text, shown) => box.push(["back", id, text, shown]);
   await list.run("i1", "and then?");
+  assert.equal(list.getSnapshot().refusals.i1, "request");
+  assert.equal(list.getSnapshot().runErrors.i1, "The AI turned this down.");
   list.chose(1);
   // It's in the box too, so it leaves that, and comes back if it fails again.
   assert.equal(await list.again("i1"), false);
@@ -724,6 +776,8 @@ test("trying again sends what didn't work, once, and not the task's first words"
   const again = list.again("i1");
   await settle();
   assert.deepEqual(prompts(), ["first", "and then?", "and then?", "and then?"]);
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.retry),
+    [undefined, undefined, true, true]);
   finish("another");
   await again;
   assert.deepEqual(box.splice(0), [["out", "i1", "and then?"]]);
