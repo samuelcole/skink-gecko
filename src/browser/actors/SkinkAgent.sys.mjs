@@ -85,11 +85,26 @@ const LocalAddresses = {
 
   began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
 
-  /** Before Skink opens `href`, or goes back to it. `given`: the person gave
-   * that address. `within`: a redirect may not leave this address's site. */
-  opening(browser, href, given, within = null) {
+  kept: new WeakMap(), // browser -> the site it can't leave while a search opens there
+
+  /** While `open` runs, nothing but the person takes `browser` off this site:
+   * a request for a page elsewhere is stopped before it's sent. */
+  async keepTo(browser, site, open) {
     this.start();
-    this.loads.set(browser, { within, given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
+    const rule = { site };
+    this.kept.set(browser, rule);
+    try {
+      return await open();
+    } finally {
+      // A newer search has its own.
+      if (this.kept.get(browser) === rule) this.kept.delete(browser);
+    }
+  },
+
+  /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
+  opening(browser, href, given) {
+    this.start();
+    this.loads.set(browser, { given: given ? Services.io.newURI(href) : null, answered: false, refused: false, acted: Date.now() });
   },
   /** The page in `old` crashed, and Skink opens its address again in `browser`. */
   crashed(old, browser, url) {
@@ -103,8 +118,7 @@ const LocalAddresses = {
     const load = this.loads.get(browser);
     if (load) load.refused = false;
   },
-  /** "local", "name" for one that no public site can have, "elsewhere" for a
-   * redirect off the site it had to stay on, or false. */
+  /** "local", "name" for one that no public site can have, or false. */
   refused(browser) {
     return this.loads.get(browser)?.refused ?? false;
   },
@@ -161,6 +175,7 @@ const LocalAddresses = {
   release(browser) {
     this.start();
     this.loads.delete(browser);
+    this.kept.delete(browser);
   },
 
   start() {
@@ -249,8 +264,8 @@ const LocalAddresses = {
     const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
     const direct = !proxy || proxy.type === "direct";
     if (topic === "http-on-modify-request") {
-      if (load?.within && !load.answered && !ofOneSite(uri, load.within)) {
-        load.refused = "elsewhere";
+      const rule = this.kept.get(browser);
+      if (rule && !ofOneSite(uri, rule.site)) {
         subject.cancel(Cr.NS_BINDING_ABORTED);
         return;
       }
@@ -336,6 +351,7 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
+    if (input && input !== "scroll") this.localAddresses.kept.delete(browser);
     // What the person does to sign in is nothing to a task.
     if (input && browser.skinkTask !== undefined && !browser.skinkHeld?.signIn) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.

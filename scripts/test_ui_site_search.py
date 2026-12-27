@@ -7,6 +7,7 @@ made up and served from this computer.
   given, whatever the language, the encoding, or whether it's on show.
 - test_the_page_on_show_is_searched_as_it_is: it isn't opened a second time.
 - test_a_site_that_moved: only the site that was asked about gets the words.
+- test_the_rule_ends_with_the_search: after it, pages go where they like again.
 - test_off: as it ships, nothing of this is there.
 - test_left_alone: anything else is opened as it is, and gets no words.
 - test_nothing_is_typed: the page's own scripts see no typing, click or submit.
@@ -68,6 +69,7 @@ ALONE = {
     "unticked": form(BOX + "<input type=checkbox name=all value=1 checked>") + "<script>document.querySelector('[type=checkbox]').checked = false</script>",
     "dated": form(BOX + "<input type=date name=born>") + "<script>document.querySelector('[type=date]').value = '1980-02-03'</script>",
     "country": form(BOX + "<select name=c autocomplete=country><option value=ch selected>CH<option value=de>DE</select>"),
+    "asleep": form(BOX + "<input disabled autocomplete=email>"),
     "password": form(BOX + "<input type=password name=p>"),
     "message": form(BOX + "<textarea name=message></textarea>"),
     "email": form(BOX + "<input type=email name=mail>"),
@@ -83,17 +85,28 @@ FALSE = {
     "join": form("<input type=search name=address>", "action=/join"),
     "say": form("<input type=search name=message>", "action=/post-a-message"),
 }
+# The page signs in to one part of its site. Asked for a password in another, the
+# browser answers with the same one, and nobody sees a question.
+SIGNED_IN = """<div id=d></div><script>const ask = new XMLHttpRequest(); ask.open("GET", "/members/", true, "ada", "pass");
+  ask.onload = () => { d.innerHTML = `""" + form(attrs="action=/guarded") + """`; }; ask.send()</script>"""
 FAILS = {"broken": form(attrs="action=/broken"), "gone": form(attrs="action=/gone"),
-         "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
+         "guarded": SIGNED_IN, "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
+# Results that go to another site by themselves, to a page that fails there.
+MOVES_ON = "<script>location.replace('http://other.example.org/broken')</script>"
 # A front page that sends its visitors on: where to.
 MOVES = {"oldshop": "http://newshop.example.org/", "bare": "http://www.example.com/"}
-PAGES = {"newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
+# The front page goes elsewhere by itself, but only once the test says so.
+LEAVES = form(attrs="action=/away") + """<script>setInterval(async () => {
+  if (await (await fetch("/leave")).text() === "yes") location.href = "http://other.example.org/"; }, 200)</script>"""
+PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(attrs="action=/slow"), "newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
 
 
 class UISiteSearch(UINext):
     def open_sites(self, on=True):
         self.asked = asked = []
         self.fronts = fronts = []
+        self.held = held = threading.Event()
+        self.addCleanup(held.set)
 
         class Sites(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -113,12 +126,30 @@ class UISiteSearch(UINext):
                     self.send_header("Location", MOVES[name])
                     self.end_headers()
                     return
-                if url.path in ("/away", "/home"):
-                    self.send_response(302)
-                    self.send_header("Location", "http://other.example.org/search" if url.path == "/away" else f"http://127.0.0.1:{self.server.server_port}/secret")
+                if url.path == "/leave":
+                    asked.pop()
+                    body = b"yes" if fronts.count("go") else b"no"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if url.path == "/slow":
+                    held.wait(40)
+                if url.path == "/members/":
+                    asked.pop()
+                if url.path in ("/guarded", "/members/") and not self.headers.get("Authorization"):
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="kept"')
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                body = f"<!doctype html><title>{'front' if front else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}".encode(code)
+                if url.path in ("/away", "/home", "/guarded"):
+                    self.send_response(302)
+                    self.send_header("Location", "http://other.example.org/search" if url.path != "/home" else f"http://127.0.0.1:{self.server.server_port}/secret")
+                    self.end_headers()
+                    return
+                body = f"<!doctype html><title>{'front' if front else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}{MOVES_ON if url.path == '/drifts' else ''}".encode(code)
                 self.send_response({"/broken": 500, "/gone": 404}.get(url.path, 200))
                 self.send_header("Content-Type", f"text/html; charset={code}")
                 self.send_header("Content-Length", str(len(body)))
@@ -226,6 +257,70 @@ class UISiteSearch(UINext):
         self.assertFalse(opened["failed"], opened)
         self.assertEqual(json.loads(opened["text"])["url"], "http://other.example.org/search")
 
+    def test_the_rule_ends_with_the_search(self):
+        """Only while the search opens is the page kept on the site. How that
+        ends doesn't matter: a page can go where it likes again."""
+        m = self.open_sites()
+        ruled = lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.localAddresses.kept.has(window.skinkPaneHost.selected());""")
+        with self.subTest("a stopped redirect"):
+            opened = self.ask(m, self.look("leaves"))[0]
+            self.assertTrue(opened["failed"], opened)
+            self.assertEqual([site for _, site, _, _ in self.asked], ["leaves"])
+            self.fronts.append("go")
+            self.wait(lambda: self.showing(m) == "http://other.example.org/", "the page to go elsewhere by itself")
+        with self.subTest("results that move on"):
+            opened = self.ask(m, self.look("drifts"))[0]
+            self.assertEqual({site for _, site, _, _ in self.asked}, {"drifts"}, opened)
+            self.assertTrue(self.showing(m).startswith("http://drifts.example.com/"), self.showing(m))
+        with self.subTest("the person presses on the page"):
+            (self.data_root / "used").unlink(missing_ok=True)
+            self.asked.clear()
+            self.run_item(m, "use " + json.dumps([self.look("slow")]))
+            self.wait(lambda: any(path == "/slow" for _, _, path, _ in self.asked), "the search to be asked for")
+            self.assertTrue(ruled())
+            m.execute_script("""
+                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ["mousedown", "mouseup"])
+                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+            self.wait(lambda: not ruled(), "the rule to end", timeout=3)
+            self.wait((self.data_root / "used").exists, "the call to end")
+        with self.subTest("Stop"):
+            (self.data_root / "used").unlink(missing_ok=True)
+            self.asked.clear()
+            self.run_item(m, "use " + json.dumps([self.look("slow")]))
+            self.wait(lambda: any(path == "/slow" for _, _, path, _ in self.asked), "the search to be asked for")
+            self.assertTrue(ruled())
+            (self.data_root / "stop").touch()
+            self.wait((self.data_root / "used").exists, "the call to end")
+            self.wait(lambda: not ruled(), "the rule to end", timeout=3)
+            (self.data_root / "stop").unlink()
+        with self.subTest("it never finishes loading"):
+            self.ask(m, self.look("slow"))
+            self.assertFalse(ruled())
+        with self.subTest("an error, a newer search, and what the person does"):
+            self.assertEqual(m.execute_async_script("""
+                const done = arguments[0];
+                (async () => {
+                  const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                  const rules = SkinkAgent.localAddresses, browser = window.skinkPaneHost.selected();
+                  const site = Services.io.newURI("http://plain.example.com/"), has = () => rules.kept.has(browser), got = {};
+                  await rules.keepTo(browser, site, async () => { throw new Error("no"); }).catch(e => { got.thrown = e.message; });
+                  got.afterError = has();
+                  const older = Promise.withResolvers(), newer = Promise.withResolvers();
+                  const first = rules.keepTo(browser, site, () => older.promise), second = rules.keepTo(browser, site, () => newer.promise);
+                  older.resolve(); await first; got.olderEnds = has();
+                  newer.resolve(); await second; got.newerEnds = has();
+                  for (const [name, act] of Object.entries({scroll: () => SkinkAgent.userInput(browser, "wheel"), address: () => SkinkAgent.userInput(browser, "address"),
+                       opens: () => rules.release(browser)})) {
+                    const open = Promise.withResolvers(), run = rules.keepTo(browser, site, () => open.promise);
+                    act(); got[name] = has(); open.resolve(); await run;
+                  }
+                  return got;
+                })().then(done, e => done(String(e)));"""),
+                dict(thrown="no", afterError=False, olderEnds=True, newerEnds=False, scroll=True, address=False, opens=False))
+
     def test_off(self):
         """As it ships: no words are offered to the model, or used if it gives some."""
         m = self.open_sites(on=None)
@@ -269,6 +364,8 @@ class UISiteSearch(UINext):
                 self.assertIn("without search", opened["text"])
                 self.assertNotIn("other", opened["text"])
                 self.assertEqual({site for _, site, _, _ in self.asked}, {name}, "nowhere else is even asked")
+                if name == "guarded":
+                    self.assertEqual([path for _, _, path, _ in self.asked], ["/guarded"] * 2, "asked to sign in, and it did")
                 self.assertEqual(self.showing(m), f"http://{name}.example.com/")
 
 

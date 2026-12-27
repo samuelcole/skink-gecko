@@ -82,7 +82,7 @@ export function searchAddress(doc, words) {
     const fields = [...form.elements].filter(el => !el.matches(":disabled"));
     if (fields.some(el => el !== box && (writes(el) || ["password", "file"].includes(el.type)))) continue;
     // Firefox's own reading of autocomplete: a name, an address, a card.
-    if (fields.some(el => !["", "on", "off"].includes(el.getAutocompleteInfo?.()?.fieldName ?? ""))) continue;
+    if ([...form.elements].some(el => !["", "on", "off"].includes(el.getAutocompleteInfo?.()?.fieldName ?? ""))) continue;
     if (fields.some(el => el !== box && !asPreset(el))) continue;
     const to = URL.parse(form.action);
     if (!to || !near(to) || to.username || to.password) continue;

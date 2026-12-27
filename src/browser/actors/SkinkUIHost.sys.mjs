@@ -1269,16 +1269,17 @@ export function connect(window) {
         there = undefined;
         window.skinkPaneHost.expect(session, Services.io.newURI(address));
         // `given` was said of the address the person gave, and holds for that site only.
-        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin, asked);
-        let { there: results, ...searched } = await visit(session, pane, new URL(address), signal, kept);
+        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
+        let { there: results, ...searched } = await SkinkAgent.localAddresses.keepTo(browser, asked,
+          () => visit(session, pane, new URL(address), signal, kept));
         if (kept()) {
           there = !!webDocument(browser);
           return taken;
         }
         there = results;
-        // A search that sends Skink on to another site isn't this site's own.
+        // And should another site's page be there after all, it goes: an error page too.
         const landed = webDocument(browser);
-        if (!searched.isError && landed && !ofOneSite(landed.uri, asked)) {
+        if (!signal.aborted && landed && !ofOneSite(landed.uri, asked)) {
           await takeAway(session, browser);
           there = await isThere(browser);
           searched = { isError: true };
