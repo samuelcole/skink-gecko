@@ -14873,6 +14873,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 if (!String(url).endsWith("/responses")) return real(url, options);
                 window.sent++;
                 const words = /Worth keeping\\? ([^"\\\\]*)/.exec(options.body)?.[1];
+                const page = /Show me (http[^" ]*)/.exec(options.body)?.[1];
+                if (!words && page && !options.body.includes("function_call_output"))
+                    return Promise.resolve(new Response("data: " + JSON.stringify({type: "response.completed", response: {output: [
+                        {type: "function_call", call_id: "open", name: "pages__webpane_open", arguments: JSON.stringify({url: page})}]}}) + "\\n\\n"));
                 if (!words) return real(url, options);
                 judged.push([words, options.headers.Authorization.endsWith("-second") ? "second" : "first"]);
                 return judgeFails ? Promise.resolve(new Response(null, {status: 500})) : real(url, options);
@@ -15057,11 +15061,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         time.sleep(8)
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
 
-    @unittest.skipUnless(MAC, "needs a Mac")
-    def test_signing_out_ends_a_request_that_was_about_to_go(self):
-        """It waits for the sign-in to be renewed when Sign out is pressed."""
-        m = self.chatgpt_answered_before_memory()
-        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")  # its new tokens are due already
+    def hold_renewal(self, m) -> None:
+        """New tokens that are due already, whose renewal waits for letGo()."""
+        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")
         m.execute_script("""
             const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
             window.renewing = false;
@@ -15077,14 +15079,96 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         """)
         self.let_memory_start()
         self.wait(lambda: m.execute_script("return window.renewing"), "the sign-in to be renewed", timeout=60)
-        self.open_settings(m)
-        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+
+    def press_sign_out(self, m) -> None:
         self.real_click(m, "[data-testid=settings-chatgpt] button")
         self.wait(lambda: self.setting(m, "chatgpt")[2] == "Signing out…", "signing out to begin")
+
+    def check_signing_out_stops_it(self, early) -> None:
+        """A request waits for the sign-in to be renewed when Sign out is
+        pressed. early: before Skink has got round to the account."""
+        m = self.chatgpt_answered_before_memory()
+        self.hold_renewal(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        if early:
+            m.execute_script("""
+                const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), accounts = ChatGPT.accounts;
+                const go = Promise.withResolvers();
+                window.letAccounts = () => { ChatGPT.accounts = accounts; go.resolve(); };
+                ChatGPT.accounts = async () => { await go.promise; return accounts.call(ChatGPT); };
+            """)
+        self.press_sign_out(m)
         m.execute_script("letGo()")
+        if early:
+            time.sleep(4)
+            m.execute_script("letAccounts()")
         self.wait(lambda: self.setting(m, "chatgpt")[2] not in ("Sign out", "Signing out…"), "signing out", timeout=30)
         time.sleep(3)
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_ends_a_request_that_was_about_to_go(self):
+        self.check_signing_out_stops_it(early=False)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_ends_it_at_once(self):
+        self.check_signing_out_stops_it(early=True)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_a_sign_out_that_fails_changes_nothing(self):
+        m = self.chatgpt_answered_before_memory()
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            window.refused = false;
+            ChatGPT.signOut = async () => { window.refused = true; throw new Error("locked"); };
+        """)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: m.execute_script("return window.refused") and self.setting(m, "chatgpt")[2] == "Sign out", "it to fail", timeout=30)
+        self.let_memory_start()
+        self.wait(lambda: self.facts() == ["I like birch spoons."], "the message to be remembered", timeout=60)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_a_message_on_its_way_does_not_bring_back_a_left_account(self):
+        """The page is still being read for the first account when another one
+        is chosen."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "hours.html").write_text("<!doctype html><title>hours</title><h1>Hours</h1><p>Closed on Friday.</p>")
+        base = self.pages_server(folder)
+        m = self.chatgpt_answered_before_memory()
+        does = lambda: m.execute_script("const b = document.querySelector('.skink-work'); return b && !b.disabled ? b.dataset.does : null")
+        self.run_item(m, f"Show me {base}/hours.html")
+        self.wait(lambda: does() == "look", "the page", timeout=60)
+        time.sleep(1)
+        m.execute_script("""
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            const go = Promise.withResolvers();
+            window.reading = false;
+            window.letRead = go.resolve;
+            const real = actor.sendQuery.bind(actor);
+            actor.sendQuery = async (name, data) => {
+                if (name === "Skink:Read") { window.reading = true; await go.promise; }
+                return real(name, data);
+            };
+        """)
+        self.real_click(m, ".skink-work")
+        self.wait(lambda: m.execute_script("return window.reading"), "the page to be read")
+        self.use_chatgpt_account(m, "oaiapp_second", "second@example.org")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        yes = lambda: json.loads(m.execute_script("return Services.prefs.getStringPref('skink.next.onlineYes', 'null')"))
+        self.wait(lambda: "second@example.org" in (yes() or {}).get("destination", ""), "the yes to the second account", timeout=10)
+        m.execute_script("letRead()")
+        self.wait(lambda: does() == "look" or "Try again" in m.execute_script(self.CONVERSATION), "the look to end", timeout=60)
+        time.sleep(1)
+        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")
+        m.execute_script("judged.length = 0")
+        self.let_memory_start()
+        self.wait_memory(m, "installed", 60)
+        time.sleep(8)
+        self.assertEqual((self.judged(m), self.facts()), ([], []))
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_trying_again_asks_before_it_presses_again(self):

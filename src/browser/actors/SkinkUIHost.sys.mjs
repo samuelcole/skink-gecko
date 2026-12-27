@@ -1691,7 +1691,7 @@ export function connect(window) {
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     // Between messages, the agent may still ask what to remember of the last.
-    return ChatGPT.start(account => [turn?.route, chatGPTRoutes.get(account)]
+    return ChatGPT.start(account => signingOut?.account === account ? null : [turn?.route, chatGPTRoutes.get(account)]
       .find(route => route?.provider === "ChatGPT" && route.account === account));
   }
 
@@ -1911,7 +1911,7 @@ export function connect(window) {
     }
     mine.sent = true;
     // Only this account's: another one takes its place.
-    if (mine.route.provider === "ChatGPT") chatGPTRoutes = new Map([[mine.route.account, mine.route]]);
+    if (mine.route.provider === "ChatGPT" && !mine.left) chatGPTRoutes = new Map([[mine.route.account, mine.route]]);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2222,6 +2222,7 @@ export function connect(window) {
     if (job.cancelled) return false;
     // The yes is for this account now, so nothing more is asked with another.
     if (!chatGPTRoutes.has(route.account)) chatGPTRoutes = new Map();
+    if (turn?.route && turn.route.account !== route.account) turn.left = true;
     saveYes(route);
     return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
   }
@@ -2288,6 +2289,7 @@ export function connect(window) {
     check(!modelJob && !signingOut);
     endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
+    if (provider === "ChatGPT") signingOut.account = id; // nothing more is asked with it
     try {
       return await endSignIn(provider, id);
     } finally {
@@ -2316,8 +2318,9 @@ export function connect(window) {
       outcome = await otariServices(() => {})("otari.disconnect", [id]);
       if (outcome === "none") outcome = "gone";
     } else if (account) {
-      chatGPTRoutes.delete(id); // nothing more is asked with it
       outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
+      chatGPTRoutes.delete(id);
+      if (turn?.route?.account === id) turn.left = true;
     }
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
