@@ -80,6 +80,8 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (action) this.sendAsyncMessage("Skink:Observed", action);
   }
 
+  #marked = false; // Don't reload a passage Skink pointed out.
+
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
@@ -304,6 +306,25 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voiceSnapshot(data.resultsOnly);
       case "Skink:Voice":
         return this.#voice(data);
+      case "Skink:IdlePosition": {
+        const channel = this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel);
+        if (this.#edited !== false || this.#marked || this.#acting || this.#unshow || !doc.hidden || doc.readyState !== "complete" ||
+            channel?.requestMethod !== "GET" || !channel.requestSucceeded || !doc.getSelection()?.isCollapsed ||
+            doc.querySelector('iframe,frame,object,embed,[contenteditable],textarea,input[type=password]') ||
+            [...doc.querySelectorAll('audio,video')].some(media => !media.paused)) return null;
+        // The tab indicator may lag behind a live track. Check this document
+        // directly too, including muted tracks. The parent excludes frames.
+        const manager = Cc["@mozilla.org/mediaManagerService;1"].getService(Ci.nsIMediaManagerService);
+        const camera = {}, mic = {}, screen = {}, windowShare = {}, tab = {};
+        manager.mediaCaptureWindowState(this.contentWindow, camera, mic, screen, windowShare, tab, {});
+        if ([camera, mic, screen, windowShare, tab].some(s => s.value !== manager.STATE_NOCAPTURE)) return null;
+        return [this.contentWindow.scrollX, this.contentWindow.scrollY];
+      }
+      case "Skink:ResumePosition":
+        if (!this.#inputEpoch && this.#edited === false && !this.#marked && doc.readyState === "complete") {
+          this.contentWindow.scrollTo({ left: data[0], top: data[1], behavior: "instant" });
+        }
+        return null;
       case "Skink:ResponseStatus":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
       // Whether there's a page here, once some of it has been drawn.
@@ -347,6 +368,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
+        this.#marked = true;
         return this.#highlight(data);
       case "Skink:Act":
         return this.#act(data);
@@ -357,6 +379,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:Point":
         if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
+        this.#marked = true;
         return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);

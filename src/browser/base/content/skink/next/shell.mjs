@@ -337,6 +337,8 @@ function hasPlace(id) {
 function render() {
   for (const b of panes.children) {
     const on = b === shown;
+    if (on || b.skinkTask === viewing) b.skinkIdleSince = null;
+    else b.skinkIdleSince ??= Date.now();
     b.style.visibility = on ? "visible" : "hidden";
     // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
     b.docShellIsActive = on;
@@ -615,6 +617,14 @@ const host = {
     }
     notices.adopt(from, task);
   },
+  // Keep the entire task if it has another pane (a popup or sign-in, for example).
+  canPutAway(b) {
+    const task = b.skinkTask;
+    return task && task !== viewing && task !== opening && b !== shown && !b.skinkHeld && !b.skinkCovered &&
+      !coming.has(task) && front.get(task) === b && !b.docShellIsActive &&
+      ![...panes.children].some(other => other !== b && other.skinkTask === task) &&
+      ![...window.PopupNotifications.getNotificationsForBrowser(b)].length && notices.downloadsIdle() && host.taskIdle?.(task);
+  },
   closeTask(task) {
     for (const b of [...panes.children].filter(b => b.skinkTask === task)) {
       host.close(String(b.browserId));
@@ -722,7 +732,7 @@ const host = {
   },
   // `failed`: nothing was there, and Skink may try another. Anyone else who
   // closes a task's last page closes its place too.
-  close(id, { failed = false, explicit = false } = {}) {
+  close(id, { failed = false, putAway = false, explicit = false } = {}) {
     const b = host.find(id);
     if (b.skinkChat) {
       b.skinkChat.stop();
@@ -739,7 +749,7 @@ const host = {
       else front.delete(b.skinkTask);
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
-    if (wasFront || b.skinkAddress) frontChanged(b.skinkTask, true, explicit);
+    if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true, explicit);
     if (shown === b) shown = front.get(viewing) ?? null;
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
