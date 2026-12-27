@@ -2408,7 +2408,7 @@ function ListScreen({
           )}
           <ul data-testid="list">
             {state.items?.map(row)}
-            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running !== null}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running.join(" ")}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
               offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
