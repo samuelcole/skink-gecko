@@ -7320,7 +7320,7 @@ class UINext(unittest.TestCase):
 
     def test_close_page_when_nothing_was_there(self):
         """The first page failed, and its place waits for the next one."""
-        closed = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        closed = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         bad = f"http://127.0.0.1:{closed.server_port}/"
         closed.server_close()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -7334,6 +7334,38 @@ class UINext(unittest.TestCase):
         self.wait(lambda: not place(), "its place to close", 5)
         held.unlink()
         self.wait(lambda: (self.data_root / "cancels").exists(), "the work on it to be called off", 5)
+
+    def test_close_page_when_only_a_failed_one_replaced_it(self):
+        """The saved page was still on its way when Skink went to another, and
+        that failed. Closed then, neither comes back."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "slow.html").write_text("<!doctype html><title>slow</title>")
+        base = self.pages_server(folder).rstrip("/")
+        self.slow.set()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + base + "/slow.html")
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.wait(lambda: items()[0].get("page") == base + "/slow.html", "its page to be saved")
+        self.quit_app(m)
+        self.slow.clear()
+        self.slow_requests.clear()
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.rows(m), "the list")
+        if not m.execute_script("return document.documentElement.hasAttribute('open')"):
+            self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: self.slow_requests, "its page to be asked for again")
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_open", {"url": base + "/missing"}], ["turn", "held"]]) + Keys.ENTER)
+        held = self.data_root / "turn"
+        self.wait(held.exists, "the other page to fail", 30)
+        place = lambda: m.execute_script("return document.documentElement.hasAttribute('pages')")
+        self.assertEqual((m.execute_script("return window.skinkPaneHost.list().length"), place()), (0, True))
+        self.assertEqual(items()[0]["page"], base + "/slow.html", "a failure alone leaves the saved page")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 5)
+        self.assertFalse(place())
+        held.unlink()
 
     def test_close_page_when_the_person_stays(self):
         """Firefox's own question about leaving counts as keeping it open."""

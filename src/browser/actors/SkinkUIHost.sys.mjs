@@ -2068,6 +2068,7 @@ export function connect(window) {
         turn.question = null;
       }
       pendingAgentRequests.delete(msg.id);
+      if (turn?.waiting === msg.id) turn.waiting = undefined; // answered, though the agent hasn't said so yet
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow" &&
           turn?.session === asked.params?.sessionId) {

@@ -507,6 +507,7 @@ async function closePage(request) {
     // Only its place is left: nothing was there, and Skink may try another.
     const task = viewing;
     host.onPageClose?.(task, null, false);
+    host.onFront?.(task, null, "person"); // or the page from before would come back
     coming.delete(task);
     render();
     window.dispatchEvent(new CustomEvent("skink-page-closed", { detail: { task, last: true } }));
