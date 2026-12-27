@@ -50,6 +50,7 @@ function check(ok) {
 const MAC = Services.appinfo.OS === "Darwin";
 const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
+export const CHATGPT_PORT_BUSY = "Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again.";
 const LOCAL = LOCAL_ROUTE.destination;
 
 function serviceDir(home) {
@@ -98,9 +99,9 @@ export async function installModel(job, replace) {
   const path = modelPath();
   const folder = PathUtils.parent(path);
   if (!replace && await cachedModel()) {
-    job.progress("Checking Nemotron…");
+    job.progress("Checking Skink’s AI…");
     if (await IOUtils.computeHexDigest(path, "sha256") === sha256) return path;
-    return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
+    return { error: "The download was damaged. Download it again.", damaged: true };
   }
   await IOUtils.makeDirectory(folder, { permissions: 0o700 });
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
@@ -133,7 +134,7 @@ export async function installModel(job, replace) {
     // Firefox counts a connection that closes early as a finished download.
     if (size < bytes) throw new Error("The model download ended early");
     if (size !== bytes || download.saver.getSha256HashHex() !== sha256) {
-      return { error: "Nemotron failed verification. Please download it again." };
+      return { error: "The download was damaged. Download it again." };
     }
     if (job.cancelled) return false;
     await IOUtils.move(temp, path);
@@ -144,10 +145,9 @@ export async function installModel(job, replace) {
 }
 
 // The agent refuses when free memory is below its estimate, and reports both.
-export function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
-  const gb = bytes => (bytes / 2 ** 30).toFixed(1);
-  return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
-    `${gb(required)} GB and ${gb(available)} GB is free. ${advice}`;
+export function memoryMessage({ localOnly = false } = {}) {
+  return `Skink’s AI needs more free memory on ${DEVICE}. Close some apps and try again` +
+    (localOnly ? "." : ", or choose an online AI in Settings.");
 }
 
 // The agent's structured refusal in a failed reply, or null for any other failure.
@@ -156,7 +156,7 @@ export function memoryRefusal(reply) {
   if (data?.reason !== "memory" || !Number.isSafeInteger(data.required) || !Number.isSafeInteger(data.available))
     return null;
   const { required, available } = data;
-  return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
+  return Object.assign(new Error(memoryMessage()), { name: "SkinkNotEnoughMemory", required, available });
 }
 
 // Mirrors memoryMessage() above for the other reason a model load can fail:
@@ -1239,7 +1239,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         if (result?.trim()) resolve(result.trim());
         else if (refusal) {
           // Summaries only ever run on this device, so don't suggest Otari.
-          refusal.message = memoryMessage(refusal, "Close some apps and try again.");
+          refusal.message = memoryMessage({ localOnly: true });
           reject(refusal);
         } else reject(new Error("Meeting summary unavailable"));
       };
@@ -1755,7 +1755,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             this.modelJob = null;
             return await win.skinkChooseProvider(result);
           } catch {
-            return job.cancelled ? false : { error: "Could not install Nemotron. Check your connection and available storage, then try again." };
+            return job.cancelled ? false : { error: "Could not install Skink’s AI. Check your connection and available storage, then try again." };
           } finally {
             this.modelJob = null;
           }
@@ -1777,16 +1777,16 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
+          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage({ localOnly: true })
             : error.name === "ChatGPTPortBusy"
-            ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            ? CHATGPT_PORT_BUSY
             : error.name === "SkinkSignInRefused"
             ? { error: error.message, signInAgain: error.api }
             : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"
             ? "Could not open ChatGPT. Try signing in again or choose another provider."
-            : "Could not open the saved model. Try Nemotron or use Otari.";
+            : "Could not open the saved model. Try Skink’s AI or use Otari.";
           return startAgent("--setup");
         });
         this.starting = pending;
@@ -1936,7 +1936,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (load) params.mcpServers = [];
           if (!add && !this.allows(msg.method, params)) {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
-              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
+              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink" } }) });
             return;
           }
           if (msg.method.startsWith("_goose/unstable/")) {
@@ -2032,7 +2032,6 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (msg.method === "session/cancel") {
             if (this.prompt?.session === params.sessionId) {
               this.prompt.cancelled = true;
-              this.chatGPT?.cancel();
               this.prompt.speech?.cancel();
             }
             pages?.cancelActions();

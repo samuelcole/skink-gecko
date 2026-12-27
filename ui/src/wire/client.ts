@@ -229,8 +229,10 @@ export type ActOutcome =
   | { ok: true }
   | { ok: false; reason: "stale" | "changed" | "disabled" | "not_text" | "covered" | "unfocused" | "unfocusable" | "now_asks" | "failed" };
 
-export type PointTarget = { ref: string } | { text: string };
-export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" };
+// The old UI sends {ref} or {text}. The new one sends a passage kept with an
+// answer: its words, and the site and address it has.
+export type PointTarget = { ref: string } | { text: string; url?: string; site?: string };
+export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" | "many" | "cantOpen" };
 
 /** A pushed `pane.event` payload. `type` selects which optional fields are
  * present; unknown fields on a new type are still delivered. */

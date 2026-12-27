@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { randomBytes, createHash, setTimeout } from "./gecko.js";
+import { pagePolicy, signInPage } from "../../ui/src/skink/signInPage.mjs";
 import { serveResponses } from "./responses.js";
 
 const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
@@ -59,6 +60,8 @@ async function save(data, signal) {
 // One profile owns the registration file. Serialize rotating refresh tokens and
 // account changes, but never hold the lock while waiting for browser consent.
 let pending = Promise.resolve();
+// A refused sign-in still needs replacing if the profile can't save the mark.
+const refused = new Set();
 function update(fn, signal) {
   const result = pending.then(async () => {
     const data = await read();
@@ -77,7 +80,9 @@ function update(fn, signal) {
 
 export const ChatGPT = {
   fetch: (url, options) => fetch(url, options),
-  open(url) {
+  // `here` opens it in Skink's own window instead.
+  open(url, here) {
+    if (here) return here(url);
     const external = Cc["@mozilla.org/uriloader/external-protocol-service;1"].getService(Ci.nsIExternalProtocolService);
     const handler = external.getProtocolHandlerInfoFromOS("https", {});
     handler.preferredAction = Ci.nsIHandlerInfo.useSystemDefault;
@@ -92,12 +97,17 @@ export const ChatGPT = {
     return data.accounts.map(account => ({
       id: account.id, label: accountLabel(data.accounts, account),
       connected: !!account.tokens, active: data.active === account.id,
+      // OpenAI has refused this account's saved tokens since it last signed
+      // in: still "connected" (callers that look it up, sign it out, or list
+      // it in Settings still find it), but due for a fresh sign-in, not a
+      // silent retry.
+      refused: !!account.refused || refused.has(account.id),
     }));
   },
   failure(error) {
     return error instanceof SignInError ? error.message : "Check access to saved credentials and try again.";
   },
-  async connect(id, signal) {
+  async connect(id, signal, here) {
     const host = await update(data => data.host ??= "urn:uuid:" + Services.uuid.generateUUID().toString().slice(1,-1));
     const original = (await read()).accounts.find(a => a.id === id);
     requireValue(!id || original);
@@ -105,7 +115,7 @@ export const ChatGPT = {
     const nonce = random(), state = random(), verifier = random();
     const config = await step("Could not reach OpenAI sign-in.", () => discovery(signal));
     const {code, issued, redirect} = await step("Browser sign-in did not finish.", () =>
-      authorize(config, {client, host, state, nonce, verifier}, signal));
+      authorize(config, {client, host, state, nonce, verifier, here}, signal));
     const grant = await step("Could not exchange the sign-in code.", () =>
       exchange(config, {grant_type:"authorization_code", code, client_id:issued,
         code_verifier:verifier, redirect_uri:redirect}, signal));
@@ -119,7 +129,7 @@ export const ChatGPT = {
     const model = catalog.models.find(m => m.visibility === "list" &&
       typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
     requireValue(model, "ChatGPT listed no available models.");
-    await update(data => {
+    const saved = await update(data => {
       signal.throwIfAborted();
       let account = data.accounts.find(a => a.client === issued);
       if (account) requireValue(account.subject === claims.sub && account.id === id);
@@ -131,8 +141,12 @@ export const ChatGPT = {
       account.tokens = tokens;
       account.model = model.slug;
       account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
+      delete account.refused; // a fresh sign-in is worth trying again
       data.active = account.id;
+      return {id:account.id, model:account.model, modelName:account.modelName};
     }, signal);
+    refused.delete(saved.id);
+    return saved;
   },
   async signOut(id) {
     return update(async data => {
@@ -175,8 +189,18 @@ export const ChatGPT = {
       body.model = route.model;
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
-      return ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
+      const res = await ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
         headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
+      // A late 401 must not undo a new sign-in. Even if saving fails,
+      // return the service's original refusal.
+      if (res.status === 401) await update(latest => {
+        const current = latest.accounts.find(a => a.id === account.id);
+        if (current?.tokens?.access === access) {
+          refused.add(current.id);
+          current.refused = true;
+        }
+      }).catch(() => {});
+      return res;
     });
     try {
       if (!account.port) await update(latest => {
@@ -198,7 +222,9 @@ async function request(url, options, signal) {
     signal:signal ? AbortSignal.any([signal, timeout]) : timeout});
   if (!res.ok) {
     const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
-    throw new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    const error = new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    error.status = res.status; // currentAccess reads this for a refused refresh
+    throw error;
   }
   return res.json();
 }
@@ -211,7 +237,7 @@ async function discovery(signal) {
   return config;
 }
 
-function authorize(config, {client, host, state, nonce, verifier}, signal) {
+function authorize(config, {client, host, state, nonce, verifier, here}, signal) {
   signal.throwIfAborted();
   const server = new HttpServer();
   return new Promise((resolve, reject) => {
@@ -231,8 +257,8 @@ function authorize(config, {client, host, state, nonce, verifier}, signal) {
       const pageNonce = random();
       res.setHeader("Content-Type", "text/html; charset=utf-8", false);
       res.setHeader("Referrer-Policy", "no-referrer", false);
-      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
-      res.write(`<!doctype html><title>Skink</title><script nonce="${pageNonce}">history.replaceState(null, "", "/")</script>Return to Skink to finish signing in.`);
+      res.setHeader("Content-Security-Policy", pagePolicy + "; script-src 'nonce-" + pageNonce + "'; frame-ancestors 'none'", false);
+      res.write(signInPage(pageNonce));
       if (params.has("error") || !code || !issued || issued === dynamic ||
           (client !== dynamic && issued !== client)) return cancel();
       resolve({code, issued, redirect});
@@ -244,7 +270,7 @@ function authorize(config, {client, host, state, nonce, verifier}, signal) {
       ...(client === dynamic ? {agent_name_hint:"Skink"} : {}), response_type:"code",
       redirect_uri:redirect, scope:scopes, resource, state, nonce,
       code_challenge_method:"S256", code_challenge:createHash("sha256").update(verifier).digest()});
-    Promise.resolve(ChatGPT.open(url.href)).catch(reject);
+    Promise.resolve(ChatGPT.open(url.href, here)).catch(reject);
   }).finally(() => server.stop(() => {}));
 }
 
@@ -289,17 +315,43 @@ async function currentAccess(id, signal) {
   const account = data.accounts.find(a => a.id === id);
   requireValue(account?.tokens && data.active === id);
   if (account.tokens.expires > Date.now()+30000) return account.tokens.access;
-  return update(async latest => {
+  let renewalRefused = false;
+  const access = await update(async latest => {
     const current = latest.accounts.find(a => a.id === id);
     requireValue(current?.tokens && latest.active === id);
     if (current.tokens.expires <= Date.now()+30000) {
       const config = await discovery(signal);
-      const result = await exchange(config, {grant_type:"refresh_token", client_id:current.client,
-        refresh_token:current.tokens.refresh});
+      let result;
+      try {
+        result = await exchange(config, {grant_type:"refresh_token", client_id:current.client,
+          refresh_token:current.tokens.refresh});
+      } catch (error) {
+        // Only a refusal of the refresh itself (400 or 401 from the token
+        // endpoint) means the sign-in was refused. A 5xx, a network error or
+        // an abort says nothing about the sign-in, and must not look like one.
+        if (error?.status === 400 || error?.status === 401) {
+          renewalRefused = true;
+          refused.add(current.id);
+          current.refused = true;
+          return null; // Commit the mark before reporting the failure.
+        }
+        // Other refusals of this exchange don't invalidate the sign-in.
+        if (error instanceof SignInError) error.refusalStatus = error.status;
+        throw error;
+      }
       const next = credentials(result);
       next.identity = current.tokens.identity;
       current.tokens = next;
     }
     return current.tokens.access;
+  }).catch(error => {
+    if (!renewalRefused) throw error;
+    return null;
   });
+  if (access === null) {
+    const error = new SignInError("Authorization failed.");
+    error.refusalStatus = 401;
+    throw error;
+  }
+  return access;
 }

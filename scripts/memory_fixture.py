@@ -6,6 +6,8 @@ from pathlib import Path
 
 if Path(__file__).with_name("slow").exists():
     time.sleep(30)
+while Path(__file__).with_name("starting").exists():  # until the check says so
+    time.sleep(0.1)
 store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "fixture-facts.json"
 memories = json.loads(store.read_text()) if store.exists() else []
 # Site maps too, when the check asks for them: what the agent sends is what's kept.
@@ -50,7 +52,18 @@ def person_list(name, args, meta):
     return {"memory": view(memories[-1])}
 
 
-for line in sys.stdin:
+later = []  # what came while an AI was being asked
+
+
+def lines():
+    while True:
+        line = later.pop(0) if later else sys.stdin.readline()
+        if not line:
+            return
+        yield line
+
+
+for line in lines():
     message = json.loads(line)
     if "id" not in message:
         continue
@@ -90,7 +103,8 @@ for line in sys.stdin:
                 print(json.dumps({"jsonrpc": "2.0", "id": "sample", "method": "sampling/createMessage",
                                   "params": {"messages": [{"role": "user", "content": prompt}],
                                              "maxTokens": 32}}), flush=True)
-                answer = json.loads(next(sys.stdin))
+                while (answer := json.loads(sys.stdin.readline())).get("id") != "sample":
+                    later.append(json.dumps(answer))
                 assert "marigold" in answer["result"]["content"]["text"].lower()
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
             # Said once more, a forgotten one is no longer forgotten.

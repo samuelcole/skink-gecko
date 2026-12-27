@@ -3,13 +3,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Checks the invariant ui/src/ depends on: it's an overlay on the pinned
-// goose checkout's src/, so any file placed there (not just the files
-// moved out of the fork so far) is used in preference to a same-named
-// goose file, and its own imports still resolve (a sibling goose file, a
-// sibling overlay file, a "skink/"/"desktop/"-aliased import in the
-// services build, or a bare package found only in goose/ui/desktop's own
-// node_modules or in goose/ui/node_modules).
+// Only the old renderer overlays ui/src/ on goose. Shared services and
+// page observation must build before the scratch checkout even has goose.
 //
 // This checks the working tree as it currently is, uncommitted changes
 // included, not a commit: both checks below build entirely inside a
@@ -38,24 +33,17 @@
 //    workspace symlink, not hoisted to goose/ui/node_modules), and edits
 //    existing files (in scratch only) to import them: an overlay file
 //    (exercising a relative import's own fallback), a goose file (the
-//    reverse fallback, for one gecko.patch might patch), and
-//    scripts/services/index.js (a "skink/" alias import, and a plain
-//    relative import reaching into goose's src/ from outside both
-//    trees). It builds both bundles again, instrumented the same way as
-//    (1), and asserts *which* file each case actually loaded, not just
-//    that the build succeeded: in particular, the cross-tree case's
-//    target must be loaded from ui/src/, and not also from goose/. This
-//    is what (1) alone can't catch: a *new* file under ui/src/ that has
-//    no pre-existing goose counterpart to redirect from, reached by every
-//    path that can lead into the overlay this check knows to exercise (it
-//    doesn't cover every possible path into the overlay, only these).
+//    reverse fallback, for one gecko.patch might patch), and a service
+//    entry point (a "skink/" alias import). Check the loaded modules,
+//    not just that the builds succeeded.
 //
 // Usage: node scripts/check-module-moves.mjs
-// (needs ./goose fetched per scripts/fetch-goose.sh, and goose/ui's
-// dependencies installed per scripts/build-renderer.sh)
+// Run after scripts/build-renderer.sh has installed both goose/ui's
+// dependencies and ui/node_modules, and compiled the old renderer's catalogs.
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,10 +100,9 @@ const build = async (opts) => {
   const out = process.env.LIST_OUT;
   const listPlugin = out ? [{
     name: "skink-list-modules",
-    generateBundle(_, bundle) {
-      const seen = new Set();
-      for (const chunk of Object.values(bundle)) if (chunk.modules) for (const id of Object.keys(chunk.modules)) seen.add(id);
-      __skinkWriteFileSync(out, [...seen].sort().join("\\n"));
+    generateBundle() {
+      // Resolution happens before the bundler inlines or drops a helper.
+      __skinkWriteFileSync(out, [...this.getModuleIds()].sort().join("\\n"));
     },
   }] : [];
   return __skinkRealBuild({ ...opts, plugins: [...listPlugin, ...(opts.plugins || [])] });
@@ -124,11 +111,11 @@ const build = async (opts) => {
 }
 
 function injectServices(text) {
-  const anchor = 'const {build} = await import(pathToFileURL(resolve("../node_modules/esbuild/lib/main.js")));';
+  const anchor = 'const {build} = createRequire(local("../../ui/package.json"))("esbuild");';
   if (!text.includes(anchor)) {
     throw new Error("scripts/services/build.mjs no longer matches this check's anchor; update check-module-moves.mjs");
   }
-  return text.replace(anchor, `const { build: __skinkRealBuild } = await import(pathToFileURL(resolve("../node_modules/esbuild/lib/main.js")));
+  return text.replace(anchor, `const { build: __skinkRealBuild } = createRequire(local("../../ui/package.json"))("esbuild");
 const __skinkResults = [];
 const build = async (opts) => {
   const out = process.env.LIST_OUT;
@@ -211,7 +198,27 @@ function cloneGoose(src, dest) {
 
 try {
   copyWorkingTree(repoRoot, scratchRoot);
+  symlinkSync(join(repoRoot, "ui/node_modules"), join(scratchRoot, "ui/node_modules"), "junction");
+  execFileSync(process.execPath, ["../scripts/services/build.mjs", "../shared/SkinkServices.sys.mjs"], {
+    cwd: join(scratchRoot, "ui"), stdio: "inherit",
+  });
+  // Link the exports the shell and page actors consume. Don't execute the
+  // modules here: they need Gecko's privileged globals at run time.
+  const { buildSync } = createRequire(join(scratchRoot, "ui/package.json"))("esbuild");
+  buildSync({
+    stdin: {
+      resolveDir: join(scratchRoot, "shared"),
+      contents: `
+        export { ChatGPT, memoryInstaller, otariRequestApi, otariServices, parseOtariAddress }
+          from "./SkinkServices.sys.mjs";
+        export { asActRequest, clampLabel, clickAlwaysAsks, clickLabel, clickTarget, collectFormFields,
+          elementRole, fieldFromElement, sanitizeIncomingPayload, toObservedField } from "./SkinkObserve.sys.mjs";
+      `,
+    },
+    bundle: true, format: "esm", write: false,
+  });
   cloneGoose(join(repoRoot, "goose"), join(scratchRoot, "goose"));
+  const proxy = join(scratchRoot, "goose/crates/goose/src/acp/templates/mcp_app_proxy.html");
 
   const desktopDir = join(scratchRoot, "goose/ui/desktop");
   const gooseSrcAbs = join(desktopDir, "src");
@@ -268,7 +275,7 @@ try {
   // --- Check 1 ---
   {
     const rendererList = runInstrumented(rendererScript, injectRenderer(rendererSource), [join(scratchRoot, "renderer-out")], join(scratchRoot, "list-renderer.txt"));
-    const servicesList = runInstrumented(servicesScript, injectServices(servicesSource), [join(scratchRoot, "SkinkServices.sys.mjs")], join(scratchRoot, "list-services.txt"));
+    const servicesList = runInstrumented(servicesScript, injectServices(servicesSource), [join(scratchRoot, "SkinkServices.sys.mjs"), proxy], join(scratchRoot, "list-services.txt"));
     const bundles = { renderer: rendererList, services: servicesList };
     const uiSrcFilesNow = listFilesUnder(repoUiSrcAbs);
 
@@ -315,7 +322,7 @@ try {
   {
     const hostFile = join(repoUiSrcAbs, "skink/memory/types.ts"); // reachable from both bundles
     const fixtureFile = join(repoUiSrcAbs, "skink/memory/__skinkOverlayCheckFixture__.ts");
-    const gooseImporter = join(gooseSrcAbs, "acp/config.ts"); // reachable from both bundles, untouched by gecko.patch
+    const gooseImporter = join(gooseSrcAbs, "acp/config.ts"); // reached by the renderer
     const gooseSiblingFixture = join(repoUiSrcAbs, "acp/__skinkGooseSiblingCheckFixture__.ts");
     const aliasFixture = join(repoUiSrcAbs, "skink/__skinkAliasCheckFixture__.ts");
     const servicesIndex = join(scratchRoot, "scripts/services/index.js");
@@ -328,7 +335,6 @@ try {
 
     writeFileSync(fixtureFile, `// Scratch fixture written by scripts/check-module-moves.mjs, inside a
 // scratch copy of the tree removed when the check finishes. Never committed.
-import "../../acp/acpConnection"; // a goose module with no ui/src/ overlay
 import { noteRecalled } from "./recalledLedger"; // an existing ui/src/ (overlay) module
 import { z } from "zod"; // a bare package
 export const skinkOverlayCheckFixtureMarker = typeof noteRecalled + typeof z.object;
@@ -337,6 +343,7 @@ export const skinkOverlayCheckFixtureMarker = typeof noteRecalled + typeof z.obj
 
     writeFileSync(gooseSiblingFixture, `// Scratch fixture written by scripts/check-module-moves.mjs, inside a
 // scratch copy of the tree removed when the check finishes. Never committed.
+import "./acpConnection"; // a goose module with no ui/src/ overlay
 import { GOOSE_EXT_AGENT_REQUESTS } from "@aaif/goose-acp-client"; // a bare package found only via goose/ui/desktop/node_modules
 export const skinkGooseSiblingCheckFixtureMarker = typeof GOOSE_EXT_AGENT_REQUESTS;
 `);
@@ -347,26 +354,20 @@ export const skinkGooseSiblingCheckFixtureMarker = typeof GOOSE_EXT_AGENT_REQUES
 export const skinkAliasCheckFixtureMarker = true;
 `);
     writeFileSync(servicesIndex, `${readFileSync(servicesIndex, "utf8")}
-export * as __skinkGooseSiblingCheck from "desktop/acp/config"; // the goose file edited above, reached only for this check
-export {skinkAliasCheckFixtureMarker} from "skink/__skinkAliasCheckFixture__"; // the overlay-only file via the "skink/" alias
-export * as __skinkCrossTreeCheck from "../../goose/ui/desktop/src/skink/memory/types"; // a plain relative import, from outside both trees, that lands on a moved file
+export {skinkAliasCheckFixtureMarker} from "skink/__skinkAliasCheckFixture__";
 `);
 
     const rendererList = runInstrumented(rendererScript, injectRenderer(rendererSource), [join(scratchRoot, "fixture-renderer-out")], join(scratchRoot, "list-fixture-renderer.txt"));
-    const servicesList = runInstrumented(servicesScript, injectServices(servicesSource), [join(scratchRoot, "fixture-services-out/SkinkServices.sys.mjs")], join(scratchRoot, "list-fixture-services.txt"));
+    const servicesList = runInstrumented(servicesScript, injectServices(servicesSource), [join(scratchRoot, "fixture-services-out/SkinkServices.sys.mjs"), proxy], join(scratchRoot, "list-fixture-services.txt"));
     const rendererAbs = absSet(rendererList);
     const servicesAbs = absSet(servicesList);
-    const typesUiSrc = join(repoUiSrcAbs, "skink/memory/types.ts");
-    const typesGoose = join(gooseSrcAbs, "skink/memory/types.ts");
 
     const failures = [];
     if (!rendererAbs.has(fixtureFile)) failures.push("renderer: the overlay-sibling fixture wasn't loaded");
     if (!servicesAbs.has(fixtureFile)) failures.push("services: the overlay-sibling fixture wasn't loaded");
     if (!rendererAbs.has(gooseSiblingFixture)) failures.push("renderer: the goose-sibling fixture wasn't loaded");
-    if (!servicesAbs.has(gooseSiblingFixture)) failures.push("services: the goose-sibling fixture wasn't loaded");
+    if (relsUnder(gooseSrcAbs, servicesList).size) failures.push("services loaded goose desktop sources");
     if (!servicesAbs.has(aliasFixture)) failures.push('services: the "skink/" alias fixture wasn\'t loaded');
-    if (!servicesAbs.has(typesUiSrc)) failures.push("services: the cross-tree import didn't load ui/src/skink/memory/types.ts");
-    if (servicesAbs.has(typesGoose)) failures.push("services: the cross-tree import also loaded the goose copy of skink/memory/types.ts");
     if (failures.length) {
       console.error(`${failures.length} failure(s) in check 2:`);
       for (const f of failures) console.error("  " + f);
@@ -374,7 +375,7 @@ export * as __skinkCrossTreeCheck from "../../goose/ui/desktop/src/skink/memory/
       err.__reported = true;
       throw err;
     }
-    console.log('OK: a new ui/src/ file reachable only via the overlay (no goose counterpart) loads, by name, from an overlay file, a goose file, a services "skink/" alias and a plain relative import from outside both trees, and the cross-tree case loads the ui/src/ copy, never the goose one.');
+    console.log('OK: renderer overlay and service aliases resolve; shared services build without goose.');
   }
 } catch (err) {
   if (!err.__reported) process.stderr.write(`${err.stack || err}\n`);
