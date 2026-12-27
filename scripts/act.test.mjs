@@ -209,6 +209,8 @@ test("a label that's only a mark doesn't hide a list's name, and another name st
   assert.equal(await reason("Country", "*"), undefined);
   assert.equal(await reason("*"), undefined);
   assert.equal(await reason("Country", "City"), "private");
+  // A picture has no text here, and a sign can mean something.
+  for (const other of ["", "€"]) assert.equal(await reason("Country", other), "private", other);
 });
 
 test("a list whose names are all private isn't called empty", () => {

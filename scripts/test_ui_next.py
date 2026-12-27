@@ -8303,8 +8303,9 @@ class UINext(unittest.TestCase):
         def ref(name):
             # Firefox rebuilds what it tells about the page just after a change.
             look = lambda: re.search(rf'"{name}".*\[ref=(e\d+)\]', page("Skink:Outline", {})["outline"])
-            self.wait(look, f"{name} in the outline")
-            return look()[1]
+            found = []
+            self.wait(lambda: found.append(look()) or found[-1], f"{name} in the outline")
+            return found[-1][1]
 
         def ask_to(name, **step):
             before = turns()
