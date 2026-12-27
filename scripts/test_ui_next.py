@@ -11442,11 +11442,12 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, call("What does this page say?", ("pages__webpane_open", dict(url=base + "/pond.html")),
                               ("pages__webpane_read", {}), search, read))
-        self.wait(lambda: len(said()) == 1 and idle() and len(steps()) == 4, "the page's task", timeout=60)
+        self.wait(lambda: len(said()) == 1 and idle() and len(steps()) >= 2, "the page's task", timeout=60)
         shown = steps()
         self.screenshot(m, f"{self._testMethodName}-page")
-        self.assertEqual([step[1] for step in shown], ["completed", "completed", "failed", "failed"], shown)
-        self.assertIn("Couldn\u2019t look in your completed tasks", shown[2][2].replace("'", "\u2019"))
+        # The agent turns the page's search down before it becomes a step.
+        self.assertEqual([step[:2] for step in shown],
+                         [["pages__webpane_open", "completed"], ["pages__webpane_read", "completed"]], shown)
 
     def test_an_online_ai_asks_for_anothers_tasks(self):
         """A task done with one AI is completed. Another one, chosen later, is
