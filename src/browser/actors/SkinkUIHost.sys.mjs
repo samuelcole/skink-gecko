@@ -1712,6 +1712,9 @@ export function connect(window) {
   // Sign-ins from before Otari's API moved that it has refused, by account.
   // They stay saved until choosing Otari has signed in again.
   const refusedSignIns = new Set();
+  // Expired sign-ins that were deleted and not replaced yet, by origin. A bare
+  // address doesn't say which path the one before it used.
+  const unreplaced = new Map();
 
   // Starts the saved online provider. Returns null without a yes to it:
   // nothing has started and no request has been made.
@@ -2192,10 +2195,12 @@ export function connect(window) {
       if (anyway) useServerAnyway(chosenOrigin);
       check(!unsureServer(chosenOrigin)); // before anything goes there
     }
+    // Kept after a failed try, so the next one doesn't go to another path.
+    let replacing = explicit ? null : unreplaced.get(chosenOrigin) ?? null;
     const matches = api => parsed.ok && (explicit
       ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));
-    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
+    const find = apis => replacing ? apis.find(api => api === replacing) : apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
     function checkOrigin(origin) {
       if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
@@ -2204,7 +2209,7 @@ export function connect(window) {
       try {
         // One that was refused is replaced under its own address, because the
         // agent files that server's chats by it.
-        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
+        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? replacing ?? address]);
         if (result === "locked") throw new Told("Unlock credential storage and try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
@@ -2247,6 +2252,9 @@ export function connect(window) {
         // search uses it too.
         if (again || job.cancelled || error?.name !== "NotAllowedError" || !otari("otari.chatServers", []).includes(api)) throw error;
         check(await otari("otari.disconnect", [api]) === "revoked");
+        replacing = api;
+        unreplaced.set(chosenOrigin, api);
+        if (job.cancelled) return false; // or a new sign-in would open after Stop
       }
     }
     if (job.cancelled) return false;
@@ -2254,6 +2262,7 @@ export function connect(window) {
     if (job.cancelled) return false;
     saveYes(route); // not before: a choice that was stopped isn't one
     saveGateway(pick);
+    unreplaced.delete(chosenOrigin);
     return useByDefault(route, "--gateway");
   }
 
