@@ -38,11 +38,12 @@
 //    not just that the builds succeeded.
 //
 // Usage: node scripts/check-module-moves.mjs
-// (needs ./goose fetched per scripts/fetch-goose.sh, and goose/ui's
-// dependencies installed per scripts/build-renderer.sh)
+// Run after scripts/build-renderer.sh has installed both goose/ui's
+// dependencies and ui/node_modules, and compiled the old renderer's catalogs.
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -200,6 +201,21 @@ try {
   symlinkSync(join(repoRoot, "ui/node_modules"), join(scratchRoot, "ui/node_modules"), "junction");
   execFileSync(process.execPath, ["../scripts/services/build.mjs", "../shared/SkinkServices.sys.mjs"], {
     cwd: join(scratchRoot, "ui"), stdio: "inherit",
+  });
+  // Link the exports the shell and page actors consume. Don't execute the
+  // modules here: they need Gecko's privileged globals at run time.
+  const { buildSync } = createRequire(join(scratchRoot, "ui/package.json"))("esbuild");
+  buildSync({
+    stdin: {
+      resolveDir: join(scratchRoot, "shared"),
+      contents: `
+        export { ChatGPT, memoryInstaller, otariRequestApi, otariServices, parseOtariAddress }
+          from "./SkinkServices.sys.mjs";
+        export { asActRequest, clampLabel, clickAlwaysAsks, clickLabel, clickTarget, collectFormFields,
+          elementRole, fieldFromElement, sanitizeIncomingPayload, toObservedField } from "./SkinkObserve.sys.mjs";
+      `,
+    },
+    bundle: true, format: "esm", write: false,
   });
   cloneGoose(join(repoRoot, "goose"), join(scratchRoot, "goose"));
   const proxy = join(scratchRoot, "goose/crates/goose/src/acp/templates/mcp_app_proxy.html");

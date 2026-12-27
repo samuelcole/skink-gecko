@@ -2,6 +2,8 @@
 
 Same app, helpers and arguments as test_ui_next.py; needs no model:
 
+- test_pages_server_auth: the server accepts only the current task's exact
+  token, and refuses requests from a web origin even with that token.
 - test_a_form_offers_earlier_entries: a field offers what was typed there
   before, by keyboard and by mouse, and an entry can be deleted.
 - test_a_form_offers_saved_passwords: a sign-in form offers the saved names,
@@ -198,6 +200,7 @@ class UIPages(UINext):
         self.assertEqual(ping(*first), 200)
         self.assertEqual(ping(first[0]), 401)
         self.assertEqual(ping(first[0], "unknown"), 401)
+        self.assertEqual(ping(first[0], first[1] + "-not-it"), 401)
         self.assertEqual(ping(*first, origin="https://example.org"), 403)
         second = task("say Second task", 2)
         self.assertEqual(ping(*second), 200)
