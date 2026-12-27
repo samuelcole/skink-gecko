@@ -6,7 +6,9 @@ import { takingUp, type TaskView, type ToolCallView } from "../src/agent/task.ts
 
 const SEARCH = "pages__web_search";
 const OPEN = "pages__webpane_open";
-const READ = ["pages__webpane_read", "pages__webpane_snapshot"];
+const SNAPSHOT = "pages__webpane_snapshot";
+const ACT = "pages__webpane_act";
+const READ = ["pages__webpane_read", SNAPSHOT];
 const POINT = "pages__webpane_point";
 const LOOK = "tasks__search";
 
@@ -18,11 +20,27 @@ const worked = (call: ToolCallView) => call.status === "completed" && answered(c
  * two different pages, and nothing says what another tool was for, so those
  * failures are never made up for. */
 function madeUpFor(call: ToolCallView, later: ToolCallView[]): boolean {
-  if (call.status !== "failed" || !answered(call) || call.left) return false;
+  if (!answered(call) || call.left || call.steps?.length) return false;
   if (call.title === SEARCH) return later.some(next => next.title === SEARCH && worked(next));
-  const same = READ.includes(call.title) ? READ : call.title === POINT ? [POINT] : [];
   const moved = later.findIndex(next => next.title === OPEN);
-  return (moved < 0 ? later : later.slice(0, moved)).some(next => same.includes(next.title) && worked(next));
+  const onPage = moved < 0 ? later : later.slice(0, moved);
+  if (call.title === ACT) {
+    // A stale button can fail before any action runs. Look for a fresh set
+    // of controls and check the whole retry, not just its first step.
+    let fresh = false;
+    for (const next of onPage) {
+      if (next.title === SNAPSHOT) fresh = worked(next) && !next.left;
+      if (next.title !== ACT) continue;
+      if (next.status === "failed" && answered(next) && !next.left && !next.steps?.length) {
+        fresh = false;
+        continue;
+      }
+      return fresh && worked(next) && !next.left && !!next.steps?.length && next.steps.every(part => part.status === "completed");
+    }
+    return false;
+  }
+  const same = READ.includes(call.title) ? READ : call.title === POINT ? [POINT] : [];
+  return onPage.some(next => same.includes(next.title) && worked(next));
 }
 
 /** The calls to show. Looking in completed tasks is one line, however often it
@@ -50,8 +68,14 @@ export function eachStep(calls: ToolCallView[]): ToolCallView[] {
  * up for, and the ones that never do. That's the one under way, and any that
  * failed for good, was refused, got no answer or was left to the person. */
 export function sortSteps(calls: ToolCallView[]): { folded: ToolCallView[]; shown: ToolCallView[] } {
-  const folds = calls.map((call, index) => worked(call) || madeUpFor(call, calls.slice(index + 1)));
-  return { folded: calls.filter((_, index) => folds[index]), shown: calls.filter((_, index) => !folds[index]) };
+  const folded: ToolCallView[] = [], shown: ToolCallView[] = [];
+  calls.forEach((call, index) => {
+    const recovered = call.status === "failed" && madeUpFor(call, calls.slice(index + 1));
+    for (const step of eachStep([call])) {
+      (worked(step) || recovered ? folded : shown).push(step);
+    }
+  });
+  return { folded, shown };
 }
 
 /** What the folded steps got done, in one line. Reading goes unsaid beside a page that
