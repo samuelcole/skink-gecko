@@ -52,7 +52,7 @@ let view = option === "short" && ["memories", "sites"].includes(state) ? state :
 if (state === "editing") memories[1].editing = true;
 if (state === "asking") memories[1].asking = true;
 if (state === "forgotten") memories[1].gone = true;
-if (state === "unchecked") for (const i of [1, 4]) memories[i].from = opened === "local" ? "Only used on this computer" : `${using} doesn’t use this`;
+if (state === "unchecked") for (const i of [1, 4]) memories[i].from = opened === "local" ? "Not brought up with an online AI" : `${using} doesn’t use this`;
 if (state === "failed") using = "", accounts.Otari = "Signed out here, but its key still works. Turn it off on Otari’s own site.";
 const escape = text => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
 const row = (list, item, i, [change, remove], after) => `<div class="item${item.gone ? " gone" : item.asking ? " asking" : ""}" data-list="${list}" data-i="${i}">${item.editing ? `<textarea rows="${innerWidth < 900 ? 2 : 1}" aria-label="Memory">${escape(item.text)}</textarea>` : `<p>${escape(item.text)}</p>`}<div class="second">${item.asking ? '<label>Why forget this?<input class="why" placeholder="Just forget it"></label>' : `<span>${item.gone ? after : item.from}</span>`}<div class="acts">${item.gone ? '<button data-do="undo">Undo</button>' : item.asking ? '<button data-do="forget">Forget</button><button data-do="cancel">Cancel</button>' : item.editing ? '<button data-do="save">Save</button><button data-do="cancel">Cancel</button>' : `<button data-do="edit">${change}</button><button data-do="remove">${remove}</button>`}</div></div></div>`;

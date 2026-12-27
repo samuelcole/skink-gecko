@@ -635,9 +635,9 @@ test("a line says where a memory is from, or that the AI in use isn't given it",
   assert.equal(line({ source: "import", at }), `Brought in on ${day}`);
   assert.match(line({ source: "user_turn", at: "2025-12-11T12:00:00Z" }), /2025/);
   assert.equal(line(null), "");
-  assert.equal(line({ source: "user_turn", at }, "Otari"), "Only used on this computer");
+  assert.equal(line({ source: "user_turn", at }, "Otari"), "Not brought up with an online AI");
   const correction = { ...said("7"), checked: undefined, provenance: { ...said("7").provenance!, chat_id: "settings", at } };
-  assert.equal(memoryLine(correction, "Otari", now), "Only used on this computer");
+  assert.equal(memoryLine(correction, "Otari", now), "Not brought up with an online AI");
   assert.equal(memoryLine({ ...correction, edited: true }, "Otari", now), `You wrote this on ${day}`);
   assert.equal(line({ source: "user_turn", at }, "Otari", true), `You said this on ${day}`);
 });

@@ -16546,7 +16546,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             return [...document.querySelectorAll("[data-testid=memory]")].map(row => [
               row.querySelector("textarea")?.value ?? row.querySelector("p").textContent, row.querySelector("div > span")?.innerText ?? ""]);""")
         intro = lambda: m.execute_script("return document.querySelector('.skink-memories > p').innerText")
-        only = "Only used on this computer"
+        only = "Not brought up with an online AI"
 
         def open_list():
             self.open_settings(m)
@@ -16592,6 +16592,34 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         open_list()
         self.assertTrue(rows()[0][1].startswith("You wrote this on "), rows())
         self.assertNotIn("Otari", intro())
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_settings_memories_chatgpt_isnt_given(self):
+        """With ChatGPT in use, a stand-in for it here, the list says which
+        memories it isn't given, as it does with Otari."""
+        said = lambda n, words, **more: {"id": f"m{n}", "content": words, "provenance": {
+            "source": "user_turn", "chat_id": "a", "at": f"2026-11-0{n + 1}T12:00:00Z", "site": None}, **more}
+        m = self.run_app(ui_next=True, memory="stand-in", files={"service/native/memory/fixture-facts.json": [
+            said(0, "I like wool hats.", checked=True), said(1, "The side door is 4417."), said(2, "The gate is green.", edited=True)]})
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.add_item(m, "Name a flower.")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: any("An orchid." in chats.read_text() for chats in self.data_root.rglob("chats.json")), "the task to be done", timeout=30)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out" and self.setting(m, "memories")[2], "ChatGPT, and the count", timeout=60)
+        self.real_click(m, "[data-testid=settings-memories] button")
+        lines = lambda: dict(m.execute_script("""return [...document.querySelectorAll("[data-testid=memory]")].map(row =>
+            [row.querySelector("p").textContent, row.querySelector("div > span").innerText]);"""))
+        self.wait(lambda: "The gate is green." in lines(), "the memories")
+        self.assertEqual(lines()["The side door is 4417."], "Not brought up with an online AI")
+        for given in ("I like wool hats.", "The gate is green."):
+            self.assertTrue(lines()[given].startswith("You said this on "), lines())
+        self.screenshot(m, self._testMethodName)
 
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the

@@ -64,7 +64,7 @@ const CLOSED: Omit<MemoriesState, "count"> = { open: false, status: "reading", q
 /** Where a memory is from, or why the AI in use isn't given it. `online` is the
  * name of that AI, or "" for the one on this computer. */
 export function memoryLine({ provenance, checked, edited }: Memory, online: string, now = new Date()): string {
-  if (online && !checked && !edited) return "Only used on this computer";
+  if (online && !checked && !edited) return "Not brought up with an online AI";
   const at = new Date(provenance?.at ?? "");
   if (Number.isNaN(at.getTime())) return "";
   const day = at.toLocaleDateString(undefined, { day: "numeric", month: "long", ...(at.getFullYear() !== now.getFullYear() && { year: "numeric" }) });
