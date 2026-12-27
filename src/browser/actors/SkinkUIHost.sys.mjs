@@ -2220,6 +2220,8 @@ export function connect(window) {
     }
     const { gateway: { model }, modelName } = chatGPT.get(route.account);
     if (job.cancelled) return false;
+    // The yes is for this account now, so nothing more is asked with another.
+    if (!chatGPTRoutes.has(route.account)) chatGPTRoutes = new Map();
     saveYes(route);
     return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
   }

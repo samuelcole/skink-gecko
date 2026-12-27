@@ -189,6 +189,8 @@ export const ChatGPT = {
       body.model = route.model;
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
+      // Signing out, or another account, can have ended this meanwhile.
+      requireValue(currentRoute(account.id)?.account === account.id);
       const res = await ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
         headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
       // A late 401 must not undo a new sign-in. Even if saving fails,

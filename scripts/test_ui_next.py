@@ -14871,7 +14871,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             window.judgeFails = true;
             ChatGPT.fetch = (url, options) => {
                 if (!String(url).endsWith("/responses")) return real(url, options);
-                sent++;
+                window.sent++;
                 const words = /Worth keeping\\? ([^"\\\\]*)/.exec(options.body)?.[1];
                 if (!words) return real(url, options);
                 judged.push([words, options.headers.Authorization.endsWith("-second") ? "second" : "first"]);
@@ -14984,10 +14984,11 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         asked, not for its own message either until the person has said yes to
         it, and nothing goes out with the first account meanwhile."""
         m = self.chatgpt_beside_the_local_model()
+        self.assertEqual(m.execute_script("return window.sent"), 2, "the message, and what to remember of it")
         m.execute_script("judged.length = 0; window.judgeFails = false; window.sent = 0")
         self.use_chatgpt_account(m, "oaiapp_second", "second@example.org")
         time.sleep(5)
-        self.assertEqual(m.execute_script("return sent"), 0, "no yes to this account yet")
+        self.assertEqual(m.execute_script("return window.sent"), 0, "no yes to this account yet")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')") and
@@ -15007,9 +15008,83 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.open_settings(m)
         self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
         self.real_click(m, "[data-testid=settings-chatgpt] button")
-        self.wait(lambda: self.setting(m, "chatgpt")[2] != "Sign out", "signing out", timeout=30)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] not in ("Sign out", "Signing out…"), "signing out", timeout=30)
         time.sleep(8)
-        self.assertEqual((m.execute_script("return sent"), self.judged(m), self.facts()), (0, [], []))
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
+
+    def chatgpt_answered_before_memory(self):
+        """ChatGPT has answered one message, and memory hasn't started, so it
+        still has to ask about it. let_memory_start() makes it."""
+        m = self.run_app(ui_next=True, memory="slow stand-in")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        service = next(self.data_root.rglob("python3.12"))
+        service.with_name("starting").touch()
+        service.with_name("slow").unlink()
+        self.wait_agent_ready(m)
+        self.judging_chatgpt(m)
+        self.add_item(m, "I like birch spoons.")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: any("An orchid." in chats.read_text() for chats in self.data_root.rglob("chats.json")), "the answer", timeout=30)
+        time.sleep(3)
+        m.execute_script("window.judgeFails = false; window.sent = 0")
+        self.assertEqual(self.judged(m), [])
+        return m
+
+    def let_memory_start(self) -> None:
+        next(self.data_root.rglob("python3.12")).with_name("starting").unlink()
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_chatgpt_says_what_to_remember_once_memory_starts(self):
+        """Nothing is being answered when memory gets to ask."""
+        m = self.chatgpt_answered_before_memory()
+        self.let_memory_start()
+        self.wait(lambda: self.facts() == ["I like birch spoons."], "the message to be remembered", timeout=60)
+        self.assertEqual(self.judged(m), [["I like birch spoons.", "first"]])
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_choosing_another_chatgpt_account_ends_the_first_ones_part(self):
+        """The first account is signed in again afterwards, but the yes is now
+        for the other one."""
+        m = self.chatgpt_answered_before_memory()
+        self.use_chatgpt_account(m, "oaiapp_second", "second@example.org")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        yes = lambda: json.loads(m.execute_script("return Services.prefs.getStringPref('skink.next.onlineYes', 'null')"))
+        self.wait(lambda: "second@example.org" in (yes() or {}).get("destination", ""), "the yes to the second account", timeout=30)
+        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")
+        self.let_memory_start()
+        self.wait_memory(m, "installed", 60)
+        time.sleep(8)
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_ends_a_request_that_was_about_to_go(self):
+        """It waits for the sign-in to be renewed when Sign out is pressed."""
+        m = self.chatgpt_answered_before_memory()
+        self.use_chatgpt_account(m, "oaiapp_fixture", "test@example.org")  # its new tokens are due already
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
+            window.renewing = false;
+            const go = Promise.withResolvers();
+            window.letGo = go.resolve;
+            ChatGPT.fetch = async (url, options) => {
+                if (String(url).endsWith("/token") && new URLSearchParams(options.body).has("refresh_token")) {
+                    window.renewing = true;
+                    await go.promise;
+                }
+                return real(url, options);
+            };
+        """)
+        self.let_memory_start()
+        self.wait(lambda: m.execute_script("return window.renewing"), "the sign-in to be renewed", timeout=60)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Signing out…", "signing out to begin")
+        m.execute_script("letGo()")
+        self.wait(lambda: self.setting(m, "chatgpt")[2] not in ("Sign out", "Signing out…"), "signing out", timeout=30)
+        time.sleep(3)
+        self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_trying_again_asks_before_it_presses_again(self):
