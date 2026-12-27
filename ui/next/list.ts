@@ -117,14 +117,20 @@ export function needsYou(item: Item, state: ListState): boolean {
 /** A task that was sent, and then nobody chose an AI. */
 export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
+export const TOO_LONG = "That's too long to send. Try a shorter version.";
+const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+export const NO_SPACE = `Skink couldn’t save that. Free up some space on ${device}, then try again.`;
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown, ai = ""): string {
+function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
     if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
     if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
     if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
+    if (error.reason === "no_space") {
+      return action === "remove" ? `Skink couldn’t remove that. Free up some space on ${device}, then try again.` : NO_SPACE;
+    }
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
       return "A different AI worked on this task. Switch back to it to remove the task.";
@@ -414,12 +420,12 @@ export class TaskList {
   }
 
   /** Runs one change and shows its failure; true if it worked. */
-  async #try(change: () => Promise<unknown>): Promise<boolean> {
+  async #try(change: () => Promise<unknown>, action: "save" | "remove" = "save"): Promise<boolean> {
     let error: string | null = null;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, "", action);
     }
     if (error !== this.#state.error) this.#set({ error });
     await this.#refresh(error !== null);
@@ -428,6 +434,8 @@ export class TaskList {
 
   /** Like `#try`, but a failure shows on this item, not the shared banner. */
   async #tryRun(id: string, change: () => Promise<unknown>): Promise<boolean> {
+    // In a narrow window the last save warning shares the reply status.
+    if (this.#state.error === NO_SPACE && this.#state.open === id) this.#set({ error: null });
     let error: string | null = null;
     let refusal: Refusal | undefined;
     try {
@@ -567,7 +575,7 @@ export class TaskList {
   #clean(text: string): string {
     const clean = text.toWellFormed().replaceAll("\0", "").trim();
     if (new TextEncoder().encode(clean).length > MAX_TEXT_BYTES) {
-      throw new Error("That's too long for one item. Try a shorter version.");
+      throw new Error(TOO_LONG);
     }
     return clean;
   }
@@ -665,6 +673,9 @@ export class TaskList {
     if (done) this.stop(id);
     else this.#reopening.add(id);
     try {
+      // A second failed close must reveal the warning again, even if the
+      // person put the conversation away after the first failure.
+      if (this.#state.error === NO_SPACE) this.#set({ error: null });
       return await this.#try(() => this.#update(id, { state: done ? "done" : "open" }));
     } finally {
       this.#reopening.delete(id);
@@ -697,7 +708,7 @@ export class TaskList {
         this.#finds++; // an answer on its way can still have it
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
-      });
+      }, "remove");
       if (removed) this.#kept.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
@@ -714,7 +725,9 @@ export class TaskList {
    * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
     this.takeBack(id);
-    const cleared = this.#clearRunError(id);
+    // Stopping work doesn't change an unsent draft. In particular, a failed
+    // completion leaves the task open and mustn't restore the old retry.
+    const cleared = this.#state.runErrors[id] === TOO_LONG ? {} : this.#clearRunError(id);
     const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
