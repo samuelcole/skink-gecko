@@ -497,7 +497,8 @@ while True:
             open(data + "/held", "w").close()
             continue
         if text.startswith(("open ", "later ")): open_page(text.split(" ", 1)[1])
-        if text.startswith("use "): use_tools(json.loads(text[4:]))
+        if text in ("close this page", "explain the words close this page"): use_tools([["webpane_close", {}]])
+        elif text.startswith("use "): use_tools(json.loads(text[4:]))
         if text.startswith("act "): act()
         if text.startswith(("say ", "fold ", "water ", "open ", "later ", "use ", "act ")):
             update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text[4:]}})
@@ -6619,6 +6620,78 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
+
+    def start_close_page(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title><textarea></textarea>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + url)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url and
+                  not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the page to open")
+        return m
+
+    def check_page_closed(self, m):
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page", "missing") is None,
+                  "saved page cleared")
+        self.assertEqual([row["open"] for row in self.rows(m)], [True])
+
+    def test_close_page_button(self):
+        m = self.start_close_page()
+        self.real_type(m, "[data-testid=composer-input]", "still here")
+        self.screenshot(m, "close-page-wide")
+        self.real_click(m, "[data-testid=close-page]")
+        self.check_page_closed(m)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "still here")
+        self.screenshot(m, "close-page-after")
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(self.rows(m)) == 1, "the task after restart")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=composer-input]')"), "reply after restart")
+        self.check_page_closed(m)
+
+    def test_close_page_key(self):
+        m = self.start_close_page()
+        self.real_type(m, "[data-testid=composer-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
+        self.check_page_closed(m)
+
+    def test_close_page_narrow(self):
+        m = self.start_close_page()
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth < 900"), "narrow")
+        self.screenshot(m, "close-page-narrow")
+        self.real_click(m, "[data-testid=close-page]")
+        self.check_page_closed(m)
+
+    def test_close_page_edit_warning(self):
+        m = self.start_close_page()
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('textarea').focus(); document.execCommand('insertText', false, 'draft')")
+        self.real_type(m, "[data-testid=composer-input]", "close this page" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=keep-page]')"), "edit warning", 5)
+        self.screenshot(m, "close-page-warning")
+        self.real_click(m, "[data-testid=keep-page]")
+        self.assertEqual(self.ui_in_pane(m, tab, "return document.querySelector('textarea').value"), "draft")
+        self.real_click(m, "[data-testid=close-page]")
+        self.real_click(m, "[data-testid=confirm-close-page]")
+        self.check_page_closed(m)
+
+    def test_close_page_requested(self):
+        m = self.start_close_page()
+        self.real_type(m, "[data-testid=composer-input]", "close this page" + Keys.ENTER)
+        self.check_page_closed(m)
+
+    def test_close_page_not_requested(self):
+        m = self.start_close_page()
+        self.real_type(m, "[data-testid=composer-input]", "explain the words close this page" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=keep-page]')"), "ask before closing", 5)
+        self.real_click(m, "[data-testid=keep-page]")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 1)
 
     def test_an_items_page_comes_back(self):
         asked = []
