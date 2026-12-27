@@ -29,7 +29,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
@@ -95,18 +95,19 @@ interface Agent {
 
 function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
-    async choose(place, onProgress, address, number) {
+    async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
       try {
-        const result = await wire.providers.chooseProvider(place, address, number);
+        const result = await wire.providers.chooseProvider(place, address, number, anyway);
         const error = (result as { error?: unknown } | null)?.error;
-        if (typeof error === "string") throw new Error(error);
+        if (typeof error === "string") throw Object.assign(new Error(error), { unmarked: (result as { unmarked?: unknown }).unmarked === true });
         return result === "cancelled" ? result : result === true;
       } finally {
         stop();
       }
     },
     cancel: () => void wire.providers.cancelModel().catch(() => {}),
+    unsure: address => wire.providers.unsureServer(address),
     ready,
     stayed,
   });
@@ -158,6 +159,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     setBoots(count => count + 1);
   };
   const [model, setModel] = useState("");
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   // An agent that started without memory can't use it later. Once nothing is
   // running, a new one takes over.
@@ -193,6 +195,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     chosenRef.current = true;
     listRef.current?.chose(number);
     setMissing(false);
+    setStorageWarning(null);
     nameModel();
     if (listRef.current) listRef.current.setModelState("ready");
     else {
@@ -224,6 +227,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     lost() {
       // The list still works without an AI, so an agent starts for it.
       setModel("");
+      setStorageWarning(null);
       setTries(0);
       setBoots(count => count + 1);
     },
@@ -236,6 +240,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
+  useEffect(() => wire.providers.onModelRenewed(warning => {
+    setStorageWarning(warning);
+    nameModel();
+  }), []);
   useEffect(() => wire.app.onSetView(view => {
     if (view === "settings" && !choice.getSnapshot().asking) settings.open();
   }), [wire, choice, settings]);
@@ -351,7 +359,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   // Asked each time, since the next list takes them without a render here.
   const held = useCallback(() => unsentIn(heldRef.current), []);
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, memories, model: missing ? "" : model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, memories, model: missing ? "" : model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -490,10 +498,11 @@ function Transcript({
 }
 
 interface PermissionToolCall {
+  title?: string;
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
   // Or who an earlier task would go to, when that's what's asked.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean } } };
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean }; lookedInCompletedTasks?: boolean } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -501,7 +510,7 @@ interface PermissionToolCall {
  * from when the question is on show, not from when it came. */
 const ALLOW_DELAY_MS = 1000;
 
-function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string; onAllow: () => void }) {
+function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: string; plain?: boolean; onAllow: () => void }) {
   const [armed, setArmed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -521,7 +530,7 @@ function AllowButton({ shown, label, onAllow }: { shown: boolean; label: string;
     };
   }, []);
   return (
-    <button ref={buttonRef} type="button" data-testid="permission-allow" className="skink-main" disabled={!armed} onClick={onAllow}>
+    <button ref={buttonRef} type="button" data-testid="permission-allow" className={plain ? "skink-plain" : "skink-main"} disabled={!armed} onClick={onAllow}>
       {label}
     </button>
   );
@@ -543,8 +552,10 @@ function PermissionPrompt({
   if (!waiting) return null;
   // Don't offer an answer before the request itself says what it is for.
   if (request?.requestId !== waiting.requestId) return null;
-  const { rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
+  const { title, rawInput, _meta } = (request.toolCall ?? {}) as PermissionToolCall;
   const page = _meta?.skink?.page;
+  const query = !page && title === "pages__web_search" && rawInput && typeof rawInput === "object" && "query" in rawInput
+    ? rawInput.query : null;
   const share = _meta?.skink?.share;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
@@ -564,6 +575,15 @@ function PermissionPrompt({
           <LevelQuestion ask={level} />
         ) : share ? (
           <OldTasksQuestion {...share} />
+        ) : typeof query === "string" ? (
+          <div role="alert">
+            <p>Search the web for "<bdi style={{ whiteSpace: "pre-wrap" }}>{query}</bdi>"?</p>
+            <p className="skink-share-what">
+              {_meta?.skink?.lookedInCompletedTasks === true
+                ? "Skink looked in your completed tasks, so it's asking first."
+                : "This search may include something Skink remembers, so it's asking first."}
+            </p>
+          </div>
         ) : (
           <>
             <p role="alert">
@@ -1795,6 +1815,7 @@ function Conversation({
   }, [disabled, unstarted, narrow]);
 
   const share = shareAsked?.session === item.sessionId ? shareAsked : null;
+  const chooseAI = useContext(ChooseAI);
   const answerShare = (yes: boolean) => {
     if (share) void wire.providers.answerShare(share.id, yes).catch(() => {});
   };
@@ -1869,8 +1890,11 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={SHARE} onAllow={() => answerShare(true)} />}
-              onNo={() => answerShare(false)}
+              yes={<AllowButton key={share.id} shown={!away} label={share.custom ? "Use it" : share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
+              onNo={() => {
+                answerShare(false);
+                if (share.instead && !share.custom) chooseAI(null);
+              }}
             />
           )}
         </div>
@@ -2033,6 +2057,7 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
 /** On screen from the first frame, before `agent` exists: guarded inside,
  * not skipped by a conditional mount, so no hook here runs conditionally. */
 function ListScreen({
+  storageWarning,
   agent,
   choice,
   disabled,
@@ -2069,6 +2094,7 @@ function ListScreen({
    * window's left corner otherwise (DESIGN.md, "Components"). */
   choosing: ChoiceState;
   model: string;
+  storageWarning: string | null;
 }) {
   const wire = agent?.wire ?? null;
   const list = agent?.list ?? null;
@@ -2341,6 +2367,9 @@ function ListScreen({
             const rows = document.querySelector<HTMLElement>(".skink-rows");
             rowsRef.current = rows && hadTasksRef.current ? snapshotRows(rows) : null;
           }} />
+          {storageWarning && !(shareAsked?.instead && !shareAsked.custom && shareAsked.session === open?.sessionId) && (
+            <p role="alert" className="skink-may-store" data-testid="storage-warning">{storageWarning}</p>
+          )}
           <ul data-testid="list">
             {state.items?.map(row)}
             <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
@@ -2513,7 +2542,7 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
+  const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
   const signIn = helps !== "tryAgain" && helps;
@@ -2605,6 +2634,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             held={held}
             choosing={choosing}
             model={model}
+            storageWarning={storageWarning}
           />
         </Trouble>
       </NotStartedNote>

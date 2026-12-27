@@ -47,12 +47,13 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, CHATGPT_PORT_BUSY, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  gatewayModels, onlineRoute, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers } from "resource:///actors/SkinkProviders.sys.mjs";
+  MAY_STORE, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
+import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -137,8 +138,8 @@ function asObject(value) {
 }
 
 // The old UI's saved server, in a route's terms.
-function asOtari({ api, model }) {
-  return { destination: api, model };
+function asOtari({ api, model, name }) {
+  return { destination: api, model, name };
 }
 
 // Offer only the server and a recognized API path, never credentials,
@@ -1548,6 +1549,7 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -1751,11 +1753,13 @@ export function connect(window) {
   // Asks in the conversation, and waits. Only an answer to this question's own
   // number can be a yes. Stop, another question, choosing where Skink's AI runs,
   // the agent stopping and the window closing are all a no.
-  function askToShare(session, { provider }) {
+  // `instead` asks something else in the same place: whether to use an AI that
+  // may store what it's sent.
+  function askToShare(session, { provider }, instead, custom = false) {
     endQuestion(false);
     const { promise, resolve } = Promise.withResolvers();
     question = { id: ++questions, resolve };
-    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider }] });
+    emit({ pane: "shareQuestion", args: [{ id: question.id, session, provider, ...(instead && { instead, custom }) }] });
     return promise;
   }
 
@@ -1774,16 +1778,19 @@ export function connect(window) {
     const record = chatRoute(session);
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
-      // since, or while a question below is open: this goes nowhere else.
-      const route = chosen;
+      // since, or while a question below is open: this goes to no other
+      // server or account.
+      let route = chosen;
       // It's tied to the account it was chosen with, which can be signed out
       // of while this waits.
       if (route.provider !== "Local") {
-        const now = await onlineRoute(route);
+        const now = await newestPick(route);
         current();
         if (!sameAccount(now, route)) {
           throw new Told("Not sent. " + route.provider + " is signed in to a different account now. Choose " + route.provider + " again to use it.");
         }
+        // Skink may have picked another model at this server since.
+        route = now;
       }
       // The yes this agent started with may have been replaced since.
       if (route.provider !== "Local" && !agreedToUse(route)) {
@@ -1810,6 +1817,21 @@ export function connect(window) {
     return "Not sent. You chose not to share this conversation with " + provider + ".";
   }
 
+  // A question or a page read can outlive the saved pick. Don't take
+  // another model's mark (or its yes) as an answer for this one.
+  function stillApproved({ route, byDefault }) {
+    if (route.provider !== "Otari") return true;
+    try {
+      if (byDefault) {
+        const { api, model } = savedGateway();
+        if (api !== route.destination || model !== route.model) return false;
+      }
+      return !unsureServer(new URL(route.destination).origin) && !mayKeep(route);
+    } catch {
+      return false;
+    }
+  }
+
   // The agent says another provider started this conversation, so it goes on
   // only after a yes.
   async function continueHere(mine, liveProc) {
@@ -1822,6 +1844,7 @@ export function connect(window) {
       error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
     if (proc !== liveProc || turn !== mine) return;
+    if (!error && !stillApproved(mine)) error = "Not sent. Choose another AI, then send it again.";
     if (error || mine.cancelled) {
       endTurn();
       replyToBundle(mine.id, mine.cancelled ? stoppedUnsent() : notSent(error));
@@ -1859,7 +1882,26 @@ export function connect(window) {
     try {
       const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
       // Read again: a yes just now is recorded.
-      mine.recorded = !!chatRoute(params.sessionId);
+      const record = chatRoute(params.sessionId);
+      mine.recorded = !!record;
+      // A yes to sharing a conversation isn't a yes to storage. Ask for
+      // either kind of route, after the sharing and sign-in checks.
+      // Existing sign-ins may predate the question about a custom server.
+      const server = route.provider === "Otari" && unsureServer(new URL(route.destination).origin);
+      if (server) {
+        const yes = await askToShare(params.sessionId, route, unsureWords(server), true);
+        current();
+        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
+        useServerAnyway(server);
+      }
+      if (mayKeep(route)) {
+        const yes = await askToShare(params.sessionId, route, MAY_STORE);
+        current();
+        if (!yes) throw new Told("Not sent. Choose another AI, then send it again.");
+        useModelAnyway(route);
+        showPick();
+      }
+      mine.byDefault = !record || record.byDefault;
       if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model)) {
         method = "_skink/prompt";
@@ -1917,6 +1959,10 @@ export function connect(window) {
       // After a restart, an unselected task's page is still waiting to load.
       params._meta.skinkHasPage = window.skinkPaneHost?.hasPage(params.sessionId) === true ||
         !!pageToBringBack(params.sessionId);
+    }
+    if (!stillApproved(mine)) {
+      endTurn();
+      return refuse("Not sent. Choose another AI, then send it again.");
     }
     mine.sent = true;
     mine.request = { jsonrpc: "2.0", id, method, params };
@@ -2078,6 +2124,38 @@ export function connect(window) {
     return modelJob.download?.cancel();
   }
 
+  // A notice by the list, not consent. Sending still asks its own question.
+  function showPick() {
+    const warning = defaultRoute?.provider === "Otari" && mayKeep(defaultRoute) ? MAY_STORE : null;
+    emit({ pane: "modelRenewed", args: [warning] });
+  }
+
+  // Looks again at the model that Skink picked: its mark can have gone, or the
+  // list Skink picks from can have changed. Nothing waits for it, and a reply
+  // that's under way keeps its model. Without an answer it tries again, after
+  // 5 seconds at first and an hour at most.
+  async function renewPick(liveProc, started, wait = 5000) {
+    if (proc !== liveProc || defaultRoute !== started) return;
+    try {
+      const pick = await pickAgain(window, () => {
+        if (proc === liveProc && defaultRoute === started) showPick();
+      });
+      if (!pick) {
+        if (proc === liveProc && defaultRoute === started) showPick();
+        return;
+      }
+      const route = await onlineRoute({ provider: "Otari", ...asOtari(pick) });
+      if (proc !== liveProc || defaultRoute !== started || !sameAccount(route, started)) return;
+      defaultRoute = route;
+      // Messages that wait were for Skink's pick too.
+      for (const [number, waiting] of routes) if (waiting === started) routes.set(number, route);
+      showPick();
+    } catch {
+      // Offline, or a server that doesn't say.
+      if (proc === liveProc) setTimeout(() => void renewPick(liveProc, started, Math.min(wait * 2, 3600000)), wait);
+    }
+  }
+
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
     endQuestion(false); // it was about the one chosen before
@@ -2093,9 +2171,13 @@ export function connect(window) {
     return URL.canParse(url) ? new URL(url) : null;
   };
   const hostOf = address => urlOf(address)?.host ?? null;
-  const originOf = address => urlOf(address)?.origin ?? null;
+  const originOf = address => {
+    const { parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    return parseOtariAddress(address).origin ?? null;
+  };
 
-  async function chooseOtari(job, address) {
+  // `anyway`: they were asked about this server just now, and said yes.
+  async function chooseOtari(job, address, anyway) {
     check(typeof address === "string" && address.length <= 512);
     const { otariServices, otariRequestApi, parseOtariAddress } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     let closePages = null;
@@ -2108,7 +2190,11 @@ export function connect(window) {
     // resume a sign-in without knowing which prefix it used.
     const parsed = parseOtariAddress(address);
     const explicit = parsed.ok && parsed.prefix;
-    const chosenOrigin = explicit ? parsed.origin : originOf(address);
+    const chosenOrigin = parsed.origin;
+    if (parsed.ok) {
+      if (anyway) useServerAnyway(chosenOrigin);
+      check(!unsureServer(chosenOrigin)); // before anything goes there
+    }
     const matches = api => parsed.ok && (explicit
       ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));
@@ -2128,8 +2214,8 @@ export function connect(window) {
         closePages?.();
       }
     }
-    let api, route, models;
-    for (let again = false; !models; again = true) {
+    let api, route, pick;
+    for (let again = false; !pick; again = true) {
       api = saved();
       if (!api) {
         const apis = [...savedGateways().keys()];
@@ -2157,7 +2243,7 @@ export function connect(window) {
       const { origin } = new URL(otariRequestApi(api));
       checkOrigin(origin);
       try {
-        models = await gatewayModels(window, api);
+        pick = await pickModel(window, api, anyway);
       } catch (error) {
         if (error?.name === "SkinkSignInRefused") refusedSignIns.add(route.account);
         // A sign-in the server no longer takes is replaced once, unless web
@@ -2167,11 +2253,10 @@ export function connect(window) {
       }
     }
     if (job.cancelled) return false;
-    const { id: model } = models.find(m => m.id === "mistralai/mistral-large-4") || models[0];
-    route = await onlineRoute({ provider: "Otari", destination: api, model });
+    route = await onlineRoute({ provider: "Otari", ...asOtari(pick) });
     if (job.cancelled) return false;
     saveYes(route); // not before: a choice that was stopped isn't one
-    saveGateway({ api, model });
+    saveGateway(pick);
     return useByDefault(route, "--gateway");
   }
 
@@ -2236,7 +2321,7 @@ export function connect(window) {
   }
 
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
-  async function choose(place, address, number) {
+  async function choose(place, address, number, anyway) {
     // At once, not when the choice is complete: a download or a sign-in takes a
     // while, and a yes meanwhile would still go to the AI being left.
     endQuestion(false);
@@ -2254,11 +2339,11 @@ export function connect(window) {
     modelJobs.add(job);
     try {
       if (place === "local") return await installLocalModel(job);
-      const ready = await (place === "otari" ? chooseOtari(job, address) : chooseChatGPT(job));
+      const ready = await (place === "otari" ? chooseOtari(job, address, anyway) : chooseChatGPT(job));
       return job.cancelled ? "cancelled" : ready;
     } catch (error) {
       if (job.cancelled) return "cancelled";
-      return { error: error instanceof Told || error?.name === "SkinkSignInRefused" ? error.message
+      return { ...(error?.unmarked && { unmarked: true }), error: error instanceof Told || ["SkinkSignInRefused", "SkinkNoModel"].includes(error?.name) ? error.message
         : error?.name === "ChatGPTPortBusy" ? CHATGPT_PORT_BUSY
         : place === "local" ? "Skink couldn’t finish the download. Check your connection and free space, then start this again."
         : place === "otari" ? "Could not connect to Otari. Check the address and your sign-in, then try again."
@@ -2390,6 +2475,13 @@ export function connect(window) {
     return call.promise;
   }
 
+  // Don't queue a search note while the agent is away.
+  const GUIDE = "skink-guide-";
+  learnSearches(window, search => {
+    proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
+      params: { action: "search", ...search } }) + "\n").catch(() => {});
+  });
+
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
@@ -2496,6 +2588,8 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        showPick();
+        if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;
       }
 
@@ -2521,9 +2615,18 @@ export function connect(window) {
       }
 
       if (action === "chooseProvider") {
-        const [place, address, number] = args;
+        const [place, address, number, anyway] = args;
+        check(anyway === undefined || (anyway === true && place === "otari"));
         check(["local", "otari", "chatgpt"].includes(place) && (number === undefined || (Number.isSafeInteger(number) && number > 0)));
-        return choose(place, address, number);
+        return choose(place, address, number, anyway);
+      }
+
+      if (action === "unsureServer") {
+        const [address] = args;
+        check(typeof address === "string" && address.length <= 512);
+        const origin = originOf(address);
+        const server = origin && unsureServer(origin);
+        return server ? unsureWords(server) : null;
       }
 
       // What new conversations use.
