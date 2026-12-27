@@ -214,6 +214,7 @@ export async function startAgent(model, gateway, options = {}) {
       // startup and memory notice are untouched by this option.
       ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
       ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteGuides", false) ? { SKINK_SITE_GUIDES: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.visits", false) ? { SKINK_VISITS: "1" } : {}),
     },
   });
   onSpawn?.(proc);
