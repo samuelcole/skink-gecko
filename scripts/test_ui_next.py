@@ -3139,6 +3139,33 @@ class UINext(unittest.TestCase):
             [...document.querySelectorAll("[data-testid=item-open]")].find(b => b.textContent === arguments[0]).click();
         """, script_args=[name])
 
+    def test_idle_dns_snapshot(self):
+        """Don't release a name with any local answer, or ask DNS for a missing answer."""
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs={'network.trr.mode': 5})
+        self.wait_agent_ready(m)
+        answers = m.execute_async_script('''
+            const done = arguments[0];
+            const {cachedPublicName} = ChromeUtils.importESModule('resource:///actors/SkinkUIHost.sys.mjs');
+            const override = Cc['@mozilla.org/network/native-dns-override;1'].getService(Ci.nsINativeDNSResolverOverride);
+            const dashboard = Cc['@mozilla.org/network/dashboard;1'].getService(Ci.nsIDashboard);
+            const names = ['public.example.com', 'mixed.example.com', 'absent.example.com'];
+            async function check() {
+              for (const name of names) override.addIPOverride(name, '192.0.2.1');
+              override.addIPOverride(names[1], '10.0.0.1');
+              // Seed only the first two names. The third would resolve too if looked up.
+              for (const name of names.slice(0, 2)) await new Promise(resolve =>
+                Services.dns.asyncResolve(name, Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT, 0, null,
+                  {onLookupComplete: () => resolve()}, Services.tm.currentThread, {}));
+              const result = [];
+              for (const name of names) result.push(await cachedPublicName(name, ['']));
+              const {entries} = await new Promise(resolve => dashboard.requestDNSInfo(resolve));
+              result.push(entries.some(e => e.hostname === names[2]));
+              return result;
+            }
+            check().then(done, e => done(String(e)));
+        ''')
+        self.assertEqual(answers, [True, False, False, False])
+
     @unittest.skipUnless(MAC, "Mac memory watcher")
     def test_idle_pages_under_pressure(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -3411,6 +3438,18 @@ class UINext(unittest.TestCase):
                     ''')
                     self.assertEqual(value, 'draft')
                     self.assertIsNot(edited(), False, 'lost listeners cannot mean clean')
+                position = m.execute_async_script('''
+                    const done = arguments[0], host = window.skinkPaneHost, page = host.selected();
+                    const task = page.skinkTask;
+                    host.view(null);
+                    window.setTimeout(async () => {
+                      const actor = page.browsingContext.currentWindowGlobal.getActor('SkinkPage');
+                      const pos = await actor.sendQuery('Skink:IdlePosition', {});
+                      host.view(task);
+                      done(pos);
+                    }, 300);
+                ''')
+                self.assertIsNone(position, 'an edited page cannot be eligible')
 
     def test_an_address_opens_with_no_ai_chosen(self):
         """On a new computer, with no AI chosen, an address opens its page at

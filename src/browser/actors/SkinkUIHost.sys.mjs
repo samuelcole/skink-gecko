@@ -272,6 +272,38 @@ const MAX_QUERY = 400;
 // What a site answers for a page it doesn't have.
 const NO_SUCH_PAGE = new Set([404, 410]);
 
+// Only read about:networking's snapshot. Even an offline asyncResolve can
+// refresh an expiring entry. Never keep the addresses or consult another
+// container's answers. Without a positive answer, leave the document alone.
+export async function cachedPublicName(host, suffixes) {
+  try {
+    const { entries } = await new Promise(resolve =>
+      Cc["@mozilla.org/network/dashboard;1"].getService(Ci.nsIDashboard).requestDNSInfo(resolve));
+    let found = false;
+    for (const entry of entries) {
+      if (entry.hostname !== host || entry.type !== Ci.nsIDNSService.RESOLVE_TYPE_DEFAULT ||
+          !suffixes.includes(entry.originAttributesSuffix)) continue;
+      if (!entry.hostaddr.length) return false;
+      for (const ip of entry.hostaddr) {
+        if (SkinkAgent.localAddresses.isLocal(Services.io.newURI(`http://${ip.includes(":") ? `[${ip}]` : ip}/`))) return false;
+        found = true;
+      }
+    }
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+const publicNames = new WeakMap();
+function rememberName(global, uri) {
+  if (Services.appinfo.OS !== "Darwin" || !global || publicNames.has(global) || SkinkAgent.localAddresses.onlyLocal(uri)) return;
+  publicNames.set(global, false);
+  const suffixes = [global.documentPrincipal, global.documentPartitionedPrincipal].map(p =>
+    ChromeUtils.originAttributesToSuffix(p.originAttributes));
+  cachedPublicName(uri.asciiHost, suffixes).then(ok => publicNames.set(global, ok));
+}
+
 // One response across all windows, never a periodic sweep. On Mac, mask 2
 // asks Gecko's watcher for low-memory notifications instead of Firefox tabs.
 const idleWindows = new Set();
@@ -564,6 +596,7 @@ export function connect(window) {
     if (uri && page && SkinkAgent.localAddresses.strayed(page, uri)) return;
     record.want = uri ? Services.io.createExposableURI(uri).spec : null;
     saveAddress(record);
+    if (uri && page) rememberName(webDocument(page)?.global, uri);
   }
 
   // The address of an item's page from before a restart, until it's opened.
@@ -617,7 +650,7 @@ export function connect(window) {
       // Restart will refuse a public name resolving to a private address,
       // even when the person could open it in the original pane.
       const local = SkinkAgent.localAddresses;
-      if (!local.onlyLocal(uri) && (local.wasShown(browser, uri) || local.strayed(browser, uri))) return false;
+      if (!local.onlyLocal(uri) && (!publicNames.get(global) || local.wasShown(browser, uri) || local.strayed(browser, uri))) return false;
       const entry = history.getEntryAtIndex(0), media = bc.mediaController;
       return entry.URI.equals(uri) && entry.hasPostData === false && global.hasBeforeUnload === false &&
         media?.isAudible === false && media.isPlaying === false && !webrtcUI.browserHasStreams(browser) &&
