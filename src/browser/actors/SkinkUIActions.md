@@ -76,12 +76,19 @@ skink-agent process per shell window, started (and read) with
 off, so the agent itself asks before every site-tool call. Every model gets
 the one memory service, and the host turns memory on before the agent starts. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
-as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
+`retry` (passed on as `_meta.skinkRetry`), so the agent can check its own
+record before opening a page again. On retries only, the host adds
+`_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
+its address or contents. Neither flag grants sharing or page permission.
+`handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
 `look` (passed on as `_meta.skinkLook`) is the same button with nothing left to go
 on with: the host reads the page itself and sends its text in place of the
-prompt's, for the model alone, and the agent only says something about it. Who
+prompt's, for the model alone, and the agent only says something about it. What's
+selected on the page goes along as the text's last part, marked with
+`_meta.skinkSelection`, and the answer is about that. Who
 has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}`
 or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
@@ -112,9 +119,17 @@ file exists at all — a missing or oversized one is the agent's own
 background load to report, through the model state above and, if something
 is run before it's loaded, a `session/prompt` that fails in-band with
 `error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"` (an online
-AI's service that says no gives `"model_refused"`, or `"key_refused"` when it's
-the key it doesn't take, passed on as they are); this
-host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
+AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
+the key it doesn't take, or `"limit_reached"` when the plan itself won't take
+more requests right now). On those refusals the host adds the turn's
+`error.data.provider`, since the default can change before the reply.
+For an Otari `key_refused`, the host also gives the window
+`error.data.otariOrigin` from that turn’s route, not from the error message.
+It’s just the origin for the sign-in field, or `null` to leave it blank.
+Only on an Otari turn, the host translates `"model_refused"` with
+`error.data.refusal` `"otari_credit"` to reason `"otari_credit"`. Older hosts
+ignore the extra field and still offer another AI.
+The host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
 conversation moves to one, only after a yes (see "Online models" below); `open`
@@ -243,13 +258,13 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. A third is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. Closing the last sign-in page in the new UI returns `"cancelled"`, so the shell stops waiting without asking again. A third argument is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
-| `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
+| `cancelModel` | — | provider-defined | Cancels a running Nemotron download or, in the new UI, a sign-in. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to the open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |

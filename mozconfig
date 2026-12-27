@@ -15,6 +15,8 @@ if [ -n "$SKINK_MACOS_SDK" ]; then ac_add_options --with-macos-sdk="$SKINK_MACOS
 case "$(uname)" in Linux|MINGW*|MSYS*) ac_add_options --disable-debug-symbols ;; esac
 # On Windows, Firefox's installer would schedule a task that reports the default browser to Mozilla.
 case "$(uname)" in MINGW*|MSYS*) ac_add_options --disable-default-browser-agent ;; esac
+# The name people see on a Mac. The app's file stays "Skink Gecko.app": installed copies look for that name in an update.
+if [ "$(uname)" = Darwin ]; then export SKINK_DISPLAY_NAME="Skink"; fi
 # On Linux, Firefox makes a folder in $HOME named exactly this, then keeps profiles in its dotted, lowercase form;
 # a dotted, lowercase name makes both one hidden folder.
 if [ "$(uname)" = Linux ]; then export SKINK_APP_PROFILE=".skink-gecko"; else export SKINK_APP_PROFILE="Skink Gecko"; fi

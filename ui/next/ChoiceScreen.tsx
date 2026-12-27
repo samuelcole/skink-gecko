@@ -54,8 +54,11 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
     if (!state.asking) return ref.current?.close();
     ref.current?.showModal();
     const { at } = choice;
-    if (at?.place === "otari") setServer(offeredServer(at.server ? [at.server] : []));
-    else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
+    if (at?.place === "otari") {
+      // No saved startup address (null) offers the hosted service. An
+      // unknown chat destination (empty string) must leave the field blank.
+      setServer(at.server === null ? offeredServer([]) : at.server && offeredServer([at.server]));
+    } else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
   }, [state.asking, choice]);
 
   return (
@@ -85,7 +88,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
             <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
           </label>
           <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
-          <small>Skink opens its sign-in page beside this list.</small>
+          <small>Skink opens its sign-in page in this window.</small>
           <div>
             <button type="submit" data-testid="choice-connect" className="skink-main">
               Connect
