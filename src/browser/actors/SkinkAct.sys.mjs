@@ -233,9 +233,8 @@ export function holds(el, name, hidden) {
   if (name || !["input", "select", "textarea"].includes(el?.localName) || secretField(el)) return "";
   if (el.localName === "input" && !TEXT_TYPES.has(el.type) && !TIME_TYPES.has(el.type)) return "";
   const value = (el.localName === "select" ? (el.selectedOptions[0] ? labelOf(el.selectedOptions[0]) : undefined) : el.value) ?? "";
-  const shown = conceal(value, hidden, hidden.all);
-  if (el.localName === "select") return containsCard(shown) ? "" : cut(entry(shown), 40);
-  return cardNumber(value) ? "" : cut(clean(shown), 40);
+  if (el.localName === "select") return tellsPrivate(value, hidden) ? "" : cut(entry(value), 40);
+  return cardNumber(value) ? "" : cut(clean(conceal(value, hidden, hidden.all)), 40);
 }
 
 /** The words on the page around it, up to a few lines: what tells one "Remove" from another. */
@@ -258,13 +257,31 @@ const entry = label => clean(label).replace(/["\u201c-\u201f\uff02]/gu, "″");
 // that a name the AI was given still finds its entry. ' and \u2019 are one name.
 const MARKS = /["'[\]\u2018-\u201f\uff02\uff3b\uff3d]/gu;
 const key = label => clean(entry(label).replace(MARKS, ""));
-// Check numbers inside a label too, not just labels made entirely of digits.
-const containsCard = text => [...key(text).matchAll(/\d(?:[\s./\p{Pd}\u2212]*\d){11,18}/gu)].some(([digits]) => cardNumber(digits));
+// The same words however they're stored: full-width digits are digits here.
+const folded = text => plain(key(text).normalize("NFKC"));
+// Check numbers inside a label too, also with other digits right beside them.
+// No name needs a longer run of digits than this looks through.
+const containsCard = text => [...folded(text).matchAll(/\d(?:[\s./\p{Pd}\u2212]*\d){11,}/gu)].some(([run]) => {
+  const digits = run.replace(/\D/g, "");
+  return digits.length > 60 || [...digits].some((_, from) =>
+    [12, 13, 14, 15, 16, 17, 18, 19].some(length => from + length <= digits.length && cardNumber(digits.slice(from, from + length))));
+});
+/** Whether the page's words hold a private value, as they're written or in
+ * another spelling of the same characters. */
+function tellsPrivate(text, hidden) {
+  const other = hidden.folded ??= { all: new Set([...hidden.all].map(folded).filter(Boolean)) };
+  return containsCard(text) || plain(conceal(text, hidden, hidden.all)) !== plain(text) ||
+    conceal(folded(text), other, other.all) !== folded(text);
+}
 // What the page draws with no box at all is never offered or chosen, whether
 // that's the hidden attribute or its own display: none.
 const barred = option => !!(option.disabled || option.parentNode?.disabled || option.hidden || option.parentNode?.hidden ||
   option.ownerDocument?.defaultView?.getComputedStyle(option).display === "none" ||
   (option.parentNode?.localName === "optgroup" && option.ownerDocument?.defaultView?.getComputedStyle(option.parentNode).display === "none"));
+// Right in the list, or in a group that is. Firefox counts entries deeper than
+// that too, by rules of its own, so a list with one is left to the person.
+const plainIn = (list, option) => option.parentNode === list ||
+  (option.parentNode?.localName === "optgroup" && option.parentNode.parentNode === list);
 // The entry's own optgroup, by its label, or "" with none.
 const groupOf = option => option.parentNode?.localName === "optgroup" ? option.parentNode.label : "";
 
@@ -274,6 +291,7 @@ export function entryNamed(list, name) {
   const wanted = typeof name === "string" ? key(name) : "";
   if (!wanted) return { reason: "no_entry" };
   const options = [...list.options];
+  if (!options.every(option => plainIn(list, option))) return { reason: "unusual" };
   const index = options.findIndex(option => key(labelOf(option)) === wanted);
   if (index < 0) return { reason: "no_entry" };
   const option = entry(labelOf(options[index]));
@@ -320,21 +338,20 @@ export function choice(list, name, hidden) {
   if (list.localName !== "select") return { reason: "not_list" };
   if (secretField(list)) return { reason: "private" }; // and nothing about what's in it
   if (list.multiple) return { reason: "takes_several" }; // choosing one would drop the others
-  const shown = text => conceal(text, hidden, hidden.all);
   const { index, option, reason } = entryNamed(list, name);
   if (reason === "no_entry") {
     const wanted = typeof name === "string" ? key(name).toLowerCase() : "";
     const near = one => !!wanted && (one.toLowerCase().includes(wanted) || wanted.includes(one.toLowerCase()));
-    const names = [...list.options].filter(one => !barred(one)).map(one => key(labelOf(one)))
-      .filter(one => one && !containsCard(one) && shown(one) === one);
+    const names = [...list.options].filter(one => !barred(one) && !tellsPrivate(labelOf(one), hidden))
+      .map(one => key(labelOf(one))).filter(Boolean);
     return { reason, names: [...names.filter(near), ...names.filter(one => !near(one))].slice(0, 300), count: names.length };
   }
   if (reason) return { reason };
-  const group = entry(groupOf(list.options[index]));
-  if ([option, group].some(text => containsCard(text) || shown(text) !== text)) return { reason: "private" };
+  const group = groupOf(list.options[index]);
+  if ([labelOf(list.options[index]), group].some(text => tellsPrivate(text, hidden))) return { reason: "private" };
   if (index === list.selectedIndex) return { reason: "already" };
   const mark = `${identity(list)}:${identity(list.options[index])}:${listPrint(list)}`;
-  return { option, group, list: mark };
+  return { option, group: entry(group), list: mark };
 }
 
 /** A direct list ref needs one unambiguous, complete name. Never guess
@@ -343,7 +360,7 @@ function namedChoice(el, option, hidden, service, name) {
   if (el.localName !== "select") return { reason: "not_list" };
   if (secretField(el)) return { reason: "private" };
   const called = list => entry(service.getAccessibleFor(list)?.name ?? "");
-  if (!name || name !== called(el) || conceal(name, hidden, hidden.all) !== name ||
+  if (!name || name !== called(el) || tellsPrivate(service.getAccessibleFor(el)?.name ?? "", hidden) ||
       [...el.labels].some(label => inView(label) && (label.contains(el) ?
         el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby") : entry(label.innerText) !== name))) {
     return { reason: "private" };
@@ -422,7 +439,7 @@ export function choose(list, name) {
   const win = list.ownerDocument.defaultView;
   const original = list.options[index], value = original.value, group = groupOf(original);
   const stillChosen = () => !list.multiple && list.isConnected && list.ownerDocument.defaultView === win &&
-    list.options[list.selectedIndex] === original && original.value === value &&
+    list.options[list.selectedIndex] === original && plainIn(list, original) && original.value === value &&
     groupOf(original) === group && entry(labelOf(original)) === option;
   return select(list, index, stillChosen) && stillChosen() ? "" : "unconfirmed";
 }

@@ -8101,6 +8101,31 @@ class UINext(unittest.TestCase):
             target = page("Skink:ActTargets", dict(refs=[ref("Place")], options=["Oslo"]))["targets"][0]
             self.assertNotIn("option", target)
 
+        with self.subTest("an entry inside something else in a group isn't offered or chosen"):
+            in_page("""
+                const list = document.createElement('select'), group = document.createElement('optgroup'), box = document.createElement('div');
+                list.setAttribute('aria-label', 'Delivery'); list.id = 'delivery';
+                group.label = 'Cancel my order'; box.append(new Option('Today')); group.append(box);
+                list.append(new Option('None'), group); document.body.append(list);
+            """)
+            self.assertEqual(in_page("return document.getElementById('delivery').options.length"), 2, "Firefox counts it as an entry")
+            self.wait(lambda: 'combobox "Delivery"' in page("Skink:Outline", {})["outline"], "the list in the outline")
+            for wanted in ("Today", "Missing"):
+                found = page("Skink:ActTargets", dict(refs=[ref("Delivery")], options=[wanted]))
+                self.assertNotIn("option", found["targets"][0], found)
+                self.assertNotIn("names", found["choices"][0], found)
+
+        with self.subTest("a card number beside other digits, or a password spelled another way, isn't suggested"):
+            in_page("""
+                document.body.insertAdjacentHTML('beforeend', '<input type=password id=made-up><select aria-label=Payment id=payment><option>None<option>Card 1 - 4111 1111 1111 1111</select>');
+                document.getElementById('made-up').value = 'Cafe\\u0301-2026';
+                document.getElementById('payment').append(new Option('Cafe\\u0301-2026'));
+            """)
+            self.assertEqual(in_page("return document.getElementById('payment').options.length"), 3)
+            self.wait(lambda: 'combobox "Payment"' in page("Skink:Outline", {})["outline"], "the list in the outline")
+            found = page("Skink:ActTargets", dict(refs=[ref("Payment")], options=["Missing"]))["choices"][0]
+            self.assertEqual(found.get("names"), ["None"], found)
+
         with self.subTest("moving a referenced list into a frame invalidates the reference"):
             mine = ref("Place")
             self.assertIsNotNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])

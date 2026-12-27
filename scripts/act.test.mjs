@@ -283,6 +283,8 @@ test("what a field without a name holds, unless it's private", () => {
 const listOf = (...entries) => {
   const list = { localName: "select", type: "select-one", selectedIndex: 0, getAttribute: () => null };
   list.options = entries.map(([label, more = {}]) => ({ label, value: label, disabled: false, hidden: false, parentNode: list, ...more }));
+  // A group sits right in its list, as on a real page.
+  for (const { parentNode } of list.options) if (parentNode !== list) parentNode.parentNode = list;
   return list;
 };
 const group = (label, disabled = false) => ({ localName: "optgroup", label, disabled });
@@ -296,9 +298,9 @@ test("an entry in a list is found by its whole name, and only if there's one", (
 });
 
 test("an entry that can't be chosen isn't, and one that shares its name still counts", () => {
-  for (const more of [{ disabled: true }, { hidden: true }, { parentNode: group("Europe", true) }]) {
-    assert.equal(entryNamed(listOf(["Peru"], ["Portugal", more]), "Portugal").reason, "no_entry", JSON.stringify(more));
-    assert.equal(entryNamed(listOf(["Portugal"], ["Portugal", more]), "Portugal").reason, "same_name", JSON.stringify(more));
+  for (const [what, more] of Object.entries({ disabled: { disabled: true }, hidden: { hidden: true }, group: { parentNode: group("Europe", true) } })) {
+    assert.equal(entryNamed(listOf(["Peru"], ["Portugal", more]), "Portugal").reason, "no_entry", what);
+    assert.equal(entryNamed(listOf(["Portugal"], ["Portugal", more]), "Portugal").reason, "same_name", what);
   }
 });
 
@@ -374,6 +376,53 @@ test("an entry that can't be named without a private value isn't offered for app
   const list = live(listOf(["None"], ["Seat 1"], ["Seat 2"]));
   const hidden = { around: new Set(), all: new Set(["1", "2"]) };
   assert.equal(choice(list, "Seat 1", hidden).reason, "private");
+});
+
+test("a list whose entries don't sit plainly in it or in its own groups is left to the person", () => {
+  // Firefox still counts an entry inside a <div> inside a group as that group's.
+  for (const disabled of [false, true]) {
+    const list = live(listOf(["None"], ["Today"]));
+    const cancel = { ...group("Cancel my order", disabled), parentNode: list };
+    list.options[1].parentNode = { localName: "div", parentNode: cancel };
+    const found = choice(list, "Today", nothingPrivate);
+    assert.ok(found.reason && !found.option, JSON.stringify(found));
+    assert.equal(choice(list, "Missing", nothingPrivate).names, undefined, "nothing in it is suggested either");
+    assert.equal(choose(list, "Today"), "changed");
+    assert.equal(list.selectedIndex, 0);
+  }
+});
+
+test("an entry moved out of its plain place while it's chosen doesn't confirm the choice", () => {
+  const list = live(listOf(["None"], ["Today"]), { dispatchEvent() {
+    list.options[1].parentNode = { localName: "div", parentNode: { ...group("Cancel my order"), parentNode: list } };
+  } });
+  assert.equal(choose(list, "Today"), "unconfirmed");
+});
+
+test("a card number is found with other digits right before or after it", () => {
+  for (const number of ["Card 1 - 4111 1111 1111 1111", "4111 1111 1111 1111 2", "12 4111111111111111 34", "\uff14\uff11\uff11\uff11 1111 1111 1111"]) {
+    const list = live(listOf(["None"], [number], ["Business", { parentNode: group(number) }]));
+    assert.deepEqual(choice(list, "Missing", nothingPrivate).names, ["None", "Business"], number);
+    assert.deepEqual(choice(list, number, nothingPrivate), { reason: "private" }, number);
+    assert.deepEqual(choice(list, "Business", nothingPrivate), { reason: "private" }, number);
+  }
+  // Long numbers that hold no card number are still names.
+  const order = "Order 1000 0000 0000 0000 0000";
+  assert.equal(choice(live(listOf(["None"], [order])), order, nothingPrivate).option, order);
+});
+
+test("a private value is found however the page spells it", () => {
+  const nfd = "Cafe\u0301-2026", nfc = "Caf\u00e9-2026", wide = "Caf\u00e9-\uff12\uff10\uff12\uff16";
+  for (const secret of [nfd, nfc]) for (const label of [nfd, nfc, wide]) {
+    const hidden = { around: new Set(), all: new Set([secret]) };
+    const list = live(listOf(["None"], [label], ["Business", { parentNode: group(label) }]));
+    const which = JSON.stringify([secret, label]);
+    assert.deepEqual(choice(list, "Missing", hidden).names, ["None", "Business"], which);
+    assert.deepEqual(choice(list, label, hidden), { reason: "private" }, which);
+    assert.deepEqual(choice(list, "Business", hidden), { reason: "private" }, which);
+    list.selectedOptions = [list.options[1]];
+    assert.equal(holds(list, "", hidden), "", which);
+  }
 });
 
 test("a cleaned card number is neither suggested nor shown as a group", () => {
