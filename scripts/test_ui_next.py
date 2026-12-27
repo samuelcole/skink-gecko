@@ -3354,6 +3354,56 @@ class UINext(unittest.TestCase):
         m.switch_to_window(first)
         self.assertEqual(count(), 2, 'only one across both windows, even for two rapid signals')
 
+    def test_page_edit_tracking(self):
+        """A custom editor need not fire input. document.open removes window listeners."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'keys.html').write_text('''<!doctype html><title>keys</title><body>Type here
+          <script>onkeydown = e => { if (e.isTrusted && e.key === 'k') {
+            e.preventDefault(); document.title = 'draft';
+          }};</script>''')
+        (folder / 'replace.html').write_text('''<!doctype html><title>old</title><body>
+          <script>onload = () => setTimeout(() => {
+            document.open(); document.write('<title>new</title><input>'); document.close();
+          }, 0);</script>''')
+        site = self.pages_server(folder).rstrip('/')
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        for name, title in [('keys', 'keys'), ('replace', 'new')]:
+            with self.subTest(editor=name):
+                url = f'{site}/{name}.html'
+                self.real_type(m, '[data-testid=add-input]', url + Keys.ENTER)
+                self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle') == title, name)
+                tab = str(m.execute_script(self.PAGE)['id'])
+                edited = lambda: m.execute_async_script('''
+                    const done = arguments[0];
+                    window.skinkPaneHost.selected().browsingContext.currentWindowGlobal
+                      .getActor('SkinkPage').sendQuery('Skink:Edited', {}).then(done);
+                ''')
+                if name == 'keys':
+                    self.assertIs(edited(), False)
+                    m.execute_script('''
+                        const b = window.skinkPaneHost.selected(); b.focus();
+                        const {x, y} = b.getBoundingClientRect();
+                        for (const kind of ['mousedown', 'mouseup'])
+                          window.synthesizeMouseEvent(kind, x+50, y+50, {button: 0, clickCount: 1}, {});
+                    ''')
+                    self.wait(lambda: m.execute_script(self.PAGE)['inPage'], 'page focus')
+                    m.execute_script('''
+                        const tip = Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
+                        if (!tip.beginInputTransactionForTests(window)) throw Error('no input transaction');
+                        const k = new KeyboardEvent('', {key:'k', code:'KeyK', keyCode:75});
+                        tip.keydown(k); tip.keyup(k);
+                    ''')
+                    self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'draft', 'keydown-only editor')
+                    self.assertIs(edited(), True)
+                else:
+                    value = self.ui_in_pane(m, tab, '''
+                        const t = document.querySelector('input'); t.focus();
+                        document.execCommand('insertText', false, 'draft'); return t.value;
+                    ''')
+                    self.assertEqual(value, 'draft')
+                    self.assertIsNot(edited(), False, 'lost listeners cannot mean clean')
+
     def test_an_address_opens_with_no_ai_chosen(self):
         """On a new computer, with no AI chosen, an address opens its page at
         once: no question about AI, and nothing to start. Each task keeps its

@@ -42,6 +42,17 @@ export class SkinkPageChild extends JSWindowActorChild {
   #acting = false;
   #observing = false;
 
+  // A submit doesn't mean the words were saved. Keep only the fact of an
+  // edit, never the words. document.open() removes the listeners without
+  // replacing this actor: only report clean while our listener is still there.
+  #changed = false;
+  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  get #edited() {
+    if (this.#changed) return true;
+    return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
+      listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
@@ -69,20 +80,20 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (action) this.sendAsyncMessage("Skink:Observed", action);
   }
 
-  // Unknown until we have watched the whole document. Never assume Send saved it.
-  #keep = true;
+  #marked = false; // Don't reload a passage Skink pointed out.
 
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
-      const keep = () => { this.#keep = true; };
-      for (const type of ["beforeinput", "input", "change", "submit"]) {
-        this.contentWindow.addEventListener(type, keep, { capture: true, mozSystemGroup: true });
+      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart", "submit"]) {
+        this.contentWindow.addEventListener(type, this.#noteEdit, { capture: true, mozSystemGroup: true });
       }
-      this.#keep = false;
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    // A custom editor can consume keydown without ever firing input.
+    if (event.type === "keydown" && !event.ctrlKey && !event.metaKey &&
+        (event.key.length === 1 || ["Backspace", "Delete", "Enter", "Dead"].includes(event.key))) this.#noteEdit(event);
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
@@ -265,7 +276,8 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   async receiveMessage({ name, data }) {
-    // Embedded documents report takeover only. Inspection and input stay
+    if (name === "Skink:Edited") return this.#edited;
+    // Embedded documents report takeover and the edit flag only. Inspection and input stay
     // on the top-level HTTP(S) page.
     if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
@@ -295,7 +307,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voice(data);
       case "Skink:IdlePosition": {
         const channel = this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel);
-        if (this.#keep || this.#acting || this.#unshow || !doc.hidden || doc.readyState !== "complete" ||
+        if (this.#edited !== false || this.#marked || this.#acting || this.#unshow || !doc.hidden || doc.readyState !== "complete" ||
             channel?.requestMethod !== "GET" || !channel.requestSucceeded || !doc.getSelection()?.isCollapsed ||
             doc.querySelector('iframe,frame,object,embed,[contenteditable],textarea,input[type=password]') ||
             [...doc.querySelectorAll('audio,video')].some(media => !media.paused)) return null;
@@ -308,7 +320,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         return [this.contentWindow.scrollX, this.contentWindow.scrollY];
       }
       case "Skink:ResumePosition":
-        if (!this.#inputEpoch && !this.#keep && doc.readyState === "complete") {
+        if (!this.#inputEpoch && this.#edited === false && !this.#marked && doc.readyState === "complete") {
           this.contentWindow.scrollTo({ left: data[0], top: data[1], behavior: "instant" });
         }
         return null;
@@ -355,7 +367,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
-        this.#keep = true;
+        this.#marked = true;
         return this.#highlight(data);
       case "Skink:Act":
         return this.#act(data);
@@ -366,7 +378,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       case "Skink:Point":
         if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
-        this.#keep = true;
+        this.#marked = true;
         return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);
