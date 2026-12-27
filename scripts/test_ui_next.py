@@ -6149,6 +6149,8 @@ class UINext(unittest.TestCase):
 
     def test_oversized_reply_to_a_completed_task(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
+        # A waiting model queues the reply before the length check.
+        (self.data_root / "model-state").write_text('{"state":"ready"}')
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.real_type(m, "[data-testid=add-input]", "pottery")
