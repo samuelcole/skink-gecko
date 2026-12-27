@@ -6058,16 +6058,32 @@ class UINext(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in models.iterdir()], [content])
         self.screenshot(m, f"{self._testMethodName}-ran")
 
-    def test_no_space_saving_a_task(self):
-        agent = SCRIPTED_AGENT_MODEL.replace('    elif method == "skink/items":', '''
+    def no_space_agent(self):
+        return SCRIPTED_AGENT_MODEL.replace('    elif method == "skink/items":', '''
     elif method == "skink/drafts" and not p:
         out(id=m["id"], result={"items": {}})
-    elif method == "skink/drafts" or (method == "skink/items" and p.get("action") == "add"):
+    elif method in ("skink/drafts", "skink/items") and p.get("action") and os.path.exists(data + "/full"):
         out(id=m["id"], error={"code": -32603, "message": "Unsupported or failed agent request",
                                "data": {"reason": "no_space"}})
         if method == "skink/drafts": open(data + "/draft-failed", "w").close()
     elif method == "skink/items":''')
-        m = self.run_app(ui_next=True, agent=agent)
+
+    def test_no_space_removing_a_task(self):
+        item = {"identifier": "saved", "text": "Picnic", "state": "archived", "created_at": "", "updated_at": ""}
+        m = self.run_app(ui_next=True, agent=self.no_space_agent(), files={"items.json": [item]})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        (self.data_root / "full").touch()
+        self.real_type(m, "[data-testid=add-input]", "Picnic")
+        self.remove_item(m)
+        error = lambda: m.execute_script("return document.querySelector('[data-testid=list-error]')?.innerText")
+        self.wait(error, "the failed removal")
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(error(), f"Skink couldn’t remove that. Free up some space on {device}, then try again.")
+
+    def test_no_space_saving_a_task(self):
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
+        (self.data_root / "full").touch()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.real_type(m, "[data-testid=add-input]", "Keep this")
@@ -6077,11 +6093,12 @@ class UINext(unittest.TestCase):
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "Keep this")
         self.real_type(m, "[data-testid=add-input]", Keys.ENTER)
         self.wait(error, "a reason the task wasn't saved")
-        self.assertEqual(error(), "Skink couldn’t save that. Free up some space on this Mac, then try again.")
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(error(), f"Skink couldn’t save that. Free up some space on {device}, then try again.")
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add-input]').value"), "Keep this")
 
     def test_a_reply_too_long_to_send_has_no_retry(self):
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        m = self.run_app(ui_next=True, agent=self.no_space_agent())
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "model-state").write_text('{"state":"ready"}')
         self.wait_agent_ready(m)
@@ -6102,6 +6119,18 @@ class UINext(unittest.TestCase):
         self.assertEqual((self.data_root / "prompts.log").read_text().splitlines(), ["say Hello"])
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"), "retry would send the previous message")
         self.assertEqual(status(), "That's too long to send. Try a shorter version.")
+        self.screenshot(m, self._testMethodName + "-too-long")
+
+        # A failed completion leaves the task open. The list is hidden here,
+        # so the conversation has to say why, still without offering retry.
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth === 390"), "narrow window")
+        (self.data_root / "full").touch()
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=list-error]')"), "save failure")
+        self.assertIn("Free up some space", status())
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=item-run]')"))
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "x" * 4097)
 
     def test_too_little_memory_still_lets_the_list_work(self):
         """The other reason a load can fail — too little free memory,
@@ -6123,7 +6152,8 @@ class UINext(unittest.TestCase):
             "the message to appear once something was actually asked for",
         )
         message = m.execute_script("return document.querySelector('[data-testid=task-status]').innerText")
-        self.assertEqual(message, "Skink’s AI needs more free memory on this Mac. Close some apps and try again, "
+        device = "this Mac" if MAC else "this device"
+        self.assertEqual(message, f"Skink’s AI needs more free memory on {device}. Close some apps and try again, "
                                   "or choose an online AI in Settings.")
         self.assertNotIn("6871947674", message, "a raw byte count must never reach the window")
         self.assertNotIn("1073741824", message, "a raw byte count must never reach the window")

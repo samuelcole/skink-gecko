@@ -462,6 +462,26 @@ test("only a full disk gets the advice to free space when saving a task", async 
   }
 });
 
+test("a full disk during removal says what couldn't be removed", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a" }]);
+  await list.start();
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  assert.equal(await list.remove("i1"), false);
+  assert.match(list.getSnapshot().error!, /^Skink couldn’t remove that\. Free up some space/);
+  assert.equal(await list.remove("i1"), true);
+});
+
+test("a failed completion doesn't turn an oversized reply into a retry", async () => {
+  const { list, failNext } = fakeAgent([{ text: "a", sessionId: "s9" }]);
+  await list.start();
+  await list.show("i1");
+  assert.equal(await list.run("i1", "x".repeat(4097)), null);
+  failNext({ code: -32603, message: "no", data: { reason: "no_space" } });
+  await list.finish("i1");
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
+  assert.match(list.getSnapshot().error!, /Free up some space/);
+});
+
 test("an item that couldn't be finished stays on show, with the reason", async () => {
   const { list, items, failNext } = fakeAgent([{ text: "a" }]);
   await list.start();

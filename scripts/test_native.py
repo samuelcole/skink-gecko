@@ -4035,8 +4035,9 @@ class Native(e2e.Skink):
 
     def test_memory_refusal(self):
         self.wait(lambda: "needs more free memory" in self.text(), "memory refusal", 60)
-        self.assertIn("Skink’s AI needs more free memory on this Mac. Close some apps and try again, "
-                      "or choose an online AI in Settings.", self.text())
+        device = "this Mac" if e2e.MAC else "this device"
+        self.assertIn(f"Skink’s AI needs more free memory on {device}. Close some apps and try again.", self.text())
+        self.assertNotIn("choose an online AI in Settings", self.text())
         self.assertNotIn("Could not open the saved model", self.text())
         self.assertNotIn("GB is free", self.text())
 
@@ -4050,7 +4051,8 @@ class Native(e2e.Skink):
         self.send_question()
         self.wait(lambda: "needs more free memory" in self.text(), "reload refusal", 60)
         time.sleep(3)
-        self.assertIn("Skink’s AI needs more free memory on this Mac.", self.text())
+        device = "this Mac" if e2e.MAC else "this device"
+        self.assertIn(f"Skink’s AI needs more free memory on {device}.", self.text())
         # On top at its own middle, not only in the document: a toast can cover it.
         shown = lambda: self.ui("""
             return [...document.querySelectorAll('[data-testid="message-container"].user')].some(message => {

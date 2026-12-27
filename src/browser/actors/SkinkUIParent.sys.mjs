@@ -1777,7 +1777,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage()
+          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage({ localOnly: true })
             : error.name === "ChatGPTPortBusy"
             ? CHATGPT_PORT_BUSY
             : error.name === "SkinkSignInRefused"

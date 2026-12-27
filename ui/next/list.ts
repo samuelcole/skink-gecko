@@ -118,17 +118,18 @@ export function needsYou(item: Item, state: ListState): boolean {
 export const NO_MODEL = "Not started. Skink's AI isn't set up.";
 
 export const TOO_LONG = "That's too long to send. Try a shorter version.";
+const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
+export const NO_SPACE = `Skink couldn’t save that. Free up some space on ${device}, then try again.`;
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
-function readable(error: unknown, ai = ""): string {
+function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
     if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
     if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
     if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "no_space") {
-      const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device";
-      return `Skink couldn’t save that. Free up some space on ${device}, then try again.`;
+      return action === "remove" ? `Skink couldn’t remove that. Free up some space on ${device}, then try again.` : NO_SPACE;
     }
     if (error.reason === "items_unreadable") return "Skink can't read your list. The file wasn't changed.";
     if (error.reason === "other_provider") {
@@ -418,12 +419,12 @@ export class TaskList {
   }
 
   /** Runs one change and shows its failure; true if it worked. */
-  async #try(change: () => Promise<unknown>): Promise<boolean> {
+  async #try(change: () => Promise<unknown>, action: "save" | "remove" = "save"): Promise<boolean> {
     let error: string | null = null;
     try {
       await change();
     } catch (caught) {
-      error = readable(caught);
+      error = readable(caught, "", action);
     }
     if (error !== this.#state.error) this.#set({ error });
     await this.#refresh(error !== null);
@@ -701,7 +702,7 @@ export class TaskList {
         this.#finds++; // an answer on its way can still have it
         const { visiting, found } = this.#state;
         this.#set({ found: found.filter(item => item.identifier !== id), visiting: visiting?.identifier === id ? null : visiting });
-      });
+      }, "remove");
       if (removed) this.#kept.delete(id);
       if (removed && session) {
         this.#stores.get(session)?.dispose();
@@ -718,7 +719,9 @@ export class TaskList {
    * model, or takes it out of whichever of those it's in. */
   stop(id: string): void {
     this.takeBack(id);
-    const cleared = this.#clearRunError(id);
+    // Stopping work doesn't change an unsent draft. In particular, a failed
+    // completion leaves the task open and mustn't restore the old retry.
+    const cleared = this.#state.runErrors[id] === TOO_LONG ? {} : this.#clearRunError(id);
     const waitingIndex = this.#modelWaitingEntries.findIndex(entry => entry.id === id);
     if (waitingIndex !== -1) {
       const [entry] = this.#modelWaitingEntries.splice(waitingIndex, 1);
