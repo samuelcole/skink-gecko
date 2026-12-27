@@ -17052,7 +17052,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         beside("gone").touch()
         beside("refuse").unlink()
         self.real_type(m, row(3, "textarea"), Keys.ENTER)
-        self.wait(lambda: any("changed while you were editing" in one[2] for one in rows()), "why it can't be saved")
+        self.wait(lambda: any("changed before you saved" in one[2] for one in rows()), "why it can't be saved")
         [late] = [one for one in rows() if one[2]]
         self.assertEqual(late[:2], ["Likes birch.", True], "what was typed is still there")
         self.assertEqual(len(stored()), 8)
@@ -17077,7 +17077,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         next(self.data_root.rglob("python3.12")).with_name("gone").touch()
         self.real_type(m, "[data-testid=memory] textarea", " And elm." + Keys.ENTER)
         self.wait(lambda: there("[role=alert]"), "why it can't be saved")
-        self.assertIn("changed while you were editing", there("[role=alert]"))
+        self.assertIn("changed before you saved", there("[role=alert]"))
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_settings_memories_an_online_ai_isnt_given(self):
