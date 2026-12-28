@@ -180,9 +180,10 @@ class UIVisits(UISearches):
         m.execute_script("window.visitCheck.on = Date.now()")
         time.sleep(STAY + 15)
         self.assertEqual(m.execute_script("return window.visitCheck.told"), [])
-        m.execute_script("window.visitCheck.open('https://post.example/')")
+        # Another page of that site, opened since, is one.
+        m.execute_script("window.visitCheck.open('https://get.example/?more')")
         self.wait(lambda: m.execute_script("return window.visitCheck.told.length"), "a page opened since", timeout=STAY + 20)
-        self.assertEqual(m.execute_script("const {win, told} = window.visitCheck; win.close(); return told"), ["https://post.example"])
+        self.assertEqual(m.execute_script("const {win, told} = window.visitCheck; win.close(); return told"), ["https://get.example"])
 
     def test_off_it_watches_nothing(self):
         m = self.open_sites(on=False)
