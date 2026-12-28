@@ -453,10 +453,9 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   const win = document.defaultView;
   const { nsIAccessibleRole: R, nsIAccessibleStates: S } = Ci;
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
-  let root = service.getAccessibleFor(document);
+  service.getAccessibleFor(document);
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
-  const all = documents(document);
   // Not the page's own timer, which stops if the page goes: a read that never
   // ends would keep letGo() waiting.
   const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
@@ -467,10 +466,11 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
     new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))),
     new Promise(resolve => setTimeout(resolve, FRAMES_MS)),
   ]);
-  for (let i = 0; i < 100 && unbuilt(all, service); i++) {
+  // Listed anew each time: a frame can go while this waits.
+  for (let i = 0; i < 100 && unbuilt(documents(document), service); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
-    root = service.getAccessibleFor(document);
   }
+  const root = service.getAccessibleFor(document);
   if (!root) return null;
   const hidden = privateFields(document);
   const read = acc => readNode(acc, document, R, S, hidden);

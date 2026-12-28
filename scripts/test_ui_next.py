@@ -8199,7 +8199,8 @@ class UINext(unittest.TestCase):
                 pass
 
             def do_GET(self):
-                body = b"<!doctype html><title>Counter</title><button onclick='n.value++'>Next</button><output id=n>0</output>"
+                body = b"<!doctype html><title>Counter</title><button onclick='n.value++'>Next</button><output id=n>0</output>" \
+                    b"<button onclick='setTimeout(() => f.remove(), 5)'>Shut</button><iframe id=f srcdoc='<p>inner'></iframe>"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
@@ -8227,10 +8228,19 @@ class UINext(unittest.TestCase):
                 ({outline} = await actor.sendQuery("Skink:Outline", {}));
                 seen.push([pressed.ok, new RegExp(`\\\\b${i}\\\\b`).test(outline.replace(/\\[ref=e\\d+\\]/g, ""))]);
               }
-              return {seen, outline};
+              // A frame that goes while the look waits doesn't hold it up.
+              const ref = outline.match(/"Shut".*\\[ref=(e\\d+)\\]/)[1];
+              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+              await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
+              const began = Date.now();
+              ({outline} = await actor.sendQuery("Skink:Outline", {}));
+              return {seen, outline, ms: Date.now() - began};
             })().then(done, error => done({error: String(error)}));""", script_timeout=60000)
         print(seen)
         self.assertEqual(seen.get("seen"), [[True, True]] * 30)
+        print(seen["ms"], "ms with a frame gone")
+        self.assertIn("Next", seen["outline"])
+        self.assertLess(seen["ms"], 400)
 
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
