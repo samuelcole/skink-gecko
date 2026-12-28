@@ -61,9 +61,9 @@ The server's tools take exact field names, and every guess costs a failed call a
 
 ## Early drafts
 
-At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. If blocked, preserve the local commit and record the blocker instead.
+At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. Open required companion PRs first and name them as dependencies. If blocked, preserve the local commit and record the blocker instead.
 
-Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Update the same PR as work continues. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
+Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Look up the branch's existing PR before creating one. Update the same PR as work continues. Before pushing a revision to a ready PR, return it to draft with `gh pr ready <number> --undo`, verify draft state and invalidate stale readiness in the ledger. If uncertain, stop before pushing. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
 
 ## Ownership
 
