@@ -326,6 +326,15 @@ class UISavedTools(site_files.UISiteFiles):
                 self.assertEqual(now(), before, "it went on")
                 self.assertEqual(before["late"], 0)
 
+        # The page's own work isn't the tool's, even in the same go.
+        self.run_tool(m, """document.head.append(Object.assign(document.createElement("script"), {textContent: `
+            window.busy = () => { const began = performance.now(); while (performance.now() - began < 400); ticks = 1000; };
+            window.later = () => new Promise(done => setTimeout(() => { done(); Promise.resolve().then(busy); }, 20));`})); return 1""")
+        for name, code in {"then a wait": "await later(); await new Promise(r => setTimeout(r, 10)); return ticks",
+                           "then more of its own": "await later(); await null; await null; return ticks"}.items():
+            with self.subTest(name):
+                self.assertEqual(run("ticks = 0; " + code).get("text"), "1000")
+
         # Once it has answered, that's all it does.
         for name, code in {
             "a timer": "setInterval(() => { late++; fetch('/late'); }, 50); return 1",

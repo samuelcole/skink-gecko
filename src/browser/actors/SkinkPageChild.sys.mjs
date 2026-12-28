@@ -100,7 +100,8 @@ export class SkinkPageChild extends JSWindowActorChild {
 
     const { promise: ended, resolve: end } = Promise.withResolvers();
     const own = new Set(); // the tool's own calls, which can still be waiting for something
-    let source = null, first = null, until = 0, steps = 0, over = false, stretch = false;
+    let source = null, first = null, until = 0, steps = 0, over = false, stretch = false, left = 0;
+    const called = new Set(); // what of the page's it called and can still be waiting
     const late = () => {
       if (ChromeUtils.now() < until) return undefined;
       over = true;
@@ -114,28 +115,34 @@ export class SkinkPageChild extends JSWindowActorChild {
       if (over) return mine || first ? null : undefined;
       if (mine) own.add(frame);
       if (!first) {
-        if (!mine && !stretch) return undefined; // the page's own work
+        if (!mine && !(stretch && called.has(frame))) return undefined; // the page's own work
         // A wait for something that's ready already (await null) goes on in the
         // same task, before a timer or Stop can come. So a stretch lasts until
-        // Firefox has finished the task, not until the tool waits.
+        // Firefox has finished the task, not until the tool waits. The page's
+        // work in between isn't counted.
         if (!stretch) {
           stretch = true;
-          until = ChromeUtils.now() + TOOL_STRETCH_MS;
+          left = TOOL_STRETCH_MS;
           Services.tm.dispatchDirectTaskToCurrentThread(() => { stretch = false; });
-        } else if (late() === null) {
-          return null;
         }
+        until = ChromeUtils.now() + left;
+        if (left <= 0) return late();
         first = frame;
         steps = 0;
-        frame.onPop = () => { first = null; };
+        frame.onPop = () => {
+          first = null;
+          left = until - ChromeUtils.now();
+        };
+      } else if (!mine && (frame.script?.isAsyncFunction || frame.script?.isGeneratorFunction)) {
+        called.add(frame);
       }
       frame.onStep = check;
       return undefined;
     };
 
     // A page that's left can be kept for Back, with the tool still waiting in it.
-    const left = event => event.isTrusted && end({ error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
-    win.addEventListener("pagehide", left, { capture: true, mozSystemGroup: true });
+    const gone = event => event.isTrusted && end({ error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
+    win.addEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
     let timer;
     try {
       const made = page.executeInGlobal(wrapped(given.code), { url: "skink-saved-tool.js" });
@@ -165,7 +172,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { error: "The tool couldn't be run on this page." };
     } finally {
       clearTimeout(timer);
-      win.removeEventListener("pagehide", left, { capture: true, mozSystemGroup: true });
+      win.removeEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
       this.#stopTools.delete(id);
       dbg.onEnterFrame = undefined;
       // The run is over, however it ended: what's left of the tool, a timer or
