@@ -207,6 +207,8 @@ Explore with rough, reversible changes. Say what you're trying to learn and when
 
 For model work, plan held-out variants and have the reviewer inspect misses as well as passes. Even in prototypes, hold changes that infer intent or repair answers with magic words, semantic regexes or branches tailored to a task or evaluation. Parsing a documented format is fine. Keep the original failures, report unassisted model results separately from system results and disclose retries and fallbacks. Never weaken tests or scoring to turn a miss into a pass.
 
+Use the same path for every publisher's declared capabilities and explicitly learned behavior. Block demo-site exceptions, tool-name fingerprints, host-specific prompt hints and privileged defaults. Before claiming generality, repeat the check with renamed tools and on an unrelated site.
+
 Before readiness, the independent reviewer follows the operation in the resulting system, across unchanged callers and companion changes too. Check the plan against the code and tests. Could one path now bypass a decision or keep a stale copy? Would removing a layer leave the same guarantees? Moving code into more files proves nothing about who owns it.
 
 Hold even a green change for a material design regression. In the existing finding, show where the change causes harm, the simplest remedy you see and what test or inspection would clear the hold. For example, if two panes now decide when a grant expires, show how they can disagree; have both ask the existing owner and verify revocation in both. Taste, line counts and a preference for another abstraction aren't grounds to block. Recheck the remedy and affected paths only. Take a disputed tradeoff to the maintainer rather than reopening the design each round.
