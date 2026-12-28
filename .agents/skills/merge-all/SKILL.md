@@ -7,7 +7,7 @@ description: Land every Skink Gecko PR the maintainer has approved, or was just 
 
 Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The maintainer typing `/merge-all` is consent for exactly the PRs in step 1, at those commits. It authorizes no release.
 
-1. **Fix the batch.** It holds:
+1. **Fix the batch.** Exclude drafts and superseded READY verdicts even with prior approval. Recheck these exclusions immediately before landing. The batch holds:
    - every PR the last review-all **in this session** showed as Ready or Approved, if its head and its dependencies' heads are still the ones shown. Read the saved list, not your memory, and check that it names this session: another session's list, or one from before the maintainer's last look, is no consent;
    - every other PR with a current approval, as [review-all](../review-all/SKILL.md) step 2 defines it.
 
