@@ -319,7 +319,7 @@ export class Memories {
       return this.#change(key, { memory, draft: null, tried: undefined, stale: false, busy: false });
     }
     // As when it was forgotten in a task.
-    this.#change(key, { busy: false, editing: true, tried: undefined, stale: true, note: "This memory changed before you saved, so Skink couldn’t save your words." });
+    this.#change(key, { busy: false, editing: true, tried: undefined, stale: true, note: "This memory has changed. Skink can’t save these words to the previous version." });
     await this.#read();
   }
 }
