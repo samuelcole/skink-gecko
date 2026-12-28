@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -67,6 +68,21 @@ class Integration(unittest.TestCase):
         self.assertEqual(data['drift'], {k: [v] for k, v in tips.items()})
         self.assertTrue(all(r['stale'] for r in data['runs']))
 
+    def test_deadline_runs_cleanup(self):
+        script = self.store.parent / 'fixture.py'
+        script.write_text('''import unittest, signal, pathlib
+class Test(unittest.TestCase):
+    def test_timeout(self):
+        self.addCleanup(pathlib.Path('cleaned').touch)
+        signal.raise_signal(signal.SIGALRM)
+unittest.main()
+''')
+        result = subprocess.run([sys.executable, cli.ROOT / 'scripts/integration_check.py', '60', script],
+                                cwd=script.parent, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'packaged check timed out', result.stderr)
+        self.assertTrue((script.parent / 'cleaned').exists())
+
     def test_runner(self):
         original = cli.git(self.repos['gecko'], 'show', 'HEAD:agent.txt')
         self.target['agent'] = self.advance('agent')
@@ -83,7 +99,9 @@ class Integration(unittest.TestCase):
                 binary.parent.mkdir(parents=True)
                 binary.write_bytes(b'agent')
             if args[0] == 'queue':
-                self.assertEqual(args[1:5], ['timeout', '900', 'scripts/slot.sh', 'tool'])
+                self.assertEqual(args[1:3], ['scripts/slot.sh', 'tool'])
+                self.assertEqual(args[6].name, 'integration_check.py')
+                self.assertEqual(args[7], '900')
                 self.assertEqual(env.get('SKINK_MEMORY_ARCHIVE'), str(archive) if memory else None)
                 stdout.write(b'Ran 1 test in 0.01s\n\n' + summary)
                 return subprocess.CompletedProcess(args, code)

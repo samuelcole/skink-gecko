@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SMOKE = 'test_first_start_with_the_real_agent'
 MEMORY = 'test_memory_with_only_an_online_model'
 ENV = {k: os.environ[k] for k in ('HOME', 'PATH', 'USER', 'TMPDIR', 'LANG',
-       'MOZBUILD_STATE_PATH', 'SKINK_SLOT_COUNT', 'SKINK_SLOT_ROOT') if k in os.environ}
+       'MOZBUILD_STATE_PATH', 'SKINK_SLOT_COUNT', 'SKINK_SLOT_ROOT',
+       'SKINK_MODEL_COUNT', 'SKINK_AGENT_COUNT', 'SKINK_TOOL_COUNT') if k in os.environ}
 ENV.update(GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', MOZ_HEADLESS='1')
 
 
@@ -105,8 +106,8 @@ def exercise(repos, store, candidate, test, archive, lane):
         proc.check_returncode()
 
     try:
-        step('checkout', ['git', 'worktree', 'add', '--detach', tree, candidate['gecko']], ROOT)
         try:
+            step('checkout', ['git', 'worktree', 'add', '--detach', tree, candidate['gecko']], ROOT)
             (tree / 'agent.txt').write_text(candidate['agent'] + '\n')
             step('goose', ['scripts/fetch-goose.sh'])
             step('build', ['scripts/build.sh', '--faster'])
@@ -116,15 +117,16 @@ def exercise(repos, store, candidate, test, archive, lane):
             if archive:
                 env['SKINK_MEMORY_ARCHIVE'] = str(archive)
                 result['archive_sha256'] = digest(archive)
-            step('check', [*lane, 'timeout', '900', 'scripts/slot.sh', 'tool', '--',
-                           './mach', 'python', tree / 'scripts/test_ui_next.py', app,
+            step('check', [*lane, 'scripts/slot.sh', 'tool', '--', './mach', 'python',
+                           ROOT / 'scripts/integration_check.py', '900', tree / 'scripts/test_ui_next.py', app,
                            '--output', out / 'output', 'UINext.' + test])
             result['check_sha256'] = digest(out / 'check.log')
             state = verdict((out / 'check.log').read_text(errors='replace'))
             if archive and digest(archive) != result['archive_sha256']:
                 raise ValueError('archive changed during check')
         finally:
-            step('cleanup', ['git', 'worktree', 'remove', '--force', tree], ROOT)
+            if (tree / '.git').is_file():
+                step('cleanup', ['git', 'worktree', 'remove', '--force', tree], ROOT)
         if state == 'passed':
             # Other UINext methods may install a stand-in instead.
             if test in (SMOKE, MEMORY):
