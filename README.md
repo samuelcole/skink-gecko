@@ -312,6 +312,8 @@ The memory archive needs no signature of its own: the app checks it against the 
 
 ## Test the packaged app
 
+To compare the packaged pins with local `origin/main` or check one reviewed agent revision in a disposable Mac build, see [Checking an integration candidate](docs/integration.md). `python3 scripts/integration.py status` prints JSON without fetching or building.
+
 Set MODEL to an absolute path to a local GGUF. The reference model is Nemotron 3.5 Bolt E4B Q4_K_XL. With Python 3.11+ and the Firefox build checkout, run
 
 ```sh
