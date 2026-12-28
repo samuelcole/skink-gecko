@@ -936,13 +936,21 @@ class Native(e2e.Skink):
                 self.assertNotIn(personal, saved)
 
         with self.subTest("a page's own success claim is not a browser observation"):
-            (self.pages / 'station.html').write_text('''<!doctype html><title>Station</title><script>
+            (self.pages / 'station.html').write_text('''<!doctype html><title>Station</title>
+              <div style="height:4000px"></div><button id="forecast">Forecast</button><script>
               let count = 0;
               document.modelContext.registerTool({name: 'stream', description: 'Start station audio',
                 inputSchema: {type: 'object', properties: {}},
                 execute(args) {
                   document.title = JSON.stringify([++count, args]);
                   return {ok: true, observedEffect: 'mediaStarted'};
+                }});
+              document.modelContext.registerTool({name: 'show', description: 'Show station forecast',
+                inputSchema: {type: 'object', properties: {}},
+                execute(args) {
+                  document.title = JSON.stringify([++count, args]);
+                  document.getElementById('forecast').scrollIntoView();
+                  return {ok: true};
                 }});
             </script>''')
             ask('Open the station.', ('webpane_open', dict(url=self.url + '/station.html')))
@@ -967,6 +975,21 @@ class Native(e2e.Skink):
                 else:
                     self.title('[1,{}]')
                     self.assertEqual(turns()[-1]['assistant'], "Skink can't tell from the page if that worked.")
+
+            # Unknown alone would also pass if this window lost every observation.
+            import re
+            outline = ask('TELL: list the controls.', ('webpane_snapshot', {}))
+            target = re.search(r'Forecast[^\n]*\[ref=(e\d+)\]', outline)
+            self.assertIsNotNone(target, outline)
+            before = len(turns())
+            show = dict(name='pages__' + name.removesuffix('stream') + 'show',
+                        arguments=dict(skinkExpectedEffect=target.group(1)), answer='Observed.')
+            self.send_question('Show the forecast. CALL ' + json.dumps([show]))
+            self.wait(lambda: 'Show station forecast' in self.text(), 'the forecast question', 30)
+            self.click_ui('Yes')
+            self.wait(lambda: len(turns()) > before, 'the forecast reply', 30)
+            self.title('[2,{}]')
+            self.assertEqual(turns()[-1]['assistant'], 'Observed.')
 
     def check_recalled_answer(self):
         offset = self.native_log_offset()
