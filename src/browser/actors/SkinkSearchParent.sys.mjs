@@ -208,11 +208,17 @@ export function rememberVisits(window, { ask, watching }) {
     const at = page?.visits?.[0]?.date.getTime();
     const since = watching();
     // Looked at again: they can go on to another page of the same site.
-    if (!since || at < since) return void (current.told = false);
+    if (!since || at < since || at === current.refused) return void (current.told = false);
     // The history can be a moment late, and the agent can be away.
-    if (!at || !await ask({ action: "visit", site: now, at })) current.told = false;
-    // It may have been cleared while the agent was being told.
-    else await compare();
+    const answer = at ? await ask({ action: "visit", site: now, at }) : null;
+    if (answer?.kept) {
+      // It may have been cleared while the agent was being told.
+      await compare();
+      return;
+    }
+    // The agent said no: it isn't asked about this visit again.
+    current.told = false;
+    if (answer) current.refused = at;
   }
 
   // One at a time. Asked for again meanwhile, it looks once more.

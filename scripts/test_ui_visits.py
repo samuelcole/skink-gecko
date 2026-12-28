@@ -152,9 +152,17 @@ class UIVisits(UISearches):
 
     def test_a_page_from_before_memory_worked(self):
         """It stays on show once memory works, but they opened it before."""
+        self.too_early(noticed=True)
+
+    def test_a_page_from_before_memory_came_back(self):
+        """The window didn't notice that memory was away. The agent did, and says no."""
+        self.too_early(noticed=False)
+
+    def too_early(self, noticed):
         m = self.open_sites()
         self.assertIs(m.execute_async_script("""
-            const done = arguments[0];
+            const done = arguments[1];
+            const noticed = arguments[0];
             (async () => {
               const {rememberVisits} = ChromeUtils.importESModule("resource:///actors/SkinkSearchParent.sys.mjs");
               const win = Services.ww.openWindow(null, "chrome://browser/content/blanktab.html", "_blank", "chrome,remote,fission,width=700,height=500,non-private", null);
@@ -166,20 +174,24 @@ class UIVisits(UISearches):
               win.document.documentElement.append(b);
               b.docShellIsActive = true;
               win.skinkPaneHost = {selected: () => b};
-              const check = window.visitCheck = {win, on: 0, told: [],
+              const check = window.visitCheck = {win, on: noticed ? 0 : 1, since: Infinity, told: [], refused: 0,
                 open: url => b.loadURI(Services.io.newURI(url), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})})};
               rememberVisits(win, {watching: () => check.on, ask: async params => {
-                if (params.action === "visit") check.told.push(params.site);
-                return {visits: [], kept: true};
+                if (params.action !== "visit") return {visits: []};
+                const kept = params.at >= check.since;
+                if (kept) check.told.push(params.site);
+                else check.refused++;
+                return {kept};
               }});
               check.open("https://get.example/");
               return true;
-            })().then(done, error => done(String(error)));"""), True)
+            })().then(done, error => done(String(error)));""", script_args=[noticed]), True)
         self.wait(lambda: m.execute_script("return window.visitCheck.win.skinkPaneHost.selected().contentTitle") == "front", "the page to open")
         time.sleep(6)
-        m.execute_script("window.visitCheck.on = Date.now()")
+        m.execute_script("const check = window.visitCheck; check.since = Date.now(); check.on ||= check.since")
         time.sleep(STAY + 15)
-        self.assertEqual(m.execute_script("return window.visitCheck.told"), [])
+        # Asked about once, not every few seconds.
+        self.assertEqual(m.execute_script("return [window.visitCheck.told, window.visitCheck.refused]"), [[], 0 if noticed else 1])
         # Another page of that site, opened since, is one.
         m.execute_script("window.visitCheck.open('https://get.example/?more')")
         self.wait(lambda: m.execute_script("return window.visitCheck.told.length"), "a page opened since", timeout=STAY + 20)
