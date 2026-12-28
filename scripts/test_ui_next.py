@@ -17972,6 +17972,36 @@ sys.exit(proc.wait())
         self.accept_storage_warning(m)
         self.wait(lambda: "For eve: done." in self.conversation(m, "eve"), "eve's answer after a yes", 30)
 
+    def unsent_after(self, change):
+        """A fifth task waits for a place while `change` runs in the window. The
+        window is asked as the place frees up, and the words stay here."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        for i, name in enumerate(self.KEEPS):
+            (self.add_item if i else self.run_item)(m, f"hold {name}")
+            self.wait(lambda: name in server.thinking, f"{name} online")
+        self.add_item(m, "say eve")
+        self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth to wait")
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+        """ + change)
+        time.sleep(1)
+        self.assertEqual(self.row(m, "eve")["status"], "Waiting for its turn…")
+        for name in self.KEEPS:
+            self.let_go(server, name)
+        self.wait(lambda: self.row(m, "eve")["status"] != "Waiting for its turn…", "the fifth to leave the line")
+        time.sleep(2)
+        self.assertFalse(any("say eve" in r["body"] for r in server.requests), "sent without a yes")
+        self.assertIn("Not sent. Choose another AI, then send it again.", self.row(m, "eve")["status"])
+        for name in self.KEEPS:  # those at work go on
+            self.wait(lambda: f"For {name}: done." in self.conversation(m, name), f"{name}'s answer", 30)
+
+    def test_a_queued_task_waits_when_its_ai_was_replaced(self):
+        self.unsent_after('p.saveGateway({...p.savedGateway(), model: "another"});')
+
+    def test_a_queued_task_waits_when_the_yes_is_gone(self):
+        self.unsent_after('Services.prefs.clearUserPref("skink.next.onlineYes");')
+
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is
         stopped, one is completed while at work and then deleted, and none of

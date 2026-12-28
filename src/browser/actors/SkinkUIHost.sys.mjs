@@ -1580,9 +1580,19 @@ export function connect(window) {
               result: { outcome: { outcome: "selected", optionId: "allow" } } }) + "\n").catch(() => {});
             return;
           }
-          if (parsed.method === "_skink/task" && parsed.params?.task?.status === "running") {
-            const one = turns.get(parsed.params.sessionId);
-            if (one?.sent) one.began = true; // its AI may have the words now
+          if (parsed.method === "_skink/may_send") {
+            void maySend(turns.get(parsed.params?.sessionId), procRef).then(yes =>
+              procRef.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: parsed.id,
+                result: { outcome: { outcome: "selected", optionId: yes ? "allow" : "deny" } } }) + "\n")).catch(() => {});
+            return;
+          }
+          if (parsed.method === "_skink/task") {
+            const one = turns.get(parsed.params?.sessionId);
+            const status = parsed.params?.task?.status;
+            // Its AI may have the words once it runs, or, if it had to wait,
+            // once maySend() says yes.
+            if (one?.sent && status === "queued") one.waited = true;
+            if (one?.sent && status === "running" && !one.waited) one.began = true;
           }
           const turn = parsed.method === undefined && turns.values().find(one => one.sent && one.id === parsed.id);
           if (parsed.method !== undefined) {
@@ -1615,7 +1625,8 @@ export function connect(window) {
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
             endTurn(turn);
-            if (turn.withdrawn && !turn.began && parsed.result?.stopReason === "cancelled") {
+            if (parsed.result?._meta?.skink?.notSent ||
+                (turn.withdrawn && !turn.began && parsed.result?.stopReason === "cancelled")) {
               text = JSON.stringify({ jsonrpc: "2.0", id: parsed.id, ...notSent("Not sent. Choose another AI, then send it again.") });
             }
           } else if (parsed.method === undefined && pendingRegistries.has(parsed.id)) {
@@ -1906,6 +1917,21 @@ export function connect(window) {
         if (api !== route.destination || model !== route.model) return false;
       }
       return !unsureServer(new URL(route.destination).origin) && !mayKeep(route);
+    } catch {
+      return false;
+    }
+  }
+
+  // Whether a message that waited in the agent's line may go to its AI now. The
+  // agent asks just before it does. Only what was agreed to when it was sent
+  // counts: nobody is asked anything here.
+  async function maySend(mine, liveProc) {
+    try {
+      const { route, byDefault } = mine;
+      if (route.provider !== "Local" && !sameAccount(await onlineRoute(route), route)) return false;
+      return proc === liveProc && running(mine) && mine.sent && !mine.withdrawn &&
+        (route.provider === "Local" || !byDefault || !!agreedToUse(route)) &&
+        stillApproved(mine) && (mine.began = true);
     } catch {
       return false;
     }

@@ -102,6 +102,10 @@ turns. The agent marks a page step the person said yes to with
 `_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
 on the same document and target. This does not set `approved`: a step needing a
 question of its own still needs one. A popup covering the page stops the step.
+A message that had to wait for an online AI is checked again as it's about to go:
+the agent asks `_skink/may_send`, and the host answers it itself, from the sign-in,
+the yes to that AI and whether it may store what it's sent. Without a yes the
+message ends as `"not_sent"`.
 
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
