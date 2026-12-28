@@ -471,8 +471,13 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (!el?.isConnected || el.ownerDocument !== doc) return null;
     const visible = () => {
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.top < win.innerHeight && r.bottom > 0 &&
-        r.left < win.innerWidth && r.right > 0 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      const left = Math.max(0, r.left), right = Math.min(win.innerWidth, r.right);
+      const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+      if (left >= right || top >= bottom ||
+          !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      // A box in the viewport may still be clipped by a scrolling ancestor
+      // or covered. Require a hit inside the target before reporting it.
+      return el.contains(doc.elementFromPoint((left + right) / 2, (top + bottom) / 2));
     };
     if (visible()) return null;
     return () => {

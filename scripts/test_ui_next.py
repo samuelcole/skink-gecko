@@ -18346,9 +18346,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
 
-    def test_site_effects_are_observations_not_tool_results(self):
-        """Observe the same page-tool dispatch both windows use, below approval.
-        No proposed observation grants a gesture or authorizes another call."""
+    def weather_station(self):
         import wave
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with wave.open(str(folder / "silence.wav"), "wb") as sound:
@@ -18357,15 +18355,19 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         (folder / "index.html").write_text('''<!doctype html><title>Weather station</title>
             <button>Current</button><audio muted loop src="silence.wav"></audio>
             <div style="height:4000px"></div><button id="forecast">Forecast</button>
+            <div style="height:1px;overflow:hidden"><div style="height:40px"></div><button>Clipped</button></div>
+            <div style="height:1500px"></div>
             <script>
             let count = 0;
             for (const name of ["play", "stream", "go_to", "move", "lookup"]) {
               document.modelContext.registerTool({name, description:"Weather station",
                 inputSchema:{type:"object",properties:{step:{type:"string"}}},
-                async execute({step}) {
+                async execute(args) {
+                  const {step} = args;
                   const gesture = navigator.userActivation.isActive;
-                  ++count;
+                  document.title = JSON.stringify([++count, args]);
                   if (step === "move") document.getElementById("forecast").scrollIntoView();
+                  if (step === "reset") window.scrollTo(0, 0);
                   if (step === "start") await document.querySelector("audio").play();
                   return {count, gesture, date:"Wednesday", observedEffect:"mediaStarted"};
                 }});
@@ -18373,7 +18375,43 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{server.server_port}/", extra_prefs=self.NO_DOWNLOADS)
+        return server.server_port
+
+    @unittest.skipUnless(os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs memory-agent with site observations')
+    def test_site_observation_across_approval(self):
+        port = self.weather_station()
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        opening = dict(name='pages__webpane_open', arguments=dict(url=f'http://127.0.0.1:{port}/'))
+        self.run_item(m, 'Open the station. CALL ' + json.dumps([opening]))
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'")
+        title = lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle')
+        self.wait(lambda: idle() and title() == 'Weather station', 'the weather page', timeout=30)
+        replies = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        def request(tool, step, answer, expected):
+            before = len(replies())
+            call = dict(name=f'pages__127_0_0_1_{port}_page__{tool}',
+                        arguments=dict(step=step, skinkExpectedEffect='mediaStart'), answer='Observed.')
+            self.real_type(m, '[data-testid=composer-input]', 'Listen. CALL ' + json.dumps([call]) + Keys.ENTER)
+            button = f'[data-testid=permission-{answer}]'
+            self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', script_args=[button + ':not(:disabled)']),
+                      'a separate permission question', timeout=30)
+            self.real_click(m, button)
+            self.wait(lambda: idle() and len(replies()) > before and replies()[-1], 'the answer', timeout=30)
+            self.assertEqual(replies()[-1], expected)
+        request('play', 'start', 'deny', 'Stopped.')
+        self.assertEqual(title(), 'Weather station')
+        request('play', 'nothing', 'allow', "Skink can't tell from the page if that worked.")
+        self.assertEqual(json.loads(title()), [1, {'step': 'nothing'}])
+        request('stream', 'start', 'allow', 'Observed.')
+        self.assertEqual(json.loads(title()), [2, {'step': 'start'}])
+
+    def test_site_effects_are_observations_not_tool_results(self):
+        """Observe the same page-tool dispatch both windows use, below approval.
+        No proposed observation grants a gesture or authorizes another call."""
+        port = self.weather_station()
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/", extra_prefs=self.NO_DOWNLOADS)
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: m.execute_script('''
             const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
@@ -18409,6 +18447,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         call("go_to", "nothing", first, "unknown")  # already visible
         call("move", "nothing", later, "unknown")
         call("move", "nothing", "e99999", "unknown")
+        call("go_to", "move", ref("Clipped"), "unknown")
+        call("move", "reset", first, first)
         call("go_to", "move", later, later)
         call("move", "nothing", later, "unknown")
         snapshot()
