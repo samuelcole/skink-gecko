@@ -2,7 +2,7 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. It runs when the user asks to end it, or once all of the session's work has merged.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
 
 | Skill | Outcome |
 | --- | --- |
@@ -58,6 +58,12 @@ The server's tools take exact field names, and every guess costs a failed call a
 - Pass `--repo samuelcole/skink-gecko` to every `gh pr` and `gh issue` command.
 - The repo holds only Skink's changes. Firefox's own files change only through `patches/skink.patch`, which stays as small as it can, so moving to a new Firefox release stays cheap. Moving to one is a normal SKK issue that changes `firefox.txt` and the patch.
 - Pinned builds: `agent.txt` names the skink-agent commit and `goose.txt` the goose commit the React renderer is built from. A change to either project itself is made in its own repo, by that repo's rules; this repo only moves the pin.
+
+## Early drafts
+
+At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. Open required companion PRs first and name them as dependencies. If blocked, preserve the local commit and record the blocker instead.
+
+Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Look up the branch's existing PR before creating one. Update the same PR as work continues. Before pushing a revision to a ready PR, return it to draft with `gh pr ready <number> --undo`, verify draft state and invalidate stale readiness in the ledger. If uncertain, stop before pushing. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
 
 ## Ownership
 
