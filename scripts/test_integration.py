@@ -72,6 +72,9 @@ class Integration(unittest.TestCase):
         script = self.store.parent / 'fixture.py'
         script.write_text('''import unittest, signal, pathlib
 class Test(unittest.TestCase):
+    def test_normal(self):
+        self.addCleanup(lambda: self.assertEqual(signal.alarm(0), 0))
+        self.assertGreater(signal.alarm(60), 0)
     def test_timeout(self):
         self.addCleanup(pathlib.Path('cleaned').touch)
         signal.raise_signal(signal.SIGALRM)
@@ -81,6 +84,7 @@ unittest.main()
                                 cwd=script.parent, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b'packaged check timed out', result.stderr)
+        self.assertIn(b'FAILED (errors=1)', result.stderr)
         self.assertTrue((script.parent / 'cleaned').exists())
 
     def test_runner(self):

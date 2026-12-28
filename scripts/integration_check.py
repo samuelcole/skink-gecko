@@ -2,6 +2,7 @@
 import runpy
 import signal
 import sys
+import unittest
 from pathlib import Path
 
 
@@ -18,8 +19,16 @@ if __name__ == '__main__':
     sys.argv = [script, *args]
     sys.path[0] = str(Path(script).parent)
     signal.signal(signal.SIGALRM, expired)
-    signal.alarm(int(seconds))
-    try:
-        runpy.run_path(script, run_name='__main__')
-    finally:
-        signal.alarm(0)
+    # Keep the candidate's own __main__ and test selection. Scope the alarm
+    # to the method: in particular don't interrupt stop()'s SIGKILL fallback.
+    call = unittest.TestCase._callTestMethod
+
+    def timed_call(case, method):
+        signal.alarm(int(seconds))
+        try:
+            return call(case, method)
+        finally:
+            signal.alarm(0)
+
+    unittest.TestCase._callTestMethod = timed_call
+    runpy.run_path(script, run_name='__main__')
