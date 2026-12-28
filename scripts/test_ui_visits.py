@@ -31,7 +31,12 @@ STAY = 30
 class UIVisits(UISearches):
     def open_sites(self, on=True, memory="stand-in"):
         self.enterContext(mock.patch.object(type(self), "run_app", self.with_visits(on, memory)))
-        return self.open_shops(on=False)
+        m = self.open_shops(on=False)
+        if memory:
+            # A page opened before memory works is no visit, and the stand-in answers at once.
+            self.wait(lambda: '"action":"connect"' in self.sent.read_text(), "memory to start")
+            time.sleep(2)
+        return m
 
     def with_visits(self, on, memory):
         run_app = UISearches.run_app
@@ -125,7 +130,7 @@ class UIVisits(UISearches):
                 b.loadURI(Services.io.newURI("https://get.example/"), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
                 asked[kind] = [];
                 win.skinkPaneHost = {selected: () => b};
-                rememberVisits(win, {watching: () => true, ask: async params => {
+                rememberVisits(win, {watching: () => 1, ask: async params => {
                   asked[kind].push(params.action);
                   return {visits: [], kept: true};
                 }});
@@ -161,7 +166,7 @@ class UIVisits(UISearches):
               win.document.documentElement.append(b);
               b.docShellIsActive = true;
               win.skinkPaneHost = {selected: () => b};
-              const check = window.visitCheck = {win, on: false, told: [],
+              const check = window.visitCheck = {win, on: 0, told: [],
                 open: url => b.loadURI(Services.io.newURI(url), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})})};
               rememberVisits(win, {watching: () => check.on, ask: async params => {
                 if (params.action === "visit") check.told.push(params.site);
@@ -172,7 +177,7 @@ class UIVisits(UISearches):
             })().then(done, error => done(String(error)));"""), True)
         self.wait(lambda: m.execute_script("return window.visitCheck.win.skinkPaneHost.selected().contentTitle") == "front", "the page to open")
         time.sleep(6)
-        m.execute_script("window.visitCheck.on = true")
+        m.execute_script("window.visitCheck.on = Date.now()")
         time.sleep(STAY + 15)
         self.assertEqual(m.execute_script("return window.visitCheck.told"), [])
         m.execute_script("window.visitCheck.open('https://post.example/')")

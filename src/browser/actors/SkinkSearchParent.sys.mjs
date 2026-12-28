@@ -172,8 +172,8 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
 // clearing the history clears these too.
 //
 // ask(params) asks the agent (skink/visits), and gives null if it can't answer.
-// watching() is whether memory is on and works. Returns what compares the agent's visits
-// with the history, for when an agent starts.
+// watching() is since when memory has been on and working, or 0. Returns what
+// compares the agent's visits with the history, for when an agent starts.
 const STAY_MS = 30000;
 const LOOK_MS = 5000;
 
@@ -188,15 +188,13 @@ async function inHistory(db, { site, at }) {
 
 export function rememberVisits(window, { ask, watching }) {
   let stay = null; // the page in front: { browser, site, since, told }
-  let began = null; // when memory was first seen to work, this time
   const site = browser => {
     const uri = browser?.currentURI;
     return uri && (uri.schemeIs("https") || uri.schemeIs("http")) ? new URL(uri.spec).origin : null;
   };
 
   async function look() {
-    if (!Services.prefs.getBoolPref("skink.ui.visits", false) || !watching()) return void (stay = began = null);
-    began ??= Date.now();
+    if (!Services.prefs.getBoolPref("skink.ui.visits", false) || !watching()) return void (stay = null);
     const browser = window.skinkPaneHost?.selected();
     const now = site(browser);
     if (!now || !browser.docShellIsActive || browser.skinkHeld?.signIn || browser.browsingContext?.usePrivateBrowsing ||
@@ -208,7 +206,8 @@ export function rememberVisits(window, { ask, watching }) {
     current.told = true;
     const page = await lazy.PlacesUtils.history.fetch(browser.currentURI.spec, { includeVisits: true });
     const at = page?.visits?.[0]?.date.getTime();
-    if (at < began) return;
+    const since = watching();
+    if (!since || at < since) return;
     // The history can be a moment late, and the agent can be away.
     if (!at || !await ask({ action: "visit", site: now, at })) current.told = false;
     // It may have been cleared while the agent was being told.

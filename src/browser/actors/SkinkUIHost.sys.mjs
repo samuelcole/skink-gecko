@@ -1574,6 +1574,7 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
+    memorySince = 0;
     const pending = starting;
     starting = null;
     proc = null;
@@ -1616,6 +1617,7 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            memorySince = memoryWorks ? memorySince || Date.now() : 0;
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
@@ -2200,6 +2202,7 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  let memorySince = 0; // since when it has
   let memoryUnreadable = false; // why it doesn't
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
@@ -2567,7 +2570,7 @@ export function connect(window) {
 
   const compareVisits = rememberVisits(window, {
     // Until memory works, the window says that nothing is being remembered.
-    watching: () => memoryOn && memoryWorks === true && !!proc,
+    watching: () => memoryOn && memoryWorks === true && proc ? memorySince : 0,
     ask: params => new Promise(resolve => {
       if (!proc) return void resolve(null);
       const id = "skink-visits-" + Services.uuid.generateUUID();
@@ -2751,6 +2754,7 @@ export function connect(window) {
       if (action === "memory.retryInstall") {
         if (memoryWorks === false) {
           memoryWorks = null;
+          memorySince = 0;
           memoryStarting = false; // one that's under way may be too early to work
         }
         (await memoryDownload()).retry();
