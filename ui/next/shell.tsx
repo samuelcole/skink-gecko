@@ -2033,7 +2033,7 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) 
 
 /** On a narrow screen New task takes the same route as ‹ List. Remember
  * which task to go back to, including how far its conversation was open. */
-function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState) {
+function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState, hasDraft: boolean) {
   const narrow = useNarrow();
   const reading = useRef<Reading>({ up: null, earlier: false, news: false });
   const [back, setBack] = useState<{ item: Item; reading: Reading } | null>(null);
@@ -2053,13 +2053,14 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
   }, [open, narrow, back, state.removing, state.unseen]);
   const wasNarrow = useRef(narrow);
   useLayoutEffect(() => {
-    // Keep the new-task box in reach, but leave address edits with their page.
+    // An empty box can get focus automatically when there's nothing to reply to.
+    // Keep a draft in reach, but leave address edits with their page.
     if (!wasNarrow.current && narrow && open) {
       const box = document.querySelector("[data-testid=add]");
-      if (box?.hasAttribute("data-over") || (!paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
+      if (box?.hasAttribute("data-over") || (hasDraft && !paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
     }
     wasNarrow.current = narrow;
-  }, [narrow, open, onNew]);
+  }, [narrow, open, onNew, hasDraft]);
   useEffect(() => {
     const mac = navigator.platform.startsWith("Mac");
     function goBack() {
@@ -2140,7 +2141,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
-  const { fresh, onNew, back, reading } = useNewTask(list, open, state);
+  const { fresh, onNew, back, reading } = useNewTask(list, open, state, draft !== "");
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
