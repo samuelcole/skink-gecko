@@ -59,6 +59,12 @@ The server's tools take exact field names, and every guess costs a failed call a
 - The repo holds only Skink's changes. Firefox's own files change only through `patches/skink.patch`, which stays as small as it can, so moving to a new Firefox release stays cheap. Moving to one is a normal SKK issue that changes `firefox.txt` and the patch.
 - Pinned builds: `agent.txt` names the skink-agent commit and `goose.txt` the goose commit the React renderer is built from. A change to either project itself is made in its own repo, by that repo's rules; this repo only moves the pin.
 
+## Early drafts
+
+At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. If blocked, preserve the local commit and record the blocker instead.
+
+Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Update the same PR as work continues. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
+
 ## Ownership
 
 The states mean exactly this:
