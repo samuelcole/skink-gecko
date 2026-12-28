@@ -2416,7 +2416,7 @@ function ListScreen({
           )}
           <ul data-testid="list">
             {state.items?.map(row)}
-            <MemoryRow wire={hostWire} about={memoryAbout} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running !== null}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
             {list &&
               offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
@@ -2482,6 +2482,7 @@ const MEMORY_WORDS = {
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
   start: "Memory couldn’t start. Nothing is being remembered.",
+  unreadable: "Skink can’t open its memories. The file is still on your computer, unchanged. Nothing new is being remembered. Restart your computer, then try again.",
   room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
 };
 
@@ -2497,21 +2498,23 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
-    const look = async () => {
+    const look = async (again: boolean) => {
       let next: typeof words = "";
+      let asking = false;
       try {
-        const { enabled, install } = (await wire.memory.getState()) as { enabled: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null };
+        asking = known.asking === true;
         // Between two tries it's neither, for a moment.
-        if (enabled) next = install?.reason === "room" || install?.reason === "start" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
+        if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
         next = "failed";
       }
       if (over) return;
       setWords(next);
-      if (next === "installing" || next === "checking") timer = setTimeout(look, 1000);
+      if (next === "installing" || next === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
       if (next === "waiting") void replaceAgent().catch(() => {});
     };
-    void look();
+    void look(true);
     return () => {
       over = true;
       clearTimeout(timer);
@@ -2538,13 +2541,12 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }} />
       <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
-        {(shown === "failed" || shown === "room" || shown === "start") && (
+        {(shown === "failed" || shown === "room" || shown === "start" || shown === "unreadable") && (
           <>
             {" "}
             <button
               type="button"
               data-testid="memory-retry"
-              aria-label="Try downloading memory again"
               onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
             >
               Try again

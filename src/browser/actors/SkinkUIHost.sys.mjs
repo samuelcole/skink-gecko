@@ -429,6 +429,9 @@ export function connect(window) {
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
   let chatGPT = new Map();
+  // The ChatGPT route a message last went out with, by account. It says which
+  // model to ask between messages, never whether the account may be asked.
+  let chatGPTRoutes = new Map();
   const holders = new Map(); // session -> {who, since}: see holder()
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   let turn = null; // the one prompt being prepared or answered: {id, session, route, sent, cancelled, at, hasPage, reading?}
@@ -1508,6 +1511,7 @@ export function connect(window) {
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
     chatGPT = new Map();
+    chatGPTRoutes = new Map();
     endTurn();
     if (pendingRegistry) {
       revokeRegistryRecord(pendingRegistry);
@@ -1536,6 +1540,7 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             const offered = asObject(parsed.result).tools;
             memoryLists = Array.isArray(offered) && MEMORY_LIST.every(name => offered.some(tool => tool?.name === name));
             memorySuccessors = memoryLists && !!offered.find(tool => tool?.name === "memory_list").inputSchema?.properties?.current_of;
@@ -1703,7 +1708,14 @@ export function connect(window) {
   // route of the turn that is running.
   async function startChatGPT() {
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
-    return ChatGPT.start(() => turn?.route);
+    return ChatGPT.start(account => {
+      if (turn?.route?.provider === "ChatGPT" && turn.route.account === account) return turn.route;
+      // Between messages, the agent may still ask what to remember of the
+      // last, as long as ChatGPT is what's chosen and the yes is for this
+      // account. Nothing more goes online once this computer's AI is chosen.
+      const last = chatGPTRoutes.get(account);
+      return last && defaultRoute?.provider === "ChatGPT" && agreedToUse(last) ? last : null;
+    });
   }
 
   function closeWith(service, liveProc) {
@@ -1713,6 +1725,9 @@ export function connect(window) {
   // Sign-ins from before Otari's API moved that it has refused, by account.
   // They stay saved until choosing Otari has signed in again.
   const refusedSignIns = new Set();
+  // Expired sign-ins that were deleted and not replaced yet, by origin. A bare
+  // address doesn't say which path the one before it used.
+  const unreplaced = new Map();
 
   // Starts the saved online provider. Returns null without a yes to it:
   // nothing has started and no request has been made.
@@ -1965,6 +1980,7 @@ export function connect(window) {
       return refuse("Not sent. Choose another AI, then send it again.");
     }
     mine.sent = true;
+    if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };
     await liveProc.stdin.write(JSON.stringify(mine.request) + "\n");
   }
@@ -2111,6 +2127,7 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  let memoryUnreadable = false; // why it doesn't
   let memoryLists = false; // its service can list memories
   let memorySuccessors = false; // and say what replaced one
   const memoryCalls = new Map(); // the person's list's own, by id
@@ -2195,10 +2212,12 @@ export function connect(window) {
       if (anyway) useServerAnyway(chosenOrigin);
       check(!unsureServer(chosenOrigin)); // before anything goes there
     }
+    // Kept after a failed try, so the next one doesn't go to another path.
+    let replacing = explicit ? null : unreplaced.get(chosenOrigin) ?? null;
     const matches = api => parsed.ok && (explicit
       ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));
-    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
+    const find = apis => replacing ? apis.find(api => api === replacing) : apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
     function checkOrigin(origin) {
       if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
@@ -2207,7 +2226,7 @@ export function connect(window) {
       try {
         // One that was refused is replaced under its own address, because the
         // agent files that server's chats by it.
-        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
+        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? replacing ?? address]);
         if (result === "locked") throw new Told("Unlock credential storage and try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
@@ -2250,6 +2269,9 @@ export function connect(window) {
         // search uses it too.
         if (again || job.cancelled || error?.name !== "NotAllowedError" || !otari("otari.chatServers", []).includes(api)) throw error;
         check(await otari("otari.disconnect", [api]) === "revoked");
+        replacing = api;
+        unreplaced.set(chosenOrigin, api);
+        if (job.cancelled) return false; // or a new sign-in would open after Stop
       }
     }
     if (job.cancelled) return false;
@@ -2257,6 +2279,7 @@ export function connect(window) {
     if (job.cancelled) return false;
     saveYes(route); // not before: a choice that was stopped isn't one
     saveGateway(pick);
+    unreplaced.delete(chosenOrigin);
     return useByDefault(route, "--gateway");
   }
 
@@ -2382,9 +2405,13 @@ export function connect(window) {
     check(!modelJob && !signingOut);
     endQuestion(false); // at once: the provider can take a while to answer
     const ended = signingOut = Promise.withResolvers();
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const leaving = { account: id };
     try {
+      if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
       return await endSignIn(provider, id);
     } finally {
+      ChatGPT.leaving.delete(leaving);
       signingOut = null;
       ended.resolve();
     }
@@ -2434,9 +2461,12 @@ export function connect(window) {
   }
 
   // The local model comes first: the two never download at the same time.
-  async function memoryState() {
+  // again: the service can have ended, or work again, since the agent said. Until
+  // it answers, `asking` goes with what's known.
+  async function memoryState(again = false) {
     if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
-    if (memoryWorks === false) return { enabled: true, install: { state: "failed", reason: "start" } };
+    if (again && memoryWorks !== null) startMemory();
+    if (memoryWorks === false) return { enabled: true, asking: memoryStarting, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
     // This agent started without memory, because the file couldn't be written
     // or the service didn't start. The shell starts another once nothing is running.
@@ -2446,7 +2476,7 @@ export function connect(window) {
     if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
     service.ensureInstalled();
     const install = service.status();
-    if (install.state !== "installed" || memoryWorks) return { enabled: true, install };
+    if (install.state !== "installed" || memoryWorks) return { enabled: true, asking: memoryStarting, install };
     startMemory();
     return { enabled: true, install: { state: "checking" } };
   }
@@ -2681,10 +2711,13 @@ export function connect(window) {
 
       if (action === "cancelModel") return cancelModel();
 
-      if (action === "memory.getState") return memoryState();
+      if (action === "memory.getState") return memoryState(args[0] === true);
 
       if (action === "memory.retryInstall") {
-        if (memoryWorks === false) memoryWorks = null;
+        if (memoryWorks === false) {
+          memoryWorks = null;
+          memoryStarting = false; // one that's under way may be too early to work
+        }
         (await memoryDownload()).retry();
         return;
       }
