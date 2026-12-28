@@ -89,13 +89,14 @@ const LocalAddresses = {
 
   /** While `open` runs, nothing but the person takes `browser` off this site:
    * a request for a page elsewhere is stopped before it's sent. `theirs`: the
-   * person did something there meanwhile, which ended that. */
+   * person did something there meanwhile, which ended that. `open` is given a
+   * function that says so. */
   async keepTo(browser, site, open) {
     this.start();
     const rule = { site, theirs: false };
     this.kept.set(browser, rule);
     try {
-      const result = await open();
+      const result = await open(() => rule.theirs);
       return { result, theirs: rule.theirs };
     } finally {
       // A newer search has its own.

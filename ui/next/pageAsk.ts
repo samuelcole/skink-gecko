@@ -107,7 +107,8 @@ export function siteSearch(toolCall: unknown): Part[] | null {
   const { url, search, ...more } = record(rawInput);
   if (title !== "pages__webpane_open" || typeof url !== "string" || typeof search !== "string" || !search.trim() || Object.keys(more).length) return null;
   const to = URL.canParse(url) ? new URL(url) : null;
-  if (!to || !SITE.test(to.origin) || to.username || to.password) return null;
+  // Only a front page: anything more in the address is sent too, and the sentence doesn't say it.
+  if (!to || !SITE.test(to.origin) || ![to.origin, to.origin + "/"].includes(to.href)) return null;
   return ["Skink wants to search ", to.origin.replace(/^https:\/\//, ""), " for ", { quote: search, own: true }, "."];
 }
 

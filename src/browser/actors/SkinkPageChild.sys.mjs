@@ -46,7 +46,9 @@ const cleanUp = utils => () => utils.pokeGC();
 // so there are limits: the form asks for an address (GET) on the same site, has
 // one box to write in, and asks nothing about the person. A form that sends
 // something (POST), and a box with no form, take clicking and typing, which has
-// its own rules.
+// its own rules. A form that Firefox's password manager takes for a sign-in, or
+// a box it takes for a user name or an email address, is no search either,
+// whatever it's marked as.
 //
 // Hidden fields and the page's own presets go along as they would from the
 // browser: searches need them ("in all books"). They go only to the site they
@@ -64,6 +66,7 @@ function asPreset(el) {
   return ["checkbox", "radio"].includes(el.type) ? el.checked === el.defaultChecked : el.value === el.defaultValue;
 }
 export function searchAddress(doc, words) {
+  const { LoginHelper } = ChromeUtils.importESModule("resource://gre/modules/LoginHelper.sys.mjs");
   const here = new URL(doc.documentURI);
   const base = host => {
     try {
@@ -81,6 +84,7 @@ export function searchAddress(doc, words) {
     if (!(box.type === "search" || box.role === "searchbox" || box.closest("search, [role=search]") || box.enterKeyHint === "search")) continue;
     const fields = [...form.elements].filter(el => !el.matches(":disabled"));
     if ([...form.elements].some(el => el !== box && (writes(el) || ["password", "file"].includes(el.type)))) continue;
+    if (LoginHelper.isInferredLoginForm(form) || LoginHelper.isInferredUsernameField(box) || LoginHelper.isInferredEmailField(box)) continue;
     // Firefox's own reading of autocomplete: a name, an address, a card.
     if ([...form.elements].some(el => !["", "on", "off"].includes(el.getAutocompleteInfo?.()?.fieldName ?? ""))) continue;
     if (fields.some(el => el !== box && !asPreset(el))) continue;

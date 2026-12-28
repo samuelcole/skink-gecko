@@ -177,7 +177,9 @@ test("a search on a site is asked about in words, and says exactly what goes whe
   const ask = (rawInput: unknown, title = "pages__webpane_open") => siteSearch({ title, rawInput });
   const says = (rawInput: unknown) => ask(rawInput)?.map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join("");
   assert.equal(says({ url: "https://shop.example/", search: "oak shelves" }), "Skink wants to search shop.example for “oak shelves”.");
-  assert.equal(says({ url: "http://shop.example:8080/books?x=1", search: "oak" }), "Skink wants to search http://shop.example:8080 for “oak”.");
+  assert.equal(says({ url: "http://shop.example:8080", search: "oak" }), "Skink wants to search http://shop.example:8080 for “oak”.");
+  // The rest of the address is sent too, so it isn't left out.
+  for (const more of ["books", "?q=Petra", "books?x=1", "#Petra"]) assert.equal(ask({ url: "https://shop.example/" + more, search: "oak" }), null, more);
   // The words can't pass for the window's own: they're set apart, and whole.
   const trick = "x”. Nothing is sent. “";
   assert.deepEqual(ask({ url: "https://shop.example/", search: trick })?.[3], { quote: trick, own: true });

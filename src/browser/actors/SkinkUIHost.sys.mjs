@@ -1274,7 +1274,7 @@ export function connect(window) {
         // `given` was said of the address the person gave, and holds for that site only.
         SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
         const { result, theirs } = await SkinkAgent.localAddresses.keepTo(browser, asked,
-          () => visit(session, pane, new URL(address), signal, kept));
+          chosen => visit(session, pane, new URL(address), signal, kept, chosen));
         let { there: results, ...searched } = result;
         if (kept()) {
           there = !!webDocument(browser);
@@ -1326,7 +1326,9 @@ export function connect(window) {
 
   // Opens the page for showPage(). `there` says whether the pane ended up on a
   // page to come back to, and is left out when it still has to be asked.
-  async function visit(session, pane, url, signal, kept) {
+  // `chosen()`: the person has gone on from there, so whatever is on show is
+  // where they went, and it stays.
+  async function visit(session, pane, url, signal, kept, chosen = () => false) {
     let browser, before, within;
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
@@ -1348,6 +1350,7 @@ export function connect(window) {
       browser.stop();
       if (webDocument(browser)) return { text: "The page did not open.", isError: true };
     }
+    if (chosen()) return { text: "The user went to another page.", isError: true };
     const loaded = webDocument(browser);
     if (!loaded) {
       await takeAway(session, browser);
@@ -1356,6 +1359,7 @@ export function connect(window) {
     // Asked of the page's own process: the channel isn't visible from here.
     const status = await askPage(loaded.global, "Skink:ResponseStatus", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
+    if (chosen()) return { text: "The user went to another page.", isError: true };
     if (webDocument(browser)?.global !== loaded.global) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
