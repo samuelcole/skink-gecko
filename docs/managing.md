@@ -77,6 +77,8 @@ Most wrong reports came from trusting a summary. Before you pass something on:
 - **Check a reviewer's key claim in the code yourself** if a release or a promise to users depends on it. Say what a review didn't reach: reviewers often stop early.
 - **Correct yourself where you were wrong:** on the ticket, and to the maintainer if you told them.
 
+Once a month, trace one recently changed operation across Gecko, Agent and Memory. Use the [design check](agent-workflow.md#design-check) to spot decisions that have spread across repos and paths nobody needs anymore. Leave the date, path, evidence and any follow-up owner in the manager handoff. This look back doesn't authorize a refactor or hold unrelated work.
+
 ## Testing with AI models
 
 - Name the model with every result. The small local model is the floor to meet, not what most people will see.
