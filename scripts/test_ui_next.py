@@ -18346,6 +18346,77 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
 
+    def test_site_effects_are_observations_not_tool_results(self):
+        """Observe the same page-tool dispatch both windows use, below approval.
+        No proposed observation grants a gesture or authorizes another call."""
+        import wave
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with wave.open(str(folder / "silence.wav"), "wb") as sound:
+            sound.setparams((1, 2, 8000, 0, "NONE", ""))
+            sound.writeframes(bytes(32000))
+        (folder / "index.html").write_text('''<!doctype html><title>Weather station</title>
+            <button>Current</button><audio muted loop src="silence.wav"></audio>
+            <div style="height:4000px"></div><button id="forecast">Forecast</button>
+            <script>
+            let count = 0;
+            for (const name of ["play", "stream", "go_to", "move", "lookup"]) {
+              document.modelContext.registerTool({name, description:"Weather station",
+                inputSchema:{type:"object",properties:{step:{type:"string"}}},
+                async execute({step}) {
+                  const gesture = navigator.userActivation.isActive;
+                  ++count;
+                  if (step === "move") document.getElementById("forecast").scrollIntoView();
+                  if (step === "start") await document.querySelector("audio").play();
+                  return {count, gesture, date:"Wednesday", observedEffect:"mediaStarted"};
+                }});
+            }</script>''')
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{server.server_port}/", extra_prefs=self.NO_DOWNLOADS)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script('''
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length === 5;
+        '''), "the weather tools")
+        def snapshot():
+            return m.execute_async_script('''
+                const [done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+                  .sendQuery("Skink:Outline", {}).then(page => done(page.outline));
+            ''')
+        import re
+        outline = snapshot()
+        def ref(label):
+            return re.search(label + r'[^\n]*\[ref=(e\d+)\]', outline).group(1)
+        first, later = ref("Current"), ref("Forecast")
+        count = 0
+        def call(name, step, proposed, observed):
+            nonlocal count
+            count += 1
+            reply = m.execute_async_script('''
+                const [tool, step, expectedEffect, done] = arguments;
+                const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                const {actor, tools, revision} = SkinkAgent.page(window.skinkPaneHost.selected());
+                actor.sendQuery("PageActions:Call", {id: tool, tool, input: {step}, revision, spokenPlay: true,
+                  version: tools.find(t => t.name === tool).version, expectedEffect}).then(done, e => done(String(e)));
+            ''', script_args=[name, step, proposed])
+            with self.subTest(name=name, step=step, proposed=proposed):
+                self.assertTrue(reply["ok"], reply)
+                self.assertEqual(reply["result"], dict(count=count, gesture=False, date="Wednesday", observedEffect="mediaStarted"))
+                self.assertEqual(reply.get("observedEffect"), observed, reply)
+        call("lookup", "read", None, None)
+        call("go_to", "nothing", first, "unknown")  # already visible
+        call("move", "nothing", later, "unknown")
+        call("move", "nothing", "e99999", "unknown")
+        call("go_to", "move", later, later)
+        call("move", "nothing", later, "unknown")
+        snapshot()
+        call("move", "nothing", first, "unknown")  # stale reference
+        call("play", "nothing", "mediaStart", "unknown")
+        call("stream", "start", "mediaStart", "mediaStarted")
+        call("play", "nothing", "mediaStart", "unknown")  # already playing
+
     def test_offering_tools_never_breaks_a_page(self):
         """registerTool answers with a promise, as WebMCP's draft says, and
         nothing a page hands it comes back as an exception. One real site shows

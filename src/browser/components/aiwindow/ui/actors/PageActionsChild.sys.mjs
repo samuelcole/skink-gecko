@@ -240,7 +240,7 @@ export class PageActionsChild extends JSWindowActorChild {
 
   // The caller says which offer it means: `version` for this tool alone, or
   // `revision` for the page's whole list.
-  async #call({ id, tool, input, version, revision, spokenPlay, verify }) {
+  async #call({ id, tool, input, version, revision, expectedEffect }) {
     const changed = { ok: false, error: "Page tools changed. Ask again." };
     if (version === undefined && revision !== this.#revision) {
       return changed;
@@ -259,20 +259,22 @@ export class PageActionsChild extends JSWindowActorChild {
       const arg = Cu.cloneInto(input ?? {}, win);
       const ctx = Cu.waiveXrays(Cu.cloneInto({}, win));
       ctx.signal = ac.signal;
-      if (spokenPlay && tool === "play" && revision === this.#revision &&
-          this.browsingContext.isActive && !this.document.hidden) this.document.notifyUserGestureActivation();
+      const before = this.#revision;
+      let watch;
+      if (expectedEffect) {
+        try {
+          watch = this.manager.getActor("SkinkPage").watchSiteEffect(expectedEffect, version === undefined);
+        } catch {
+          // An observation is optional. Never substitute another action.
+        }
+      }
       const result = await (entry.legacy
         ? entry.execute(arg)
         : entry.execute.call(entry.self, arg, ctx));
       const value = JSON.parse(JSON.stringify(result ?? null));
-      if (verify) {
-        if (value?.error || (tool === "play" && value?.playing === false)) {
-          return { ok: false, error: JSON.stringify(value) };
-        }
-        const error = await this.#verifyEffect(tool, input, revision, ac.signal);
-        if (error) return { ok: false, error };
-      }
-      return { ok: true, result: value };
+      if (!expectedEffect) return { ok: true, result: value };
+      const observedEffect = await this.#observe(watch, before, ac.signal);
+      return { ok: true, result: value, observedEffect };
     } catch (e) {
       return { ok: false, error: String(e?.message ?? e).slice(0, 1024) };
     } finally {
@@ -280,35 +282,20 @@ export class PageActionsChild extends JSWindowActorChild {
     }
   }
 
-  async #verifyEffect(tool, input, revision, signal) {
-    const doc = this.document;
-    const win = this.contentWindow;
-    let player, previousTime;
-    for (let i = 0; i < 30; i++) {
-      if (signal.aborted || revision !== this.#revision || !this.manager.isCurrentGlobal ||
-          !this.browsingContext.isActive || doc.hidden) return "Page changed before verification.";
-      if (tool === "go_to") {
-        const el = typeof input?.anchor === "string" && doc.getElementById(input.anchor);
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          if (rect.width && rect.height && rect.top < win.innerHeight && rect.bottom > 0 &&
-              rect.left < win.innerWidth && rect.right > 0 && el.checkVisibility()) return "";
-        }
-      } else {
-        const audio = doc.querySelectorAll("audio");
-        const media = audio.length === 1 && audio[0];
-        if (media && !media.paused && !media.ended && !media.seeking) {
-          if (player === media && media.currentTime > previousTime) return "";
-          player = media;
-          previousTime = media.currentTime;
-        } else {
-          player = null;
-        }
+  async #observe(watch, revision, signal) {
+    // Poll the browser state, never the site's tool. A transition is not
+    // evidence that this call caused it or satisfied the person's request.
+    try {
+      for (let i = 0; watch && i < 30; i++) {
+        if (signal.aborted || revision !== this.#revision) break;
+        const result = watch();
+        if (result) return result;
+        await new Promise(resolve => setTimeout(resolve, 100));
       }
-      await new Promise(resolve => setTimeout(resolve, 100));
+    } catch {
+      // The document may have gone away.
     }
-    return tool === "go_to" ? "Could not verify the requested anchor in the viewport." :
-      "Could not verify advancing playback.";
+    return "unknown";
   }
 
   #runLive({ origin, code, input }) {

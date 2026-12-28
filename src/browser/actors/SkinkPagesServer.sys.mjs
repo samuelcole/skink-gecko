@@ -237,11 +237,19 @@ async function handle(method, path, headers, body) {
       try {
         const name = msg.params?.name;
         const document = binding.listed.get(name);
+        const proposed = msg.params?._meta?.skink?.expectedEffect;
+        const expected = proposed === "mediaStart" ? "mediaStarted" :
+          typeof proposed === "string" && /^e[0-9]{1,10}$/.test(proposed) ? proposed : null;
+        // Only a browser host calls this closure. Neither the tool's content
+        // nor a renderer-supplied structured result can certify an observation.
+        let observedEffect = "unknown";
+        const observe = value => { if (expected && value === expected) observedEffect = value; };
         const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
-          msg.params._meta?.skink)
+          msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
+          ...(expected && !result.isError && { _meta: { skink: { observedEffect } } }),
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
             { structuredContent: structured }) });
       } finally {

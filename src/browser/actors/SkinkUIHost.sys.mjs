@@ -1296,7 +1296,7 @@ export function connect(window) {
     return { text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }), there: true };
   }
 
-  async function callPageTool(session, name, binding, args, signal) {
+  async function callPageTool(session, name, binding, args, signal, expectedEffect, observe) {
     const { documentId, rawName, version } = binding;
     const browser = panes.get(session)?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) {
@@ -1339,9 +1339,12 @@ export function connect(window) {
     SkinkAgent.localAddresses.acting(browser);
     try {
       const reply = await record.actor.sendQuery("PageActions:Call", {
-        id, tool: rawName, input: asObject(args), version: version ?? null,
+        id, tool: rawName, input: asObject(args), version: version ?? null, expectedEffect,
       });
       if (signal.aborted) return { text: "Stopped", isError: true };
+      if (reply.ok && expectedEffect && panes.get(session)?.browser === browser &&
+          window.skinkPaneHost?.selected() === browser && browser.browsingContext?.currentWindowGlobal === global &&
+          SkinkAgent.page(browser) === record) observe?.(reply.observedEffect);
       // The reply is the page's own content: left as the page returned it,
       // same as this tool's equivalent in the old UI's renderer.
       return reply.ok ? { text: JSON.stringify(reply.result ?? null) }
@@ -1423,8 +1426,8 @@ export function connect(window) {
 
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
-  async function dispatchTool(session, name, args, binding, signal, meta) {
-    const result = await runTool(session, name, args, binding, signal, meta);
+  async function dispatchTool(session, name, args, binding, signal, meta, observe) {
+    const result = await runTool(session, name, args, binding, signal, meta, observe);
     if (binding?.kind !== "open" && SkinkAgent.localAddresses.stopped(panes.get(session)?.browser)) {
       result.text = "Skink's note, not the page's: this page tried to go to an address on the user's own computer or local network, " +
         "and was stopped. Tell the user so.\n\n" + result.text;
@@ -1432,7 +1435,7 @@ export function connect(window) {
     return result;
   }
 
-  async function runTool(session, name, args, binding, signal, meta) {
+  async function runTool(session, name, args, binding, signal, meta, observe) {
     if (!session) return { text: "The page pane isn't ready.", isError: true };
     if (binding?.kind === "open") return openPane(session, asObject(args), signal, meta?.typed === true);
     if (binding?.kind === "read") return readPage(session, signal);
@@ -1441,7 +1444,7 @@ export function connect(window) {
     if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);
     if (binding?.kind === "search") return searchOtari(asObject(args), signal);
-    if (binding?.kind === "page") return callPageTool(session, name, binding, asObject(args), signal);
+    if (binding?.kind === "page") return callPageTool(session, name, binding, asObject(args), signal, meta?.expectedEffect, observe);
     return { text: "The page tool is no longer available.", isError: true };
   }
 

@@ -346,6 +346,7 @@ class ChatPages {
   nextRef = 1;
   snapshotGlobal = null;
   running = new Map();
+  observations = new Map();
 
   constructor(owner, sessionId) {
     this.owner = owner;
@@ -403,7 +404,7 @@ class ChatPages {
     return relay.call(name.slice(8), args, relay.revision, signal, true);
   }
 
-  async call(name, args, binding, signal) {
+  async call(name, args, binding, signal, meta, observe) {
     if (!await this.owner.permissionsCurrent() || signal.aborted) {
       return { text: "Site permissions changed. Reopen Skink before trying again.", isError: true };
     }
@@ -415,12 +416,7 @@ class ChatPages {
     if (name.startsWith("linked__")) {
       try {
         if (this.relay) {
-          const reply = await this.relay.call(name.slice(8), args, binding, signal);
-          if (name === "linked__open_reader" && this.owner.nativeVoice && !reply.isError) {
-            return { ...reply, text: "Remote reader result only. The visible page did not move. " +
-              "Use the page's go_to tool to navigate.\n" + reply.text };
-          }
-          return reply;
+          return await this.relay.call(name.slice(8), args, binding, signal);
         }
       } catch {
         // The document may have changed while waiting for permission.
@@ -463,14 +459,7 @@ class ChatPages {
       return {text:error || "Completed " + (params.action || "click"),isError:!!error};
     }
     const read = name === "webpane_open" && this.includeText;
-    const play = speech && !speech.multiple && name.endsWith("_page__play") &&
-      turn.binding === this.bindingId && speech.valid();
-    let opened;
-    try {
-      opened = await this.invoke(name, args, binding, signal, play ? speech : null);
-    } finally {
-      if (play) speech.playCall = null;
-    }
+    const opened = await this.invoke(name, args, binding, signal, meta?.expectedEffect, observe);
     if (!read || opened.isError || signal.aborted || !this.includeText ||
         !this.readBinding || this.readBinding !== binding) return opened;
     const browser = this.browser;
@@ -498,9 +487,11 @@ class ChatPages {
     }
   }
 
-  invoke(name, args, binding, signal, play = null) {
+  invoke(name, args, binding, signal, expectedEffect, observe) {
     const id = Services.uuid.generateUUID().toString();
-    if (play) play.playCall = id;
+    if (expectedEffect && observe) {
+      this.observations.set(id, { expectedEffect, observe, record: this.record, signal });
+    }
     return new Promise(resolve => {
       const cancel = () => {
         this.abort(id);
@@ -516,6 +507,7 @@ class ChatPages {
         this.batches.set(id, { documentId: this.documentId, actions: args.actions, index: 0 });
       }
       this.calls.set(id, result => {
+        this.observations.delete(id);
         this.batches.delete(id);
         this.live.get(id)?.controller.abort();
         this.live.delete(id);
@@ -921,21 +913,17 @@ class ChatPages {
         check(typeof id === "string" && !this.running.has(id));
         this.running.set(id, page.actor);
         try {
-          const turn = this.owner.prompt;
-          const spokenPlay = name === "play" && turn?.session === this.sessionId &&
-            turn.speech?.playCall === id && turn.binding === this.bindingId && !turn.speech.cancelled && !turn.speech.multiple &&
-            turn.speech.valid() && this.host.selected() === b && !Object.keys(input ?? {}).length;
-          // Only the reader contract ties anchors to DOM IDs and narration to audio.
-          const verify = this.owner.nativeVoice && (name === "play" || name === "go_to") &&
-            ["outline_tale", "reading_position", "go_to"].every(key => page.tools.some(t => t.name === key));
+          const watch = this.observations.get(id);
+          const expectedEffect = watch?.record === page && !watch.signal.aborted &&
+            this.host.selected() === b && (watch.expectedEffect === "mediaStart" || this.snapshotGlobal === global)
+            ? watch.expectedEffect : undefined;
           const reply = await page.actor.sendQuery("PageActions:Call", {
-            id, tool: name, input, revision: page.revision, spokenPlay, verify,
+            id, tool: name, input, revision: page.revision, expectedEffect,
           });
-          if (verify &&
-              (this.host.selected() !== b || page !== this.record)) {
-            return { text: "Page changed before verification.", isError: true };
-          }
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
+          if (reply.ok && expectedEffect && this.observations.get(id) === watch && !watch.signal.aborted &&
+              this.host.selected() === b && page === this.record && SkinkAgent.page(b) === page &&
+              b.browsingContext.currentWindowGlobal === global) watch.observe(reply.observedEffect);
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
           this.running.delete(id);

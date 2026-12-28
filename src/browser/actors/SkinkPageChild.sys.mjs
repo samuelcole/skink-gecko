@@ -439,6 +439,48 @@ export class SkinkPageChild extends JSWindowActorChild {
     return { role, name, type:el.type };
   }
 
+  // A proposal can only refer to this window's most recent snapshot. Keep
+  // the node in the child and check the same object on both sides of the call.
+  watchSiteEffect(expected, classic) {
+    const epoch = this.#inputEpoch, doc = this.document, win = this.contentWindow;
+    const current = () => this.#inputEpoch === epoch && this.manager.isCurrentGlobal &&
+      this.browsingContext.isActive && !doc.hidden;
+    if (!current()) return null;
+    if (expected === "mediaStart") {
+      const active = () => [...doc.querySelectorAll("audio,video")].filter(m => !m.paused && !m.ended);
+      if (active().length) return null;
+      let player, time;
+      return () => {
+        if (!current()) return "unknown";
+        const playing = active();
+        if (playing.length > 1) return "unknown";
+        const media = playing[0];
+        if (!media || media.seeking) {
+          player = null;
+          return null;
+        }
+        if (player === media && media.currentTime > time) return "mediaStarted";
+        player = media;
+        time = media.currentTime;
+        return null;
+      };
+    }
+    if (typeof expected !== "string" || !/^e[0-9]{1,10}$/.test(expected)) return null;
+    const target = () => classic ? this.#refs.get(expected)?.el : this.#outlined.get(expected);
+    const el = target();
+    if (!el?.isConnected || el.ownerDocument !== doc) return null;
+    const visible = () => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top < win.innerHeight && r.bottom > 0 &&
+        r.left < win.innerWidth && r.right > 0 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    };
+    if (visible()) return null;
+    return () => {
+      if (!current() || el !== target() || !el.isConnected || el.ownerDocument !== doc) return "unknown";
+      return visible() ? expected : null;
+    };
+  }
+
   #snapshot(first) {
     this.#refs.clear();
     const lines = [];
