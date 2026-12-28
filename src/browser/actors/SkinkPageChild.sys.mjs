@@ -38,7 +38,7 @@ function letGoOfAccessibility() {
 const cleanUp = utils => () => utils.pokeGC();
 
 // A tool Skink wrote for a site: see #runTool().
-const TOOL_STRETCH_MS = 250; // each stretch between two waits, while the page can do nothing else
+const TOOL_STRETCH_MS = 250; // each stretch in which the page can do nothing else
 const TOOL_MS = 20000;
 const TOOL_CHARS = 8000;
 // The tool's answer starts with one of these, so it's told from its own error.
@@ -100,23 +100,33 @@ export class SkinkPageChild extends JSWindowActorChild {
 
     const { promise: ended, resolve: end } = Promise.withResolvers();
     const own = new Set(); // the tool's own calls, which can still be waiting for something
-    let source = null, first = null, until = 0, steps = 0, over = false;
-    const check = () => {
-      if (!first || ++steps % 100 || ChromeUtils.now() < until) return undefined;
+    let source = null, first = null, until = 0, steps = 0, over = false, stretch = false;
+    const late = () => {
+      if (ChromeUtils.now() < until) return undefined;
       over = true;
       end({ error: "The tool kept the page busy for too long, so it was stopped.", fault: true });
       return null;
     };
+    const check = () => (!first || ++steps % 100 ? undefined : late());
     dbg.onNewScript = script => { source ??= script.source; };
     dbg.onEnterFrame = frame => {
       const mine = source && frame.script?.source === source;
       if (over) return mine || first ? null : undefined;
       if (mine) own.add(frame);
       if (!first) {
-        if (!mine) return undefined; // the page's own work
+        if (!mine && !stretch) return undefined; // the page's own work
+        // A wait for something that's ready already (await null) goes on in the
+        // same task, before a timer or Stop can come. So a stretch lasts until
+        // Firefox has finished the task, not until the tool waits.
+        if (!stretch) {
+          stretch = true;
+          until = ChromeUtils.now() + TOOL_STRETCH_MS;
+          Services.tm.dispatchDirectTaskToCurrentThread(() => { stretch = false; });
+        } else if (late() === null) {
+          return null;
+        }
         first = frame;
         steps = 0;
-        until = ChromeUtils.now() + TOOL_STRETCH_MS;
         frame.onPop = () => { first = null; };
       }
       frame.onStep = check;
@@ -158,8 +168,11 @@ export class SkinkPageChild extends JSWindowActorChild {
       win.removeEventListener("pagehide", left, { capture: true, mozSystemGroup: true });
       this.#stopTools.delete(id);
       dbg.onEnterFrame = undefined;
-      if ((await Promise.race([ended, null]))?.error && source) {
-        const stop = { hit: () => null };
+      // The run is over, however it ended: what's left of the tool, a timer or
+      // something it didn't wait for, does nothing. The site's code that calls
+      // into it goes on.
+      if (source) {
+        const stop = { hit: () => ({ return: undefined }) };
         for (const frame of own) {
           if (!frame.terminated) frame.onStep = stop.hit;
         }

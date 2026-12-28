@@ -9,6 +9,9 @@ saves tools. The sites are one https server on this machine, under made-up names
   variables, functions and sign-in; a second run asks again.
 - test_a_strict_site: a tool runs where the site forbids added code, as a line in
   the browser's console does. The site's rule holds for all else, also after.
+- test_it_learns_a_site_then_uses_what_it_saved: the whole of it, with nothing
+  planted. Two visits, a tool saved, the notes shown, the tool asked about and run.
+- test_a_private_window_has_no_tools: none offered, none run, nothing saved.
 - test_off_it_offers_none
 - test_what_the_window_refuses: other code or input than was asked about.
 - test_what_stops_a_tool: loops, Stop, too long, a page that moves on, and what
@@ -44,12 +47,14 @@ class Sites(site_files.Sites):
         name = self.headers["Host"].split(".")[0]
         if self.path == "/seen":
             return self.answer(200, self.headers.get("cookie", "nobody"))
+        if name == "short": # an address that leads there, so nobody says the site's name
+            return self.answer(302, Location="https://missing.example/shelf")
         if self.path == "/slow":
             time.sleep(2)
             return self.answer(200, "slow")
         if self.path == "/inner":
             return self.answer(200, "<!doctype html><p>inner", "text/html")
-        if self.path == "/":
+        if self.path in ("/", "/shelf"):
             rule = {"missing": "default-src 'none'; script-src 'nonce-own'; connect-src 'self'", "page": "require-trusted-types-for 'script'"}.get(name)
             return self.answer(200, PAGE, "text/html", **{"Set-Cookie": "visitor=seen; Secure; Path=/"},
                                **({"Content-Security-Policy": rule} if rule else {}))
@@ -99,8 +104,8 @@ class UISavedTools(site_files.UISiteFiles):
               .then(r => done({...r, ms: Date.now() - began}), e => done({threw: String(e)}));
         """, [code, input or {}, origin, may, stop_after], script_timeout=40000)
 
-    def shown(self, m):
-        return self.run_tool(m, "return {ticks, late, stock: stock.lamp}")
+    def shown(self, m, name="plain"):
+        return self.run_tool(m, "return {ticks, late, stock: stock.lamp}", origin=f"https://{name}.example")
 
     def test_it_asks_then_runs_in_the_page(self):
         m = self.start()
@@ -185,6 +190,78 @@ class UISavedTools(site_files.UISiteFiles):
                 time.sleep(3)
                 self.assertEqual(run("return late")["text"], "0", "its next step ran after Stop")
 
+    def test_it_learns_a_site_then_uses_what_it_saved(self):
+        """The stand-in AI saves a tool when it's asked, after the second visit."""
+        m = self.start()
+        folder = self.data_root / "service/native/site-guides"
+        saved, notes = "Skink saved a tool for this", "saved notes on how https://missing.example works"
+        def visit(*more):
+            self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/")), dict(name="pages__webpane_read", arguments={}), *more]))
+        visit()
+        first = self.said(m)
+        self.assertNotIn(saved, first)
+        self.assertNotIn(notes, first)
+        self.assertFalse(list(folder.glob("*.tools")))
+        visit()
+        second = self.said(m)
+        self.screenshot(m, f"{self._testMethodName}-saved")
+        self.assertIn(saved, second)
+        # What the visits taught is shown to the AI when it opens the site.
+        self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/"))]))
+        self.assertIn(notes, self.said(m))
+        self.assertIn("reserve(input.what", self.kept("missing")["code"])
+        visit(dict(name="pages__missing_example_page__reserve_item", arguments=dict(what="lamp", count=1)))
+        self.assertIn("Reserves an item in the shop.", " ".join(self.question(m).split()))
+        self.assertEqual(json.loads(self.shown(m, "missing")["text"])["stock"], 4, "nothing ran before the yes")
+        self.answer(m, True)
+        third = self.said(m)
+        self.assertIn('"left":3', third)
+        self.assertIn("visitor=seen", third)
+        self.assertEqual(json.loads(self.shown(m, "missing")["text"])["stock"], 3, "it ran once")
+        print(sorted(p.name for p in folder.iterdir()), third[-400:])
+
+    def test_a_private_window_has_no_tools(self):
+        m = self.start()
+        self.plant()
+        folder = self.data_root / "service/native/site-guides"
+        files = lambda: {p.name: p.read_bytes() for p in folder.iterdir()}
+        def direct():
+            """The window's own answer to a call, whatever the agent does."""
+            return m.execute_async_script("""
+                const [saved, done] = arguments;
+                ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRegistry(
+                  "plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
+                  .then(done, e => done({threw: String(e)}));
+            """, [dict(tool(revision="r1"), origin="https://plain.example")])
+        runs = lambda: m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRuns()""")
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => {
+              SkinkPagesServer.lastRegistry = registry;
+              SkinkPagesServer.lastRuns = rest.at(-1);
+              return bind.call(SkinkPagesServer, registry, ...rest);
+            };""")
+        self.ask(m)
+        self.question(m)
+        self.answer(m, False)
+        self.said(m)
+        self.assertEqual(direct()["text"], "Nobody was asked about this tool.", "the control: an ordinary window gets as far as the question")
+        self.assertIs(runs(), True)
+        self.go_private(m)
+        before = files()
+        for _ in range(2): # twice, as it takes to save something
+            self.ask(m)
+            said = self.said(m)
+            self.assertIn("Opened plain.example", said)
+            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+        self.assertNotIn('"left"', said)
+        self.assertTrue(direct()["isError"])
+        self.assertIs(runs(), False)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+        self.assertEqual(files(), before)
+
     def test_off_it_offers_none(self):
         m = self.start(on=False)
         self.plant()
@@ -234,6 +311,8 @@ class UISavedTools(site_files.UISiteFiles):
             "a loop after a wait": "await new Promise(r => setTimeout(r, 50)); for (;;) ticks++;",
             "a loop in a callback": "[1].forEach(() => { for (;;) ticks++; });",
             "a loop in the page's own function": "window.spin = new Function('for (;;) ticks++'); await null; spin();",
+            "a loop that waits for nothing": "while (!window.never) { ticks++; await null; }",
+            "a loop of the page's that waits for nothing": "window.spin = new Function('return (async () => { for (;;) { ticks++; await null; } })()'); await spin();",
             "a loop it tries to go on from": "try { for (;;) ticks++; } finally { late = 99; for (;;) ticks++; }",
         }.items():
             with self.subTest(name):
@@ -246,6 +325,21 @@ class UISavedTools(site_files.UISiteFiles):
                 time.sleep(0.5)
                 self.assertEqual(now(), before, "it went on")
                 self.assertEqual(before["late"], 0)
+
+        # Once it has answered, that's all it does.
+        for name, code in {
+            "a timer": "setInterval(() => { late++; fetch('/late'); }, 50); return 1",
+            "work it didn't wait for": "(async () => { for (;;) { await new Promise(r => setTimeout(r, 50)); late++; } })(); return 1",
+            "a listener": "document.addEventListener('ping', () => { late++; }); setTimeout('document.dispatchEvent(new Event(\\'ping\\'))', 100); return 1",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(run(code)["text"], "1")
+                time.sleep(0.5)
+                self.assertEqual(now()["late"], 0, "it went on")
+        # The site's own code that calls into it isn't broken off.
+        self.assertEqual(run("window.mine = () => { late = 5; return 1; }; return 1")["text"], "1")
+        self.assertEqual(run("const f = new Function('mine(); return 7'); return f()")["text"], "7")
+        self.assertEqual(now()["late"], 0)
 
         for name, code in {
             "bad code": "return (", "an error": "null.x", "too long an answer": "return 'x'.repeat(9000)", "no JSON": "return 1n",

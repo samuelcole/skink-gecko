@@ -168,8 +168,7 @@ class UISiteFiles(UIPages):
         self.wait(lambda: any(site == "plain" and path == "/" and "visitor=seen" in headers.get("cookie", "")
                               for site, path, headers in Sites.asked), "the cookie on an ordinary visit")
 
-    def test_a_private_window_asks_for_nothing(self):
-        m = self.start()
+    def go_private(self, m):
         before = set(m.chrome_window_handles)
         m.execute_script("""Services.ww.openWindow(null, document.documentURI, "_blank",
             "chrome,remote,fission,private,width=1200,height=800", null)""")
@@ -186,6 +185,10 @@ class UISiteFiles(UIPages):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "its task box")
         self.assertIs(m.execute_script("return window.browsingContext.usePrivateBrowsing"), True)
         self.wait_agent_ready(m)
+
+    def test_a_private_window_asks_for_nothing(self):
+        m = self.start()
+        self.go_private(m)
         self.assertNotIn(WORD, self.open_site(m, "plain"))
         self.assertEqual(self.files("plain"), [])
 
