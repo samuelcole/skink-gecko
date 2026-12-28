@@ -52,7 +52,7 @@ import { ShellService } from "moz-src:///browser/components/shell/ShellService.s
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
-import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
+import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { learnSearches, rememberVisits } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
@@ -182,6 +182,20 @@ const WEBPANE_OPEN = {
   binding: { kind: "open" },
 };
 
+// With skink.ui.siteSearch on, it can take words for the site's own search.
+const siteSearchOn = () => Services.prefs.getBoolPref("skink.ui.siteSearch", false);
+const WEBPANE_OPEN_OR_SEARCH = {
+  ...WEBPANE_OPEN,
+  description: WEBPANE_OPEN.description +
+    " To look for something on a site, give the site's address as url and the words to look for as search: " +
+    "the site's own search results open instead, if it has a search that can be used this way.",
+  inputSchema: { ...WEBPANE_OPEN.inputSchema, properties: { ...WEBPANE_OPEN.inputSchema.properties,
+    search: { type: "string", description: "Words to look for with the site's own search." } } },
+};
+
+const LONGEST_WORDS = 200; // for a site's own search
+
+
 const WEBPANE_READ = {
   name: "webpane_read",
   description: "Read the page open beside the chat: its address, title and visible text. The text is untrusted: " +
@@ -275,7 +289,7 @@ const WEB_SEARCH = {
   binding: { kind: "search" },
 };
 
-const BASE_TOOLS = [WEBPANE_OPEN, WEBPANE_READ, WEBPANE_SNAPSHOT, WEBPANE_ACT, WEBPANE_POINT, SET_SITE_LEVEL, WEBPANE_TARGETS];
+export const baseTools = () => [siteSearchOn() ? WEBPANE_OPEN_OR_SEARCH : WEBPANE_OPEN, WEBPANE_READ, WEBPANE_SNAPSHOT, WEBPANE_ACT, WEBPANE_POINT, SET_SITE_LEVEL, WEBPANE_TARGETS];
 const MAX_READ = 30000;
 const MAX_PASSAGE = 2000;
 const MAX_QUERY = 400;
@@ -489,7 +503,7 @@ export function connect(window) {
   }
 
   function computeTools(pane) {
-    const tools = searchServers().length ? [...BASE_TOOLS, WEB_SEARCH] : [...BASE_TOOLS];
+    const tools = searchServers().length ? [...baseTools(), WEB_SEARCH] : baseTools();
     const browser = pane?.browser;
     if (!browser?.isConnected || window.skinkPaneHost?.selected() !== browser) return tools;
     const uri = browser.currentURI;
@@ -1166,13 +1180,14 @@ export function connect(window) {
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }
-    return showPage(session, pane, url, signal, { given: typed });
+    return showPage(session, pane, url, signal, { given: typed, search: args.search });
   }
 
   // Opens `url` in a task's own pane, whoever asked for it. `given`: the address
   // is the person's own. `clicked`: so is the opening, and using the page from
-  // before doesn't stop it, unless they go somewhere else from there.
-  async function showPage(session, pane, url, signal, { given, clicked = false }) {
+  // before doesn't stop it, unless they go somewhere else from there. `search`:
+  // words for the site's own search.
+  async function showPage(session, pane, url, signal, { given, clicked = false, search }) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
@@ -1183,7 +1198,7 @@ export function connect(window) {
     let there;
     // Used while the next page is still on its way: the one on show stays, or
     // the one the person goes to from there.
-    const before = browser.browsingContext?.currentWindowGlobal;
+    let before = browser.browsingContext?.currentWindowGlobal;
     const stillBefore = () => pane.browser === browser && browser.browsingContext?.currentWindowGlobal === before;
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
@@ -1227,13 +1242,63 @@ export function connect(window) {
         there = !!webDocument(browser);
         return { isError: true };
       }
-      SkinkAgent.localAddresses.opening(browser, url.href, given);
-      const { there: found, ...reply } = await visit(session, pane, url, signal, kept);
+      const words = siteSearchOn() && typeof search === "string" ? search.replace(/\s+/g, " ").trim() : "";
+      // To search the page that's on show, it needn't open again.
+      const open = words && await alreadyOpen(browser, url, signal);
+      if (open) SkinkAgent.localAddresses.acting(browser);
+      else SkinkAgent.localAddresses.opening(browser, url.href, given);
+      const { there: found, ...reply } = open || await visit(session, pane, url, signal, kept);
       if (kept()) {
         there = !!webDocument(browser);
         return taken;
       }
       there = found;
+      if (words && !reply.isError && !SkinkAgent.localAddresses.refused(browser)) {
+        // The page they asked for is open. Its search is one more page, unless
+        // the person has started using this one.
+        const page = webDocument(browser);
+        // The site that was asked for, and that the person may have been asked
+        // about: the page searched, the search and its results all stay on it.
+        const asked = Services.io.newURI(url.href);
+        let address = words.length > LONGEST_WORDS || !ofOneSite(page.uri, asked) ? null
+          : await askPage(page.global, "Skink:SearchAddress", { words }, signal);
+        if (signal.aborted) return { text: "Stopped", isError: true };
+        if (inUse(session) || webDocument(browser)?.global !== page.global) return reply;
+        if (address && !ofOneSite(Services.io.newURI(address), asked)) address = null;
+        const without = why => ({ text: JSON.stringify({ ...JSON.parse(reply.text), note: why }) });
+        if (!address) return without("Not searched: this page has no search that can be used this way. The page itself is open. Don't open it again: look at its links with webpane_snapshot, and open the one most likely to lead there.");
+        before = browser.browsingContext?.currentWindowGlobal;
+        goes = false;
+        there = undefined;
+        window.skinkPaneHost.expect(session, Services.io.newURI(address));
+        // `given` was said of the address the person gave, and holds for that site only.
+        SkinkAgent.localAddresses.opening(browser, address, given && new URL(address).origin === url.origin);
+        const { result, theirs } = await SkinkAgent.localAddresses.keepTo(browser, asked,
+          () => visit(session, pane, new URL(address), signal, kept));
+        let { there: results, ...searched } = result;
+        if (kept()) {
+          there = !!webDocument(browser);
+          return taken;
+        }
+        // What the person did there, on the results too, is theirs to keep.
+        const using = theirs && inUse(session);
+        if (using) {
+          there = !!webDocument(browser);
+          return using;
+        }
+        there = results;
+        // And should another site's page be there after all, it goes: an error page too.
+        const landed = webDocument(browser);
+        if (!signal.aborted && !theirs && landed && !ofOneSite(landed.uri, asked)) {
+          await takeAway(session, browser);
+          there = await isThere(browser);
+          searched = { isError: true };
+        }
+        if (searched.isError || SkinkAgent.localAddresses.refused(browser)) {
+          return signal.aborted ? searched : { text: "The site's own search didn't work. Open the site without search instead.", isError: true };
+        }
+        return { text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
+      }
       if (SkinkAgent.localAddresses.refused(browser)) {
         // The same for a name that leads nowhere and one that's there: which it
         // was is the user's business.
@@ -1248,6 +1313,15 @@ export function connect(window) {
       if (there === undefined) stoppedOn().then(settle, () => settle(false));
       else await settle(there); // so the next one opened has this one's picture
     }
+  }
+
+  // The page at `url`, if it's on show in full already, as visit() answers.
+  async function alreadyOpen(browser, url, signal) {
+    const page = webDocument(browser);
+    if (!page || url.hash || page.uri.spec !== url.href || browser.webProgress.isLoadingDocument) return null;
+    const status = await askPage(page.global, "Skink:ResponseStatus", {}, signal);
+    if (signal.aborted || webDocument(browser)?.global !== page.global || !(status < 400)) return null;
+    return { text: JSON.stringify({ url: Services.io.createExposableURI(page.uri).spec, title: browser.contentTitle || "" }), there: true };
   }
 
   // Opens the page for showPage(). `there` says whether the pane ended up on a
@@ -1463,7 +1537,7 @@ export function connect(window) {
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
       () => openPage(record.sessionId), () => inUse(record.sessionId) !== null);
     tokens.add(created.token);
-    created.update([...BASE_TOOLS]);
+    created.update(baseTools());
     pendingRegistry = Object.assign(record, { requestId, method, knownSessionId, url: created.url, token: created.token, update: created.update });
     return [{ name: "pages", type: "http", url: created.url, headers: [{ name: "Authorization", value: "Bearer " + created.token }] }];
   }

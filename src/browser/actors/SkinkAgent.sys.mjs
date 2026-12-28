@@ -60,6 +60,18 @@ const tabbedHost = {
   },
 };
 
+// Whether two addresses are of one site: shop.example and search.shop.example.
+export function ofOneSite(one, other) {
+  const base = uri => {
+    try {
+      return Services.eTLD.getBaseDomain(uri);
+    } catch {
+      return uri.asciiHost; // an IP address, or a name with no dot
+    }
+  };
+  return base(one) === base(other);
+}
+
 // What Skink opens by itself can be steered by words on a page, so it mustn't
 // reach this computer or the local network unless the person gave that address
 // in the task, or the page on show is already that site. Firefox lets every
@@ -72,6 +84,31 @@ const LocalAddresses = {
   passed: new WeakMap(), // browser -> the local sites it has shown, but for those a page went to by itself
 
   began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
+
+  kept: new WeakMap(), // browser -> the site it can't leave while a search opens there
+
+  /** While `open` runs, nothing but the person takes `browser` off this site:
+   * a request for a page elsewhere is stopped before it's sent. `theirs`: the
+   * person did something there meanwhile, which ended that. */
+  async keepTo(browser, site, open) {
+    this.start();
+    const rule = { site, theirs: false };
+    this.kept.set(browser, rule);
+    try {
+      const result = await open();
+      return { result, theirs: rule.theirs };
+    } finally {
+      // A newer search has its own.
+      if (this.kept.get(browser) === rule) this.kept.delete(browser);
+    }
+  },
+
+  /** The person did something in `browser`, so where it goes is up to them. */
+  takenOver(browser) {
+    const rule = this.kept.get(browser);
+    if (rule) rule.theirs = true;
+    this.kept.delete(browser);
+  },
 
   /** Before Skink opens `href`, or goes back to it. `given`: the person gave that address. */
   opening(browser, href, given) {
@@ -147,6 +184,7 @@ const LocalAddresses = {
   release(browser) {
     this.start();
     this.loads.delete(browser);
+    this.takenOver(browser);
   },
 
   start() {
@@ -235,6 +273,11 @@ const LocalAddresses = {
     const proxy = subject instanceof Ci.nsIProxiedChannel && subject.proxyInfo;
     const direct = !proxy || proxy.type === "direct";
     if (topic === "http-on-modify-request") {
+      const rule = this.kept.get(browser);
+      if (rule && !ofOneSite(uri, rule.site)) {
+        subject.cancel(Cr.NS_BINDING_ABORTED);
+        return;
+      }
       if (!guarded) return;
       if (this.isLocal(uri)) {
         if (!given) this.refuse(subject, load);
@@ -317,6 +360,7 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
+    if (input && input !== "scroll") this.localAddresses.takenOver(browser);
     // What the person does to sign in is nothing to a task.
     if (input && browser.skinkTask !== undefined && !browser.skinkHeld?.signIn) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.
