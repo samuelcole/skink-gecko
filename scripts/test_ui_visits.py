@@ -145,6 +145,40 @@ class UIVisits(UISearches):
         self.assertEqual(asked.pop("pages"), ["front", "front"])
         self.assertEqual(asked, {"ordinary": ["visit", "list", "remove"], "private": []})
 
+    def test_a_page_from_before_memory_worked(self):
+        """It stays on show once memory works, but they opened it before."""
+        m = self.open_sites()
+        self.assertIs(m.execute_async_script("""
+            const done = arguments[0];
+            (async () => {
+              const {rememberVisits} = ChromeUtils.importESModule("resource:///actors/SkinkSearchParent.sys.mjs");
+              const win = Services.ww.openWindow(null, "chrome://browser/content/blanktab.html", "_blank", "chrome,remote,fission,width=700,height=500,non-private", null);
+              await new Promise(r => win.addEventListener("load", r, {once: true}));
+              const b = win.document.createXULElement("browser");
+              for (const [k, v] of Object.entries({type: "content", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers"}))
+                b.setAttribute(k, v);
+              b.style = "position:fixed;inset:0;width:600px;height:400px";
+              win.document.documentElement.append(b);
+              b.docShellIsActive = true;
+              win.skinkPaneHost = {selected: () => b};
+              const check = window.visitCheck = {win, on: false, told: [],
+                open: url => b.loadURI(Services.io.newURI(url), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})})};
+              rememberVisits(win, {watching: () => check.on, ask: async params => {
+                if (params.action === "visit") check.told.push(params.site);
+                return {visits: [], kept: true};
+              }});
+              check.open("https://get.example/");
+              return true;
+            })().then(done, error => done(String(error)));"""), True)
+        self.wait(lambda: m.execute_script("return window.visitCheck.win.skinkPaneHost.selected().contentTitle") == "front", "the page to open")
+        time.sleep(6)
+        m.execute_script("window.visitCheck.on = true")
+        time.sleep(STAY + 15)
+        self.assertEqual(m.execute_script("return window.visitCheck.told"), [])
+        m.execute_script("window.visitCheck.open('https://post.example/')")
+        self.wait(lambda: m.execute_script("return window.visitCheck.told.length"), "a page opened since", timeout=STAY + 20)
+        self.assertEqual(m.execute_script("const {win, told} = window.visitCheck; win.close(); return told"), ["https://post.example"])
+
     def test_off_it_watches_nothing(self):
         m = self.open_sites(on=False)
         self.visit(m, "get")

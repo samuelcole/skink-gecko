@@ -167,7 +167,8 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
 // The sites the person visits, behind skink.ui.visits. A visit counts once a
 // page they opened, or used by hand, has been in front for 30 seconds. It's
 // remembered only while the browser's own history has it, so a private window,
-// a page that failed and a history that's switched off leave nothing, and
+// a page that failed and a history that's switched off leave nothing, nor does a
+// page opened before memory was on and working, however long it stays, and
 // clearing the history clears these too.
 //
 // ask(params) asks the agent (skink/visits), and gives null if it can't answer.
@@ -187,13 +188,15 @@ async function inHistory(db, { site, at }) {
 
 export function rememberVisits(window, { ask, watching }) {
   let stay = null; // the page in front: { browser, site, since, told }
+  let began = null; // when memory was first seen to work, this time
   const site = browser => {
     const uri = browser?.currentURI;
     return uri && (uri.schemeIs("https") || uri.schemeIs("http")) ? new URL(uri.spec).origin : null;
   };
 
   async function look() {
-    if (!Services.prefs.getBoolPref("skink.ui.visits", false) || !watching()) return void (stay = null);
+    if (!Services.prefs.getBoolPref("skink.ui.visits", false) || !watching()) return void (stay = began = null);
+    began ??= Date.now();
     const browser = window.skinkPaneHost?.selected();
     const now = site(browser);
     if (!now || !browser.docShellIsActive || browser.skinkHeld?.signIn || browser.browsingContext?.usePrivateBrowsing ||
@@ -205,6 +208,7 @@ export function rememberVisits(window, { ask, watching }) {
     current.told = true;
     const page = await lazy.PlacesUtils.history.fetch(browser.currentURI.spec, { includeVisits: true });
     const at = page?.visits?.[0]?.date.getTime();
+    if (at < began) return;
     // The history can be a moment late, and the agent can be away.
     if (!at || !await ask({ action: "visit", site: now, at })) current.told = false;
     // It may have been cleared while the agent was being told.
