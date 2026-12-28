@@ -86,6 +86,9 @@ ALONE = {
     "email": form(BOX + "<input type=email name=mail>"),
     "card": form("<input type=search name=q autocomplete=cc-number>"),
     "off": form("<input type=search name=q disabled>"),
+    # Marked as a search, and it signs people in or takes their address.
+    "login": "<search>" + form("<label>Username<input name=username></label>", "action=/login").replace("Go<", "Sign in<") + "</search>",
+    "letter": "<search>" + form("<label>Your email<input name=to></label>", "action=/join") + "</search>",
     "noform": "<input type=search placeholder=Search>",
     "moved": form(BOX + "<button formaction=/other>Other</button>").replace("<button>Go</button>", ""),
     "long": form(BOX + f"<input type=hidden name=x value={'x' * 3000}>"),
@@ -110,7 +113,7 @@ MOVES = {"oldshop": "http://newshop.example.org/", "bare": "http://www.example.c
 # The front page goes elsewhere by itself, but only once the test says so.
 LEAVES = form(attrs="action=/away") + """<script>setInterval(async () => {
   if (await (await fetch("/leave")).text() === "yes") location.href = "http://other.example.org/"; }, 200)</script>"""
-PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(attrs="action=/slow"), "returns": form(attrs="action=/returns"), "halfway": form(attrs="action=/halfway"), "newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
+PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(attrs="action=/slow"), "returns": form(attrs="action=/returns"), "halfway": form(attrs="action=/halfway"), "astray": form(attrs="action=/halfway"), "newshop": form(), "www": form(), **{name: page for name, (page, _) in SEARCHES.items()}, **ALONE, "watched": WATCHED, **FALSE, **FAILS}
 
 
 class UISiteSearch(UINext):
@@ -168,7 +171,7 @@ class UISiteSearch(UINext):
                 self.end_headers()
                 if url.path == "/halfway":
                     # On show, and never done loading. All of it is a link.
-                    self.wfile.write(b"<!doctype html><title>half</title><a href='http://other.example.org/' style='position:fixed;inset:0'>Elsewhere</a><script>new PerformanceObserver(() => fetch('/saw/drawn')).observe({type: 'paint', buffered: true})</script>" + b" " * 4096)
+                    self.wfile.write(b"<!doctype html><title>half</title><a href='" + (b"/gone" if name == "astray" else b"http://other.example.org/") + b"' style='position:fixed;inset:0'>Elsewhere</a><script>new PerformanceObserver(() => fetch('/saw/drawn')).observe({type: 'paint', buffered: true})</script>" + b" " * 4096)
                     self.wfile.flush()
                     held.wait(40)
                     return
@@ -368,6 +371,25 @@ class UISiteSearch(UINext):
         time.sleep(1)
         self.assertEqual(self.showing(m), "http://other.example.org/", "they were taken back")
         self.assertIn("the user is using the page themselves", told["text"])
+
+    def test_a_link_to_a_missing_page(self):
+        """Where the person went is theirs even if the site has no such page."""
+        m = self.open_sites()
+        (self.data_root / "used").unlink(missing_ok=True)
+        self.asked.clear()
+        self.run_item(m, "use " + json.dumps([self.look("astray")]))
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "half", "the results to show")
+        self.wait(lambda: ["GET", "astray", "/saw/drawn", []] in self.asked and m.execute_script(
+            "return !window.skinkPaneHost.selected().skinkCovered"), "the results to be on show")
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: self.showing(m) == "http://astray.example.com/gone", "the page they chose", timeout=5)
+        self.wait(lambda: (self.data_root / "used").exists(), "the call to end", timeout=30)
+        time.sleep(1)
+        self.assertEqual(self.showing(m), "http://astray.example.com/gone", "they were taken back")
+        self.assertIn("the user is using the page themselves", json.loads((self.data_root / "used").read_text())["text"])
 
     def test_off(self):
         """As it ships: no words are offered to the model, or used if it gives some."""
