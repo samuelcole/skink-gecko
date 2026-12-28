@@ -2646,6 +2646,10 @@ export function connect(window) {
         const liveProc = proc = started.proc;
         agentRoute = defaultRoute = started.route;
         routes.set(-id, defaultRoute);
+        // Chosen while no agent ran, ChatGPT's model wasn't known until now.
+        for (const [number, waiting] of routes) {
+          if (waiting.provider === "ChatGPT" && !waiting.model && sameAccount(waiting, defaultRoute)) routes.set(number, defaultRoute);
+        }
         if (started.service) chatGPT.set(started.service.account, started.service);
         watchSignIns.observe(); // it may have changed while the agent was starting
         if (proc !== liveProc) return;

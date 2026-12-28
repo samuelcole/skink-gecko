@@ -14939,6 +14939,27 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.wait(lambda: (self.rows(m) or [{}])[0].get("status") == "Ready", "it to finish")
         self.assertEqual(len(self.chats(server)), 1)
 
+    def test_a_waiting_task_outlives_its_agent_with_chatgpt(self):
+        """The same with ChatGPT, whose model is known only once the next agent
+        has started."""
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.mode = "ok";
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.add_item(m, "Name a flower")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
+        self.kill_agent()
+        self.choose(m, "chatgpt")
+        status = lambda: (self.rows(m) or [{}])[0].get("status") or ""
+        self.wait(lambda: status() == "Ready" or "Not sent" in status() or "didn't work" in status() or "failed" in status(), "the task to end", 60)
+        self.assertEqual(status(), "Ready")
+        self.assertIn("Name a flower", m.execute_script("""
+            return JSON.stringify(ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests)"""))
+
     def test_items_for_a_loading_model_never_move_to_another(self):
         """Three wait for the model on this computer to load, and the agent
         dies. Another model chosen then gets none of them."""
