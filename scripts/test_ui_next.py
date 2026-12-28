@@ -17938,6 +17938,40 @@ sys.exit(proc.wait())
         self.assertFalse(any("say eve" in r["body"] for r in requests()), "the fifth task reached Otari")
         self.assertEqual(len(requests()), before, "nothing further should reach Otari")
 
+    def test_a_queued_task_waits_for_a_yes_to_storage(self):
+        """A fifth task waits for a place. Meanwhile it turns out that its AI may
+        store what it's sent. It doesn't go there without a yes."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        for i, name in enumerate(self.KEEPS):
+            (self.add_item if i else self.run_item)(m, f"hold {name}")
+            self.wait(lambda: name in server.thinking, f"{name} online")
+        self.add_item(m, "say eve")
+        self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth to wait")
+        sent = lambda: any("say eve" in r["body"] for r in server.requests)
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        """)
+        time.sleep(1)
+        for name in self.KEEPS:
+            self.let_go(server, name)
+        self.wait(lambda: self.row(m, "eve")["status"] != "Waiting for its turn…", "the fifth to leave the line")
+        time.sleep(1)
+        self.assertFalse(sent(), "sent without the storage question")
+        self.assertIn("Not sent", self.row(m, "eve")["status"])
+        for name in self.KEEPS:  # those at work go on
+            self.wait(lambda: f"For {name}: done." in self.conversation(m, name), f"{name}'s answer", 30)
+        self.conversation(m, "eve")
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent === "say eve")
+              .querySelector("[data-testid=item-run]").click();
+        """)
+        self.wait(lambda: "This AI may store" in (self.question(m) or ""), "the question")
+        self.assertFalse(sent(), "sent before the answer")
+        self.accept_storage_warning(m)
+        self.wait(lambda: "For eve: done." in self.conversation(m, "eve"), "eve's answer after a yes", 30)
+
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is
         stopped, one is completed while at work and then deleted, and none of

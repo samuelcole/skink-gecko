@@ -46,7 +46,7 @@
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, CHATGPT_PORT_BUSY, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
-import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
+import { GATEWAY_PREF, LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
   MAY_STORE, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
@@ -1580,6 +1580,10 @@ export function connect(window) {
               result: { outcome: { outcome: "selected", optionId: "allow" } } }) + "\n").catch(() => {});
             return;
           }
+          if (parsed.method === "_skink/task" && parsed.params?.task?.status === "running") {
+            const one = turns.get(parsed.params.sessionId);
+            if (one?.sent) one.began = true; // its AI may have the words now
+          }
           const turn = parsed.method === undefined && turns.values().find(one => one.sent && one.id === parsed.id);
           if (parsed.method !== undefined) {
             if (parsed.id != null) {
@@ -1611,6 +1615,9 @@ export function connect(window) {
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
             endTurn(turn);
+            if (turn.withdrawn && !turn.began && parsed.result?.stopReason === "cancelled") {
+              text = JSON.stringify({ jsonrpc: "2.0", id: parsed.id, ...notSent("Not sent. Choose another AI, then send it again.") });
+            }
           } else if (parsed.method === undefined && pendingRegistries.has(parsed.id)) {
             const record = pendingRegistries.get(parsed.id);
             pendingRegistries.delete(parsed.id);
@@ -2088,6 +2095,21 @@ export function connect(window) {
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
 
+  // With several tasks the agent has a line of its own, and a message can wait
+  // there after its AI turned out to store what it's sent. It's taken back
+  // before it goes, and sending it again asks.
+  const watchPick = {
+    observe() {
+      if (!several || !proc) return;
+      for (const turn of turns.values()) {
+        if (!turn.sent || turn.began || turn.withdrawn || !mayKeep(turn.route)) continue;
+        turn.withdrawn = true;
+        void proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: turn.session } }) + "\n").catch(() => {});
+      }
+    },
+  };
+  Services.prefs.addObserver(GATEWAY_PREF, watchPick);
+
   async function sendToAgent(text) {
     let msg;
     try {
@@ -2550,6 +2572,7 @@ export function connect(window) {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
     Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
+    Services.prefs.removeObserver(GATEWAY_PREF, watchPick);
     disconnectAgent();
     void cancelModel();
   }, { once: true });
