@@ -45,8 +45,8 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The m
 9. **Finish, whatever happened.** Release the lock if you still hold it (step 2), and remove the candidate worktrees you made. Report what landed, what was dropped, left out or not reached and why, what wasn't tested, and `main`'s new commit. PRs that weren't reached keep their approval, so the next `/merge-all` picks them up.
 
    Then say what the maintainer can do with each session. The ones still open wake when their PR lands and run pre-close, so give them up to five minutes, then read each landed PR's issue for the comment pre-close leaves:
-   - **Safe to exit:** `session closed, safe to exit`. Name the tab or session as the claim does.
+   - **Safe to exit:** a current `session closed, safe to exit` from that session after the merge, with all [closure checks](../../../docs/managing.md#closing-a-session) satisfied. Name the tab or session as the claim does. Treat open PRs, stale evidence or uncertainty as still open.
    - **Needs you:** `session still open:`, with its reason, and every session whose PR was dropped.
    - **No answer:** no comment since the merge. The session may have ended already, still be closing, or not be watching. Say so, and that running pre-close there settles it.
 
-   Don't end sessions or close tabs unless the maintainer asks.
+   Don't end sessions or close tabs unless the maintainer asks and pre-close has succeeded.
