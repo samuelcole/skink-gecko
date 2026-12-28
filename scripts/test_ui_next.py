@@ -8231,14 +8231,16 @@ class UINext(unittest.TestCase):
               // A frame that goes while the look waits doesn't hold it up.
               const ref = outline.match(/"Shut".*\\[ref=(e\\d+)\\]/)[1];
               const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
-              await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
+              const before = outline.includes("inner");
+              const {ok} = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
               const began = Date.now();
               ({outline} = await actor.sendQuery("Skink:Outline", {}));
-              return {seen, outline, ms: Date.now() - began};
+              return {seen, outline, before, ok, ms: Date.now() - began};
             })().then(done, error => done({error: String(error)}));""", script_timeout=60000)
         print(seen)
         self.assertEqual(seen.get("seen"), [[True, True]] * 30)
         print(seen["ms"], "ms with a frame gone")
+        self.assertEqual((seen["before"], seen["ok"], "inner" in seen["outline"]), (True, True, False))
         self.assertIn("Next", seen["outline"])
         self.assertLess(seen["ms"], 400)
 
