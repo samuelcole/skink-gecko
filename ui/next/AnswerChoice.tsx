@@ -39,7 +39,8 @@ export function AnswerChoice({ value, busy, error, choose, change, refresh }: {
       </span>}
       <span aria-live="polite">
         {error || (busy ? "Checking…" : options.length < 2 ? `${provider} offers ${options.length ? "one choice" : "no choices"} here.` : active && <>
-          {examples[active][0]}{provider === "Otari" && active === "Quick" && " This is where you start."}<span className="skink-stop-example">“{examples[active][1]}”</span>
+          {provider === "Otari" && active === "Quick" ? examples.Everyday[0] : examples[active][0]}
+          <span className="skink-stop-example">“{examples[active][1]}”</span>
         </>)}
       </span>
       <span className="skink-answer-links">
