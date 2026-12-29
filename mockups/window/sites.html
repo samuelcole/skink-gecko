@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sites Skink knows · Settings</title>
+<link rel="stylesheet" href="window.css">
+<style>
+  body { width: 100%; height: auto; overflow: auto; }
+  main {
+    position: relative;
+    container-type: inline-size;
+    width: min(580px, 100% - 40px);
+    margin: auto;
+    padding: 88px 0 96px;
+    overflow-wrap: anywhere;
+    font-size: .875rem;
+    line-height: 1.5;
+  }
+  header, .site { display: flex; justify-content: space-between; gap: 16px; }
+  header { align-items: end; margin-bottom: 36px; }
+  h1 { font: 400 2.25rem/1.22 var(--serif); letter-spacing: -.03em; color: var(--ink); }
+  .plain { flex: none; font-size: .8125rem; margin-right: -12px; min-height: 32px; height: auto; }
+  .plain:hover { background: var(--press); }
+  .plain:focus-visible { outline: 2px solid var(--focus); }
+  .back { position: absolute; top: 48px; left: -12px; }
+  .site { align-items: center; }
+  h2 { display: flex; align-items: center; gap: 8px; font: inherit; font-weight: 600; color: var(--ink); }
+  h2 svg { flex: none; width: 16px; height: 16px; }
+  li + li { margin-top: 26px; }
+  li p { max-width: 32rem; }
+  @container (max-width: 20rem) {
+    li { display: grid; }
+    .site { display: contents; }
+    .site button { grid-row: 3; justify-self: start; margin-left: -12px; }
+  }
+  @media (max-width: 899px) {
+    .lights { display: none; }
+    main { padding-block: 64px 72px; }
+    .plain { min-height: 44px; }
+    .back { top: 12px; }
+    .done { position: absolute; top: 12px; right: 0; }
+    header { margin-bottom: 28px; }
+    h1 { font-size: 2rem; line-height: 1.25; }
+    li + li { margin-top: 16px; }
+  }
+</style>
+<body>
+<script>document.body.classList.toggle('dark', location.hash === '#dark');</script>
+<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+<main>
+  <button class="plain back">‹ Settings</button>
+  <header>
+    <h1>Sites Skink knows</h1>
+    <button class="plain done">Done</button>
+  </header>
+  <ul>
+    <li>
+      <div class="site">
+        <h2><svg viewBox="0 0 16 16" aria-hidden="true">
+          <rect width="16" height="16" rx="3" fill="#854436"/>
+          <path fill="#fff6d7" d="M2 4q3-1 5.5 1v8Q5 11 2 12zm12 0q-3-1-5.5 1v8Q11 11 14 12z"/>
+        </svg>fellsidebooks.example</h2>
+        <button class="plain" aria-label="Remove fellsidebooks.example">Remove</button>
+      </div>
+      <p>Skink can search this site. It knows where to find author events.</p>
+    </li>
+    <li>
+      <div class="site">
+        <h2><svg viewBox="0 0 16 16" aria-hidden="true">
+          <rect width="16" height="16" rx="8" fill="#265581"/>
+          <path fill="none" stroke="white" stroke-width="1.5" d="M3 7q2-2 5 0t5 0M3 10q2-2 5 0t5 0"/>
+        </svg>millbrook-council.example</h2>
+        <button class="plain" aria-label="Remove millbrook-council.example">Remove</button>
+      </div>
+      <p>Skink knows where to find the recycling calendar.</p>
+    </li>
+    <li>
+      <div class="site">
+        <h2><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor">
+          <circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="3" ry="6.5"/><path d="M1.5 8h13"/>
+        </svg>oldriverpots.example</h2>
+        <button class="plain" aria-label="Remove oldriverpots.example">Remove</button>
+      </div>
+      <p>Skink can search this site.</p>
+    </li>
+  </ul>
+</main>
+</body>
+</html>

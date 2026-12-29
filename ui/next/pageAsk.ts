@@ -100,6 +100,18 @@ export function readLevel(toolCall: unknown): LevelAsk | null {
   return { site: origin.replace(/^https:\/\//, ""), from: LEVELS[from]!, to: LEVELS[to]!, why: plain(record(ask.agent).why) };
 }
 
+/** The question before a site's own search, in a task that used memory: the
+ * words, all of them, and the site they go to. Null for anything else. */
+export function siteSearch(toolCall: unknown): Part[] | null {
+  const { title, rawInput } = record(toolCall);
+  const { url, search, ...more } = record(rawInput);
+  if (title !== "pages__webpane_open" || typeof url !== "string" || typeof search !== "string" || !search.trim() || Object.keys(more).length) return null;
+  const to = URL.canParse(url) ? new URL(url) : null;
+  // Only a front page: anything more in the address is sent too, and the sentence doesn't say it.
+  if (!to || !SITE.test(to.origin) || ![to.origin, to.origin + "/"].includes(to.href)) return null;
+  return ["Skink wants to search ", to.origin.replace(/^https:\/\//, ""), " for ", { quote: search, own: true }, "."];
+}
+
 const asksAlone = (step: AskedStep) => step.effect !== "none" || step.alwaysAsks.length > 0;
 
 /** The question in a permission request's tool call, or null when it isn't one

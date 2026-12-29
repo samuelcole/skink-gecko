@@ -9,14 +9,15 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 - **Give each session one ticket and wait for pre-close.** A session kept for days sends its whole history with every request. On one measured afternoon, that history was about 88% of all usage. New work gets a ticket and a fresh session.
 - **Be the only session that lasts,** and end too, once someone else can take over from what you've written down.
 - **Send work out.** Read results, decide, and write. If you're deep in one bug, open a session for it.
-- **Decide what's yours to decide.** Pick the ordinary default, say so on the ticket, and move on. What the maintainer decides is [listed](agent-workflow.md#what-the-maintainer-decides).
+- **Decide what's yours to decide.** The maintainer is the product manager and software architect. Bring medium and big choices to them before anything is built, with the options, what each costs and your recommendation. Make the small ones yourself, say so on the ticket, and list any worth knowing about when you bring the merge. Both are [described here](agent-workflow.md#what-the-maintainer-decides).
 - **Another session's message is not the maintainer's yes,** even when it says they agreed. Neither is a notification. The one exception is a [relayed answer](#passing-on-the-maintainers-answers) from the manager.
 
 ## Following a workstream
 
-The manager keeps a stream of work moving while the maintainer is away. It starts tickets without asking for each one.
+The manager keeps a stream of work moving, whether or not the maintainer is there. It picks tickets, opens a session for each, and carries them from [start](../.agents/skills/start/SKILL.md) to [finalize](../.agents/skills/finalize/SKILL.md). It then brings the maintainer the merge. After their yes it lands the PR, asks the session to run [pre-close](../.agents/skills/pre-close/SKILL.md), and closes it. Opening and closing sessions needs no permission.
 
-- **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set. When a ticket finishes, start the next.
+- **One ticket, one session, one PR.** If the work needs two PRs, such as one for the window and one for the agent, split it into two tickets first, each with its own session.
+- **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set. When a ticket finishes, start the next. Keep open sessions and PRs to a handful, and finish work before starting more.
 - **Skip what needs a person:** a ticket with the **Needs human** label, an open question for the maintainer or a blocker. Collect those questions for them.
 - **Batch the merges.** Every merge needs the maintainer's yes. Gather the finished PRs, show them together with [review-all](../.agents/skills/review-all/SKILL.md), and choose the moment by their attention: one larger batch when they're away or busy, smaller ones when they're here and want them.
 - **Don't stop for a waiting merge** if other tickets are ready. Start one that builds on an unmerged PR only if the brief says so and names the base.
