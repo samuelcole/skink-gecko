@@ -489,7 +489,7 @@ class ChatPages {
 
   invoke(name, args, binding, signal, expectedEffect, observe) {
     const id = Services.uuid.generateUUID().toString();
-    if (expectedEffect && observe) {
+    if (observe) {
       this.observations.set(id, { expectedEffect, observe, record: this.record, signal });
     }
     return new Promise(resolve => {
@@ -921,9 +921,12 @@ class ChatPages {
             id, tool: name, input, revision: page.revision, expectedEffect,
           });
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
-          if (reply.ok && expectedEffect && this.observations.get(id) === watch && !watch.signal.aborted &&
-              this.host.selected() === b && page === this.record && SkinkAgent.page(b) === page &&
-              b.browsingContext.currentWindowGlobal === global) watch.observe(reply.observedEffect);
+          if (reply.ok && watch && this.observations.get(id) === watch && !watch.signal.aborted) {
+            if (watch.record === page && this.host.selected() === b && page === this.record &&
+                SkinkAgent.page(b) === page && b.browsingContext.currentWindowGlobal === global) {
+              watch.observe(reply.observedEffect, reply.playbackStarted);
+            } else watch.observe("unknown", null);
+          }
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
           this.running.delete(id);

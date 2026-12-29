@@ -457,7 +457,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         const media = playing[0];
         if (!media || media.seeking) {
           player = null;
-          return null;
+          return media ? null : "idle";
         }
         if (player === media && media.currentTime > time) return "mediaStarted";
         player = media;

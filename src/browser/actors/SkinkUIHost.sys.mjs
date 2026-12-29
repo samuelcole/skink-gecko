@@ -1342,9 +1342,12 @@ export function connect(window) {
         id, tool: rawName, input: asObject(args), version: version ?? null, expectedEffect,
       });
       if (signal.aborted) return { text: "Stopped", isError: true };
-      if (reply.ok && expectedEffect && panes.get(session)?.browser === browser &&
-          window.skinkPaneHost?.selected() === browser && browser.browsingContext?.currentWindowGlobal === global &&
-          SkinkAgent.page(browser) === record) observe?.(reply.observedEffect);
+      if (reply.ok && observe) {
+        if (panes.get(session)?.browser === browser && window.skinkPaneHost?.selected() === browser &&
+            browser.browsingContext?.currentWindowGlobal === global && SkinkAgent.page(browser) === record) {
+          observe(reply.observedEffect, reply.playbackStarted);
+        } else observe("unknown", null);
+      }
       // The reply is the page's own content: left as the page returned it,
       // same as this tool's equivalent in the old UI's renderer.
       return reply.ok ? { text: JSON.stringify(reply.result ?? null) }

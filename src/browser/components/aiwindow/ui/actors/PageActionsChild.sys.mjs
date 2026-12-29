@@ -260,21 +260,29 @@ export class PageActionsChild extends JSWindowActorChild {
       const ctx = Cu.waiveXrays(Cu.cloneInto({}, win));
       ctx.signal = ac.signal;
       const before = this.#revision;
-      let watch;
-      if (expectedEffect) {
-        try {
-          watch = this.manager.getActor("SkinkPage").watchSiteEffect(expectedEffect, version === undefined);
-        } catch {
-          // An observation is optional. Never substitute another action.
+      let media, target;
+      try {
+        const page = this.manager.getActor("SkinkPage");
+        media = page.watchSiteEffect("mediaStart");
+        if (expectedEffect && expectedEffect !== "mediaStart") {
+          target = page.watchSiteEffect(expectedEffect, version === undefined);
         }
+      } catch {
+        // An observation is optional. Never substitute another action.
       }
       const result = await (entry.legacy
         ? entry.execute(arg)
         : entry.execute.call(entry.self, arg, ctx));
       const value = JSON.parse(JSON.stringify(result ?? null));
-      if (!expectedEffect) return { ok: true, result: value };
-      const observedEffect = await this.#observe(watch, before, ac.signal);
-      return { ok: true, result: value, observedEffect };
+      // Without a proposal, sample at return. Only wait for a second
+      // sample if a player actually needs to be checked for advancement.
+      const [playback, ref] = await Promise.all([
+        this.#observe(media, before, ac.signal, expectedEffect === "mediaStart" ? 30 : 2),
+        this.#observe(target, before, ac.signal),
+      ]);
+      const playbackStarted = playback === "mediaStarted" ? true : playback === "idle" ? false : null;
+      const observedEffect = expectedEffect === "mediaStart" && playbackStarted ? "mediaStarted" : ref;
+      return { ok: true, result: value, playbackStarted, ...(expectedEffect && { observedEffect }) };
     } catch (e) {
       return { ok: false, error: String(e?.message ?? e).slice(0, 1024) };
     } finally {
@@ -282,15 +290,17 @@ export class PageActionsChild extends JSWindowActorChild {
     }
   }
 
-  async #observe(watch, revision, signal) {
+  async #observe(watch, revision, signal, samples = 30) {
     // Poll the browser state, never the site's tool. A transition is not
     // evidence that this call caused it or satisfied the person's request.
     try {
-      for (let i = 0; watch && i < 30; i++) {
+      for (let i = 0; watch && i < samples; i++) {
         if (signal.aborted || revision !== this.#revision) break;
         const result = watch();
-        if (result) return result;
-        await new Promise(resolve => setTimeout(resolve, 100));
+        if (result === "idle") {
+          if (samples === 2 || i === samples - 1) return result;
+        } else if (result) return result;
+        if (i + 1 < samples) await new Promise(resolve => setTimeout(resolve, 100));
       }
     } catch {
       // The document may have gone away.

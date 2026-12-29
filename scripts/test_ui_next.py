@@ -18369,6 +18369,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                   if (step === "move") document.getElementById("forecast").scrollIntoView();
                   if (step === "reset") window.scrollTo(0, 0);
                   if (step === "start") await document.querySelector("audio").play();
+                  if (step === "pause") document.querySelector("audio").pause();
                   return {count, gesture, date:"Wednesday", observedEffect:"mediaStarted"};
                 }});
             }</script>''')
@@ -18443,7 +18444,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.assertTrue(reply["ok"], reply)
                 self.assertEqual(reply["result"], dict(count=count, gesture=False, date="Wednesday", observedEffect="mediaStarted"))
                 self.assertEqual(reply.get("observedEffect"), observed, reply)
-        call("lookup", "read", None, None)
+            return reply
+        self.assertIs(call("lookup", "read", None, None)["playbackStarted"], False)
         call("go_to", "nothing", first, "unknown")  # already visible
         call("move", "nothing", later, "unknown")
         call("move", "nothing", "e99999", "unknown")
@@ -18456,6 +18458,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         call("play", "nothing", "mediaStart", "unknown")
         call("stream", "start", "mediaStart", "mediaStarted")
         call("play", "nothing", "mediaStart", "unknown")  # already playing
+        self.assertIsNone(call("move", "pause", None, None)["playbackStarted"])
+        self.assertIs(call("move", "start", None, None)["playbackStarted"], True)
 
     def test_offering_tools_never_breaks_a_page(self):
         """registerTool answers with a promise, as WebMCP's draft says, and

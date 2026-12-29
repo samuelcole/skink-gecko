@@ -242,14 +242,19 @@ async function handle(method, path, headers, body) {
           typeof proposed === "string" && /^e[0-9]{1,10}$/.test(proposed) ? proposed : null;
         // Only a browser host calls this closure. Neither the tool's content
         // nor a renderer-supplied structured result can certify an observation.
-        let observedEffect = "unknown";
-        const observe = value => { if (expected && value === expected) observedEffect = value; };
+        let observedEffect = "unknown", playbackStarted;
+        const observe = (value, playback) => {
+          if (expected && value === expected) observedEffect = value;
+          playbackStarted = typeof playback === "boolean" ? playback : null;
+        };
         const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
           msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
-          ...(expected && !result.isError && { _meta: { skink: { observedEffect } } }),
+          ...(!result.isError && (expected || playbackStarted !== undefined) && {
+            _meta: { skink: { ...(expected && { observedEffect }), playbackStarted } },
+          }),
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
             { structuredContent: structured }) });
       } finally {
