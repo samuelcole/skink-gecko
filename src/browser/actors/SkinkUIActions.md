@@ -76,6 +76,8 @@ the old UI doesn't have:
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.sites` | `after` (last origin, or `null`) | `{sites, more} \| null` | Sites with saved notes, even if learning is off. Each row has only the HTTPS origin and whether a search is known. `null` while the agent is starting. |
+| `settings.removeSite` | `origin` | nothing | Remove the agent’s saved notes for that exact origin. Already absent counts as success. Neither action is available to a page or model. |
 | `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
@@ -95,6 +97,14 @@ as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
 record before opening a page again. On retries only, the host adds
 `_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
 its address or contents. Neither flag grants sharing or page permission.
+While `skink.ui.siteLearning` is on, the host also says on every prompt whether
+its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
+anything but `false` keeps the agent from using or learning a site's guide.
+The result of opening, reading or outlining an `https` page then also carries the
+words in that page's own menus, at most 8,000 characters
+(`_meta.skink.navigation`, beside the result and never in its text). Menus in
+the page's header are left out, and all of them in a private window. The agent
+only compares them with the words in an address.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

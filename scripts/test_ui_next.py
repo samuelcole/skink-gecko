@@ -17685,7 +17685,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.screenshot(m, f"{name}-{width}-{'dark' if dark else 'light'}")
                 self.assertTrue(m.execute_script("""
                     const page = document.querySelector('[data-testid=settings]');
-                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,button,h2')].every(el => {
+                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,li h3,button,h2')].every(el => {
                       const r = document.createRange(); r.selectNodeContents(el);
                       const box = page.getBoundingClientRect(), text = r.getBoundingClientRect();
                       return !text.width || (text.left >= box.left - 1 && text.right <= box.right + 1 && el.scrollHeight <= el.clientHeight + 1);
@@ -17818,6 +17818,75 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", timeout=30)
         self.assertEqual(self.setting(m, "otari"), ["Not signed in", "", None], "and nothing untrue about Otari")
         self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
+
+    def test_settings_known_sites(self):
+        """Even with learning off, saved sites can be removed, one origin at a time."""
+        self.require_model()
+        m = self.run_app(ui_next=True, model=True, extra_prefs={
+            "skink.ui.siteGuides": False, "skink.ui.siteLearning": False,
+        })
+        self.wait_agent_ready(m)
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        hosts = ["fellsidebooks.example", "millbrook-council.example", "oldriverpots.example"]
+        for host in hosts:
+            (folder / f"https-{host}.json").write_text(json.dumps({
+                "version": 1, "site": f"https://{host}",
+                "searches": [{"path": "/catalog", "key": "q", "misses": 0, "checkedForOthers": False}],
+            }))
+        # One icon in Firefox's own database, two sites never visited. Nothing
+        # in this list should cause Firefox to visit any of them.
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            const url = 'https://fellsidebooks.example/';
+            const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+            canvas.width = canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#854436'; ctx.fillRect(0, 0, 16, 16);
+            PlacesUtils.history.insert({url, visits: [{}]}).then(() => PlacesUtils.favicons.setFaviconForPage(
+              Services.io.newURI(url), Services.io.newURI(url + 'favicon.ico'), Services.io.newURI(canvas.toDataURL())
+            )).then(() => done('ok'), e => done(String(e)));"""), 'ok')
+        m.execute_script("""
+            window.siteRequests = [];
+            window.observeSites = channel => {
+              const uri = channel.QueryInterface(Ci.nsIHttpChannel).URI;
+              if (uri.host.endsWith('.example')) window.siteRequests.push(uri.spec);
+            };
+            Services.obs.addObserver(window.observeSites, 'http-on-modify-request');""")
+        self.open_settings(m)
+        show = '[data-testid=settings-sites] button'
+        self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', script_args=[show]), 'Sites Skink knows')
+        self.assertEqual(self.setting(m, 'sites')[0], 'See which sites Skink has saved notes about.')
+        self.real_type(m, show, Keys.ENTER)
+        names = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=known-site] h3")].map(el => el.textContent)')
+        self.wait(lambda: names() == hosts, 'the three saved sites')
+        self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
+        self.assertNotIn('/catalog', m.execute_script('return document.querySelector("[data-testid=settings]").innerText'))
+        self.wait(lambda: m.execute_script('''
+            const icons = [...document.querySelectorAll('[data-testid=known-site] img')];
+            return icons.length === 3 && icons.every(icon => icon.src.startsWith('page-icon:') && icon.naturalWidth);
+        '''), 'saved icon and local fallbacks')
+        self.memory_list_pictures(m, 'known-sites')
+        m.execute_script('window.browsingContext.textZoom = 1.5')
+        self.memory_list_pictures(m, 'known-sites-large')
+        m.execute_script('window.browsingContext.textZoom = 1')
+        self.assertEqual(m.execute_script("""
+            Services.obs.removeObserver(window.observeSites, 'http-on-modify-request');
+            return window.siteRequests;"""), [])
+        for host in hosts:
+            self.real_type(m, '[data-testid=known-site] button', Keys.ENTER)
+            self.wait(lambda: host not in names(), 'site to leave the list')
+            self.assertFalse((folder / f"https-{host}.json").exists())
+            target = '[data-testid=known-site] button' if names() else '[data-testid=settings-back]'
+            focus = m.execute_script('''
+                const active = document.activeElement;
+                return [active === document.querySelector(arguments[0]), active?.localName,
+                        active?.dataset.testid, active?.getAttribute('aria-label')];
+            ''', script_args=[target])
+            self.assertTrue(focus[0], f'focus after removing {host}: expected {target}, got {focus}')
+        self.real_click(m, '[data-testid=settings-back]')
+        self.wait(lambda: m.execute_script('return !document.querySelector(arguments[0]) && !!document.querySelector("[data-testid=settings-ai]")', script_args=[show]), 'no sites line when empty')
 
     def test_settings_default_browser(self):
         """What the system says, asked again when the window gets the keyboard back. The system's own setting is never touched here."""
