@@ -3547,8 +3547,12 @@ class UINext(unittest.TestCase):
 
     def test_page_back(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "a.html").write_text('<!doctype html><a href="b.html" style="display:block;height:100vh">Next</a>')
-        (folder / "b.html").write_text('<!doctype html><title>Second</title>Second')
+        (folder / "a.html").write_text('<!doctype html><title>First</title>First')
+        (folder / "b.html").write_text('''<!doctype html><title>Second</title>Second<script>
+            addEventListener("keydown", e => {
+                if (document.body.dataset.keep && e.key === "[") { e.preventDefault(); document.title = "Kept"; }
+            });
+        </script>''')
         site = self.pages_server(folder).rstrip("/")
         a, b = (f"{site}/{name}.html" for name in "ab")
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
@@ -3560,13 +3564,10 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", a + Keys.ENTER)
         self.wait(lambda: at() == a, "first page")
         time.sleep(0.6)
-        first = enabled()
-        m.execute_script("""
-            const r = window.skinkPaneHost.selected().getBoundingClientRect();
-            for (const type of ['mousedown', 'mouseup'])
-                window.synthesizeMouseEvent(type, r.left + 50, r.top + 50, {button: 0, clickCount: 1}, {});
-        """)
-        self.wait(lambda: at() == b and m.execute_script("return window.skinkPaneHost.selected().canGoBack"), "second page")
+        self.assertIs(enabled(), False, "Back is present but disabled on the first page")
+        # No interaction in the first page, as when Skink opens the second.
+        self.real_type(m, "[data-testid=add-input]", b + Keys.ENTER)
+        self.wait(lambda: at() == b, "second page")
 
         def shortcut(forward):
             m.execute_script("""
@@ -3577,14 +3578,23 @@ class UINext(unittest.TestCase):
                 tip.keydown(mod); tip.keydown(key); tip.keyup(key); tip.keyup(mod);
             """, ["Meta" if MAC else "Control", forward])
 
-        self.assertIs(first, False, "Back is present but disabled on the first page")
+        with self.subTest("untouched first page"):
+            self.wait(enabled, "Back to an untouched page")
+        with self.subTest("editor keeps its shortcut"):
+            tab = m.execute_script("const b = window.skinkPaneHost.selected(); b.focus(); return String(b.browserId)")
+            self.ui_in_pane(m, tab, "document.body.dataset.keep = 'yes'")
+            shortcut(False)
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Kept", "page to keep the key")
+            self.assertEqual(at(), b)
+            self.ui_in_pane(m, tab, "delete document.body.dataset.keep")
         for width in (1200, 390):
-            m.set_window_rect(width=width, height=800)
+            self.look(m, width, 800, dark=width == 390)
             self.wait(enabled, "Back is available")
             time.sleep(0.5)
             self.screenshot(m, f"page-back-{width}")
             self.real_click(m, back)
             self.wait(lambda: at() == a and enabled() is False, "Back with the mouse")
+            self.screenshot(m, f"page-back-{width}-disabled")
             self.assertEqual(m.execute_script('''
                 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
                 return SkinkAgent.uses.get(window.skinkPaneHost.selected().skinkTask)?.input;
@@ -19960,7 +19970,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         # Control: a press on the page does interrupt the next open. One
         # hand-back should finish it. Use the server's uncached page so a
         # second open can't hide behind the browser cache.
-        (folder / "slow.html").write_text("<!doctype html><title>Row</title><h1>Row three</h1>")
+        (folder / "slow.html").write_text('<!doctype html><title>Row</title><h1><a href="seats.html" style="display:block">Row three</a></h1>')
         self.slow.set()
         row = base + "/slow.html"
         ready.clear()
@@ -19984,6 +19994,27 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: idle() and showing() == row, "the interrupted open to finish", timeout=30)
         self.assertEqual(len(self.slow_requests), 1)
         self.assertFalse(offered())
+
+        # Follow a link, then go Back while Skink has that page. Its next
+        # open must wait, just as it did for the press on the page itself.
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ['mousedown', 'mouseup'])
+                window.synthesizeMouseEvent(type, r.left + 50, r.top + 35, {button: 0, clickCount: 1}, {});
+        """)
+        self.wait(lambda: showing() == seats, "the seats link")
+        ready.clear()
+        proceed.clear()
+        server.script = [("webpane_point", {"text": "Seats"}), next_page(base + "/times.html"), "Stopped."]
+        self.real_type(m, "[data-testid=composer-input]", "Find seats and times." + Keys.ENTER)
+        self.wait(ready.is_set, "the next open after pointing", timeout=30)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "skink")
+        self.real_click(m, "[data-testid=page-back]")
+        self.wait(lambda: showing() == row, "Back to the row")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "you")
+        proceed.set()
+        self.wait(lambda: idle() and offered(), "hand-back after Back", timeout=30)
+        self.assertEqual(showing(), row)
 
     def test_an_online_model_uses_a_sites_own_tool(self):
         """Otari is offered the open page's own tool, marked as the site's words. Each use waits for a yes: one that's
