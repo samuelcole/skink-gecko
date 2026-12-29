@@ -572,14 +572,21 @@ export function connect(window) {
   // One write at a time for each item, so a page that keeps changing its
   // address can't pile them up. The last one always gets its turn, with the
   // next agent if this one is gone.
-  function saveAddress(record) {
+  function saveAddress(record, retry = true) {
     const { item, want } = record;
     if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
     const id = "skink-page-" + Services.uuid.generateUUID();
     record.busy = true;
     saving.set(id, { record, page: want });
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
-      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {});
+      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {
+      if (!saving.delete(id)) return; // already answered or disconnected
+      record.busy = false;
+      // No reply will come. Give a newer address its turn, or try this
+      // one just once more. A later navigation or reconnect can try again.
+      if (record.want !== want) saveAddress(record);
+      else if (retry) saveAddress(record, false);
+    });
   }
 
   function addressSaved(reply) {
