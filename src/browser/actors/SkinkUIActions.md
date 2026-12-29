@@ -477,8 +477,9 @@ replaced or refused, ends only what uses it (`endAccount`): its running tasks,
 which say why, and the open questions about it. The agent is sent
 `_skink/leave` (`{api, account}`, no key), which also drops what that account's
 AI hadn't been asked to save yet. Other tasks and the agent go on. A sign-out does
-this only once it has worked: one that fails changes nothing. Until then nothing
-more is sent with a ChatGPT account. If the agent
+this only once it has worked: one that fails ends no task and drops nothing.
+Until then no new request is sent with a ChatGPT account, so a task that needs
+one meanwhile fails. If the agent
 can't do it, it's closed. If the account was the AI for new messages, those stay
 on this computer and the window asks where Skink's AI should run. With the
 setting off, the agent is closed as before.

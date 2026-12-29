@@ -18889,6 +18889,42 @@ sys.exit(proc.wait())
         self.assertIn("ChatGPT", self.row(m, "ann")["status"], "ann doesn't say why")
         self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_signing_out_again_ends_the_tasks_left_here(self):
+        """ChatGPT was signed out of elsewhere while its answer came in here, and
+        Settings still offers Sign out. That ends the task too."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed", 30)
+        finishes = self.local_beside(m)
+        self.judging_chatgpt(m)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+        m.execute_script("""
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            fixture.mode = "stream";
+        """)
+        self.run_item(m, "say ann")
+        self.wait(lambda: m.execute_script("return window.sent > 0"), "ChatGPT to have it", 30)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        m.execute_async_script("""
+            const [done] = arguments;
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.accounts().then(all => ChatGPT.signOut(all.find(a => a.active).id)).then(() => done());
+        """)
+        time.sleep(1)
+        self.assertTrue(self.at_work(m, "say ann"), "it ended before Sign out was pressed here")
+        self.assertEqual(self.setting(m, "chatgpt")[2], "Sign out")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: not self.at_work(m, "say ann"), "ann to end", 15)
+        sent = m.execute_script("return window.sent")
+        finishes()
+        self.assertIn("ChatGPT", self.row(m, "ann")["status"], "ann doesn't say why")
+        self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
+
     def test_only_the_task_that_lost_its_ai_ends(self):
         """Two tasks at work. One reads its page, for a look, and meanwhile its
         AI turns out to store what it's sent. That task ends, can go on after a

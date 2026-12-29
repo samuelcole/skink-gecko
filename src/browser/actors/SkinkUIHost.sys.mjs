@@ -2902,9 +2902,11 @@ export function connect(window) {
     } else if (account) {
       outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
       // The agent goes on if another provider is the one in use.
-      if (several) endAccount({ provider, account: id }, "gone");
-      else endChatGPT(id);
+      if (!several) endChatGPT(id);
     }
+    // Also if it was signed out of already, as in another window: a task here
+    // can still be using it. Otari's have ended by now (watchSignIns).
+    if (several && provider === "ChatGPT") endAccount({ provider, account: id }, "gone");
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {
