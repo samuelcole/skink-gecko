@@ -63,9 +63,6 @@ const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
 const PAGE_ANSWER_MS = 10000;
 const MAX_MENUS = 8000;
-// A cookie named like a sign-in, that a page's script can't read or that goes
-// only over https: a sign the person is signed in, as in Goose.
-const SIGN_IN_COOKIE = /sess|sid|auth|token|login|logged|jwt|remember|account|user_?id/i;
 const PAGE_IN_USE = "The user is using the page. Don't act on it; tell the user what you would do and wait.";
 // One download, whichever window asks. The service's folder is this release's
 // own, so an update needs a new one.
@@ -1493,18 +1490,13 @@ export function connect(window) {
 
   // The words in the menus of the page a result came from, so that the agent
   // can tell the site's words from the person's in an address it learns. It
-  // only compares them: they're never saved, logged or shown to the AI. Nothing
-  // where the person looks signed in, since a menu can have their name.
+  // only compares them: they're never saved, logged or shown to the AI.
   async function siteMenus(global, signal) {
     if (!global || !learnsSites() || isPrivate()) return "";
-    const principal = global.documentPrincipal;
-    if (principal?.scheme !== "https") return "";
-    const signedIn = () => Services.cookies.getCookiesFromHost(principal.host, principal.originAttributes)
-      .some(cookie => SIGN_IN_COOKIE.test(cookie.name) && (cookie.isHttpOnly || cookie.isSecure));
+    if (global.documentPrincipal?.scheme !== "https") return "";
     try {
-      if (signedIn()) return "";
       const text = await askPage(global, "Skink:Menus", { most: MAX_MENUS }, signal, 1000);
-      return typeof text === "string" && !signedIn() && learnsSites() ? text : "";
+      return typeof text === "string" && learnsSites() ? text : "";
     } catch {
       return "";
     }
