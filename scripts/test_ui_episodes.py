@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from test_ui_next import SCRIPTED_AGENT, executable, take_option
-from test_ui_searches import UISearches, SITES
+from test_ui_searches import UISearches, SITES, Shops
 
 
 AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
@@ -37,6 +37,17 @@ AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
 
 
 class Episodes(UISearches):
+    def public_shop(self, m):
+        # The fixture uses a reserved suffix. Treat just the bookshop as a
+        # public site; keep the real local-address checks for everything else.
+        m.execute_script('''Cc['@mozilla.org/security/certoverride;1'].getService(Ci.nsICertOverrideService)
+            .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true);
+            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+            const local = SkinkAgent.localAddresses, original = local.onlyLocal.bind(local);
+            local.onlyLocal = uri => uri.asciiHost === 'books.example' ? false : original(uri);
+            const resolves = local.resolvesHere.bind(local);
+            local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
+
     def shop(self, memory='installed', enabled=True):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
@@ -52,8 +63,7 @@ class Episodes(UISearches):
             'skink.ui.siteLearning': True,
             'skink.test.episodeIdleMs': 300,
         })
-        m.execute_script('''Cc['@mozilla.org/security/certoverride;1'].getService(Ci.nsICertOverrideService)
-            .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true)''')
+        self.public_shop(m)
         self.wait_agent_ready(m)
         self.wait_memory(m, {'offline': 'start', 'pending': 'checking'}.get(memory, 'installed'))
         self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + '/'}]], same_task=False)
@@ -85,10 +95,7 @@ class Episodes(UISearches):
             **self.shop_prefs(), 'skink.ui.siteEpisodes': True, 'skink.ui.siteGuides': True,
             'skink.ui.siteLearning': True, 'skink.test.episodeIdleMs': 300,
         })
-        m.execute_script('''Cc['@mozilla.org/security/certoverride;1'].getService(Ci.nsICertOverrideService)
-            .setDisableAllSecurityChecksAndLetAttackersInterceptMyData(true);
-            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
-            SkinkAgent.localAddresses.resolvesHere = async () => false;''')
+        self.public_shop(m)
         self.wait_agent_ready(m)
         self.wait_memory(m, 'installed')
         url = 'https://books.example/'
@@ -98,7 +105,13 @@ class Episodes(UISearches):
             return json.loads(guide.read_text()).get('guide', {}).get('workflows', []) if guide.exists() else []
 
         def ask(words, *calls):
-            self.run_item(m, words + (' CALL ' + json.dumps(calls) if calls else ''))
+            # TELL echoes the last tool result, not the initial prompt. Keep
+            # the hostname out of the question so the guide is supplied on
+            # open instead of up front. JSON decoding restores the same URL.
+            script = json.dumps(calls)
+            if words.startswith('TELL '):
+                script = script.replace('books.example', r'books\u002eexample')
+            self.run_item(m, words + (' CALL ' + script if calls else ''))
             def answer():
                 return m.execute_script('''
                     const view = document.querySelector('[data-testid=conversation]');
@@ -140,7 +153,7 @@ class Episodes(UISearches):
           window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage')
             .sendQuery('Skink:Outline', {}).then(done, e => done({outline:String(e)}));''')['outline']
         with self.subTest(outcome='next task sees the hand steps'):
-            shown = ask('TELL me about https://books.example/', opening)
+            shown = ask('TELL me about the shop.', opening)
             self.assertIn('Opened books.example', shown)
             self.assertIn('by hand', shown)
             self.assertIn('Search', shown)
@@ -157,6 +170,44 @@ class Episodes(UISearches):
             self.wait(lambda: workflows() and workflows()[0]['x-skink']['runs'] == 2, 'a repeat', timeout=5)
             one, = workflows()
             self.assertTrue(one['x-skink']['browsed'])
+
+    def check_echo(self, navigate):
+        original = Shops.do_GET
+
+        def get(handler):
+            if handler.path == '/quillfeather':
+                handler.answer(200, '''<button id=next onclick="this.textContent='Advanced'">Clear quillfeather</button>''')
+            else:
+                original(handler)
+
+        self.enterContext(mock.patch.object(Shops, 'do_GET', get))
+        m = self.shop()
+        self.in_page(m, '#go', '''(() => {
+            box.form.onsubmit = e => {
+              e.preventDefault(); const url = '/' + document.querySelector('#box').value;
+              if (NAVIGATE) location.assign(url);
+              else { history.replaceState(null, '', url); document.title = 'answer'; }
+            }; return true;
+        })()'''.replace('NAVIGATE', str(navigate).lower()))
+        self.click_page(m, '#box')
+        self.press(m, *self.words)
+        self.wait(lambda: self.value(m, '#box') == self.words, 'search typed')
+        self.click_page(m, '#go')
+        self.wait(lambda: self.title(m) == 'answer', 'search result')
+        self.wait(self.episodes, 'positive control: original search learned', timeout=4)
+        self.assertEqual([s['do'] for s in self.episodes()[0]['steps']], ['open', 'type', 'click'])
+        time.sleep(1)
+        self.click_page(m, '#next')
+        self.wait(lambda: self.in_page(m, '#next', 'box.textContent') == 'Advanced', 'clicked result')
+        time.sleep(1)
+        self.assertEqual(len(self.episodes()), 1, self.episodes())
+        self.assertNotIn(self.words, str(self.episodes()).lower())
+
+    def test_navigated_echo(self):
+        self.check_echo(True)
+
+    def test_history_echo(self):
+        self.check_echo(False)
 
     def test_private_search_stays_in_page(self):
         self.check_private_search(self.shop())
