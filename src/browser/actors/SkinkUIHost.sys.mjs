@@ -610,6 +610,9 @@ export function connect(window) {
     const { item, want, close } = record;
     if (!item || record.busy || close?.timer || (!close && (want === undefined || want === record.saved))) return;
     if (!proc) return retryClose(record, close);
+    // The agent has withdrawn what was left by then, and may be leaving
+    // something newer. Told again now, it would withdraw that too.
+    if (close?.byPerson && close.refusedBy === proc && addresses.get(turn?.session) === record) return;
     const page = close ? null : want;
     record.busy = true;
     const id = "skink-page-" + Services.uuid.generateUUID();
@@ -645,7 +648,8 @@ export function connect(window) {
     record.busy = false;
     if (close && record.close === close) {
       if (reply.error) {
-        close.refused = true;
+        // With its list unreadable it never got as far as withdrawing anything.
+        if (reply.error.data?.reason !== "items_unreadable") close.refusedBy = proc;
         return retryClose(record, close);
       }
       delete record.close;
@@ -1224,7 +1228,9 @@ export function connect(window) {
 
   function endTurn() {
     if (turn) showAsked(turn.session); // a question nobody answered in time
+    const closed = addresses.get(turn?.session);
     turn = null;
+    if (closed?.close) saveAddress(closed);
     window.skinkPaneHost?.checkClose?.();
     window.skinkPaneHost?.noneComing();
     tellHolder();
@@ -1669,22 +1675,20 @@ export function connect(window) {
           if (parsed.method === "_skink/task" && turn && parsed.params?.sessionId === turn.session) {
             turn.waiting = parsed.params.task?.waiting?.requestId; // the question it waits on now, if any
           }
-          // What's left now took the place of anything left before that close,
-          // so once it's saved it's only about the address.
-          // That goes for a close during this turn as well: once the agent has
-          // refused to save it, it withdraws what was left until then itself.
+          // An agent that refused to save the person's close has withdrawn what
+          // was left until then, so what a turn leaves after that is newer, and
+          // the close is only about the address from here on. Otherwise the
+          // offer can be the old one: a look and the conversation opening only
+          // repeat it, and the agent may not know yet that they closed the page.
           const said = parsed.params?.update?._meta?.skink, about = parsed.params?.sessionId;
           const unsaved = said?.handBack && addresses.get(about)?.close;
-          if (unsaved && about === turn?.session && !turn.looks && (unsaved === turn.unsaved || unsaved.refused)) {
-            unsaved.own = unsaved.byPerson = false;
-          }
-          // A look, or the conversation opening, only repeats one from before
-          // it. The agent may not know yet that they closed the page.
-          if (unsaved?.byPerson &&
-              ((turn?.looks && turn.session === about) ||
-               (pendingRegistry?.method === "session/load" && pendingRegistry.knownSessionId === about))) {
-            delete said.handBack;
-            text = JSON.stringify(parsed);
+          if (unsaved?.byPerson) {
+            if (about === turn?.session && !turn.looks && unsaved.refusedBy === procRef) {
+              unsaved.own = unsaved.byPerson = false;
+            } else {
+              delete said.handBack;
+              text = JSON.stringify(parsed);
+            }
           }
           if (parsed.method !== undefined) {
             if (parsed.id != null) {
@@ -1995,7 +1999,7 @@ export function connect(window) {
     const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion,
       // A look leaves no offer of its own: it repeats the last.
-      looks: params._meta.skinkLook === true, unsaved: addresses.get(params.sessionId)?.close };
+      looks: params._meta.skinkLook === true };
     delete params.closeVersion; // local to this window, not an agent field
     tellHolder();
     const { choice } = params;

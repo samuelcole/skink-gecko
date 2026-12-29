@@ -494,7 +494,8 @@ while True:
                 assert set(p) == {"id", "action", "page", "closedPage"} and p["page"] is None
                 with open(data + "/close-attempts", "a") as f: f.write("x")
                 if os.path.exists(data + "/fail-close") and os.stat(data + "/close-attempts").st_size <= int(open(data + "/fail-close").read()):
-                    out(id=m["id"], error={"code": -32603, "message": "save failed"})
+                    out(id=m["id"], error={"code": -32603, "message": "save failed",
+                        **({"data": {"reason": "items_unreadable"}} if os.path.exists(data + "/unreadable") else {})})
                     continue
             found[0].update({k: v for k, v in p.items() if k not in ("action", "id", "closedPage")})
         if "action" in p:
@@ -7266,9 +7267,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (saved() or "").endswith("?later"), "the next page to be saved", 5)
         self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
 
-    def test_close_page_saved_late_keeps_an_offer_from_the_same_turn(self):
-        """Closed while Skink works, and refused: what it leaves after that is newer than the close."""
+    def close_during_a_turn(self, tries, unreadable=False):
+        """Closed while Skink works, and not saved. Then the turn ends with an offer."""
         m = self.start_close_page()
+        if unreadable:
+            (self.data_root / "unreadable").touch()
         self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page"), "its page to be saved")
         (self.data_root / "go").unlink()
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
@@ -7276,12 +7279,33 @@ class UINext(unittest.TestCase):
         (self.data_root / "fail-close").write_text("99")
         self.real_click(m, "[data-testid=close-page]")
         attempts = self.data_root / "close-attempts"
-        self.wait(lambda: attempts.exists() and attempts.stat().st_size == 4, "close save retries", 8)
+        self.wait(lambda: attempts.exists() and attempts.stat().st_size == tries, "the close to be told", 8)
+        time.sleep(3)  # longer than all the retries take
+        self.assertEqual(attempts.stat().st_size, tries, "told while Skink works")
         (self.data_root / "offer").touch()
         (self.data_root / "go").touch()
         self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "slow", "its answer", 20)
-        time.sleep(2)  # the list is read again as a turn ends
-        self.assertEqual(attempts.stat().st_size, 4, "the old close was told as if it were about the newer offer")
+        time.sleep(3)  # the list is read again as a turn ends
+        return m, attempts
+
+    def test_close_page_saved_late_keeps_an_offer_from_the_same_turn(self):
+        """The agent withdrew what was there when it refused to save the close,
+        so what it leaves after that is newer. Telling it again while it still
+        works could withdraw the newer one."""
+        m, attempts = self.close_during_a_turn(1)
+        self.assertEqual(attempts.stat().st_size, 1, "the old close was told as if it were about the newer offer")
+
+    def test_close_page_never_taken_still_withdraws(self):
+        """With its list unreadable the agent withdrew nothing, so an offer can be the old one."""
+        m, attempts = self.close_during_a_turn(4, unreadable=True)
+        url = json.loads((self.data_root / "items.json").read_text())[0]["page"]
+        told = attempts.stat().st_size
+        (self.data_root / "offer").unlink()
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=composer-input]", "open " + url + "?next" + Keys.ENTER)
+        self.wait(lambda: (json.loads((self.data_root / "items.json").read_text())[0].get("page") or "").endswith("?next"), "the next page to be saved", 20)
+        self.assertGreater(attempts.stat().st_size, told, "the person's own close was never told")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "the old offer is back")
 
     def test_close_page_saved_late_after_a_look(self):
         """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""
