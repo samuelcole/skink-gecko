@@ -553,8 +553,10 @@ const CLOSE_NOT_SAVED = "This page may open again when you restart Skink.";
 const host = {
   closePage,
   closeNotSaved(task) {
-    notices.add({ task, name: CLOSE_NOT_SAVED, text: "", failed: true });
+    notices.withdraw(task, CLOSE_NOT_SAVED);
+    notices.add({ task, name: CLOSE_NOT_SAVED, text: "", failed: true, onlyThere: true });
   },
+  closeSaved(task) { notices.withdraw(task, CLOSE_NOT_SAVED); },
   // Invalidate both a queued instruction and any frame answers already in
   // flight. The user can resume using a page without replacing its document.
   pageUsed(browser) {

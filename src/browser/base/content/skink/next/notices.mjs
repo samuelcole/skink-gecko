@@ -36,7 +36,7 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   let notices = []; // oldest first
   // Tasks that are gone from the window. Their lines show wherever the person is.
   const closed = new Set();
-  const here = n => n.task === undefined || n.task === viewing() || closed.has(n.task);
+  const here = n => n.task === undefined || n.task === viewing() || (closed.has(n.task) && !n.onlyThere);
 
   // A site picks its file names, so one can't reorder the words around it.
   const wordsFor = n => [html("bdi", n.name), ` ${n.text}${n.more ? ` Then ${n.more} more failed.` : ""}`];
@@ -99,7 +99,8 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   window.addEventListener("activate", () => update(true));
   window.addEventListener("deactivate", () => update(false));
 
-  function add({ task, name, text, failed = false }) {
+  /** onlyThere: it's about what's on show with its task, so it's never shown anywhere else. */
+  function add({ task, name, text, failed = false, onlyThere = false }) {
     const own = notices.filter(n => n.task === task);
     const failures = own.filter(n => n.failed);
     if (failed && failures.length >= MAX_FAILURES) {
@@ -114,7 +115,7 @@ export function createNotices({ viewing, focusPage, paneOf }) {
         leave(old);
       }
     }
-    notices.push({ task, name, text, failed });
+    notices.push({ task, name, text, failed, onlyThere });
     update();
   }
 
@@ -162,6 +163,10 @@ export function createNotices({ viewing, focusPage, paneOf }) {
 
   return {
     add,
+    /** Takes back a line that's no longer true. */
+    withdraw(task, name) {
+      for (const n of notices.filter(n => n.task === task && n.name === name)) leave(n);
+    },
     downloadsIdle: () => watching && !active.size,
     /** Lines from the pages beside the list become the task's own, as those pages do. */
     adopt(from, task) {

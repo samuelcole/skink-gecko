@@ -4318,10 +4318,10 @@ class UINext(unittest.TestCase):
 
         def check_hint(where):
             for zoom in (1, 1.5, 2):
-                check(where, zoom, 56)
+                check(where, zoom, 73)  # the reply is under Back and Close page
             # At 320px the hint can take three lines.
             self.look(m, 320, 800)
-            check(where, 2, 56, 320)
+            check(where, 2, 73, 320)
             self.look(m, 390, 800)
 
         for zoom in (1, 1.5, 2):
@@ -4340,7 +4340,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the bar to open again")
         for zoom in (1, 1.5, 2):
-            check("open with a draft", zoom, 56)
+            check("open with a draft", zoom, 73)
         m.execute_script("window.browsingContext.textZoom = 1")
         (self.data_root / "go").unlink()  # Skink works until it's back
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
@@ -7607,6 +7607,35 @@ class UINext(unittest.TestCase):
         """)
         self.wait(lambda: url not in pages(), "it to be put away", 5)
         self.assertEqual(items()[0]["page"], url)
+
+    def test_close_page_warning_goes_once_saved(self):
+        """Saved after all, the warning isn't true any more."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        warned = lambda: m.execute_script("return document.querySelector('#notices .notice:not([leaving]) span')?.textContent.trim() ?? null")
+        self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
+        after = items()[0]["page"] + "?next"
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=composer-input]", "open " + after + Keys.ENTER)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: items()[0]["page"] == after, "both to be saved", 20)
+        self.wait(lambda: warned() is None, "the warning to go", 5)
+
+    def test_close_page_warning_leaves_with_its_task(self):
+        """It says "this page", so with the task completed it isn't shown over another one."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        warned = lambda: m.execute_script("return document.querySelector('#notices .notice:not([leaving]) span')?.textContent.trim() ?? null")
+        self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        self.run_item(m, "say two")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        time.sleep(0.5)
+        self.assertIsNone(warned(), "its warning is over another task")
+        self.find_completed(m, "item-open")
+        self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning, back with its task", 10)
 
     def test_close_page_warns_only_over_its_own_task(self):
         """Put back on the list while you're at another task, it waits until you open it."""

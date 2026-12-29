@@ -658,6 +658,8 @@ export function connect(window) {
         return retryClose(record, close);
       }
       delete record.close;
+      const at = [...addresses].find(([, other]) => other === record);
+      if (at) window.skinkPaneHost?.closeSaved(at[0]);
     }
     if (!reply.error) {
       record.saved = page;
