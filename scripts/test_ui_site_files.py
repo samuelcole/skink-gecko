@@ -266,8 +266,11 @@ class UISiteFiles(UIPages):
 
         ask("tools/list")
         # The app answers on its main thread, which Marionette isn't holding here.
-        return [ask("tools/call", name=tool, arguments=args) for tool, args in (
+        told = [ask("tools/call", name=tool, arguments=args) for tool, args in (
             ("webpane_open", dict(url=f"https://{name}.example/openings")), ("webpane_read", {}), ("webpane_snapshot", {}))]
+        # And what it answers the agent that asks for the open site's guide.
+        self.guide = ask("skink/site_file", origin=f"https://{name}.example", path="/llms.txt").get("text")
+        return told
 
     def menus(self, results):
         for result in results:
@@ -279,6 +282,7 @@ class UISiteFiles(UIPages):
         for name in ("menus", "member"): # signed out, and signed in
             with self.subTest(name):
                 self.assertEqual(self.menus(self.results(m, name)), ["Home Openings Marlowe\nCatalogue"] * 3)
+                self.assertEqual(self.guide, GUIDE)
         with self.subTest("turned off"):
             m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
             self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
@@ -286,8 +290,12 @@ class UISiteFiles(UIPages):
     def test_nothing_is_learned_with_several_tasks_on(self):
         """Beside several tasks Skink doesn't learn from sites yet."""
         m = self.start(several=True)
-        self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
-        self.assertEqual(self.files("plain"), [])
+        results = self.results(m, "menus")
+        with self.subTest("menus"):
+            self.assertEqual(self.menus(results), [None] * 3)
+        with self.subTest("guide"):
+            self.assertIsNone(self.guide)
+            self.assertNotIn("/llms.txt", [path for _, path, _ in Sites.asked])
 
     def test_no_menus_when_learning_was_never_on(self):
         self.assertEqual(self.menus(self.results(self.start(on=False), "menus")), [None] * 3)

@@ -118,8 +118,9 @@ words in that page's own menus, at most 8,000 characters
 (`_meta.skink.navigation`, beside the result and never in its text). Menus in
 the page's header are left out, and all of them in a private window. The agent
 only compares them with the words in an address. With
-`skink.tasks.several` on the host does none of this, and fetches no guide:
-Skink doesn't learn from sites beside several tasks yet.
+`skink.tasks.several` on, the host acts as if `skink.ui.siteLearning` were off:
+it does none of this, and fetches no site's guide. `skink.ui.siteGuides` still
+works there.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
