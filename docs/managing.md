@@ -6,7 +6,7 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## The job
 
-- **Give each session one ticket, then close it.** A session kept for days sends its whole history with every request. On one measured afternoon, that history was about 88% of all usage. New work gets a ticket and a fresh session.
+- **Give each session one ticket and wait for pre-close.** A session kept for days sends its whole history with every request. On one measured afternoon, that history was about 88% of all usage. New work gets a ticket and a fresh session.
 - **Be the only session that lasts,** and end too, once someone else can take over from what you've written down.
 - **Send work out.** Read results, decide, and write. If you're deep in one bug, open a session for it.
 - **Decide what's yours to decide.** Pick the ordinary default, say so on the ticket, and move on. What the maintainer decides is [listed](agent-workflow.md#what-the-maintainer-decides).
@@ -45,11 +45,11 @@ Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything long
 - what it may use: builds, app runs, a real model, money, helpers
 - when to stop, whatever is left
 - that questions for the maintainer go on the ticket. A question on a session's own screen stops it until someone finds the tab
-- to commit after each step, hand over on the ticket, release its claim and close
+- to commit after each step, hand over on the ticket and stay open until pre-close succeeds
 
 ## Closing a session
 
-The manager closes finished ticket tabs without asking again. Keep them open for review until the ticket session has run [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear. Check for later activity. An idle tab, a renamed tab or a message saying the work is done is insufficient on its own.
+The manager closes finished ticket tabs without asking again. Keep them open for review until the ticket session has run [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear. Match the evidence to this session and all its tickets. Later work or mail requires fresh pre-close evidence. Immediately before closing, independently repeat the skill's GitHub gate across all its repos, including PRs transferred elsewhere. Leave the session open on any open PR, missing evidence or uncertainty. Never substitute manager cleanup for worker pre-close. An idle tab, a renamed tab or a message saying the work is done is insufficient on its own.
 
 The test: could someone who has only the ticket carry on? Before closing a tab, read the handover and check that it has:
 
@@ -61,7 +61,7 @@ The test: could someone who has only the ticket carry on? Before closing a tab, 
 
 Check the tab's name against its ID right before you close it: names and positions change. Leave the maintainer's own tabs alone. Closing a session never merges or deletes its work. A dialog that's open in a session is for the maintainer: explain it to them in plain words, with a recommendation, and don't answer it yourself.
 
-Confirm the worker is idle and the pane has no pending question, dialog or unsent input. Leave it open if anything is unclear. For [Fleet workers](../.agents/skills/start-session/fleet.md#managing-tickets), use the manager's `close` command. Check that the intended tab disappeared.
+Confirm the worker is idle and the pane has no pending question, dialog or unsent input. Leave it open if anything is unclear. For [Fleet workers](../.agents/skills/start-session/fleet.md#managing-tickets), also require the worker's current `pre-closed` marker on versions supporting Rex Fleet #32, then use the manager's `close` command. Never bypass a refusal by closing the pane directly. Check that the intended tab disappeared.
 
 ## Reading results
 
@@ -76,6 +76,8 @@ Most wrong reports came from trusting a summary. Before you pass something on:
 - **Count what ran.** "Passed" can mean two of eight cases.
 - **Check a reviewer's key claim in the code yourself** if a release or a promise to users depends on it. Say what a review didn't reach: reviewers often stop early.
 - **Correct yourself where you were wrong:** on the ticket, and to the maintainer if you told them.
+
+Once a month, trace one recently changed operation across Gecko, Agent and Memory. Use the [design check](agent-workflow.md#design-check) to spot decisions that have spread across repos and paths nobody needs anymore. Leave the date, path, evidence and any follow-up owner in the manager handoff. This look back doesn't authorize a refactor or hold unrelated work.
 
 ## Testing with AI models
 
