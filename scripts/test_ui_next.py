@@ -481,9 +481,9 @@ while True:
         for u in said.get(p["sessionId"], []): out(method="session/update", params={"sessionId": p["sessionId"], "update": u})
         out(id=m["id"], result={})
     elif method == "skink/items":
-        if os.path.exists(data + "/other-page"):  # another program moved the first one's page
-            items[0]["page"] = open(data + "/other-page").read()
-            os.remove(data + "/other-page")
+        if os.path.exists(data + "/other"):  # another program changed the first one
+            items[0].update(json.load(open(data + "/other")))
+            os.remove(data + "/other")
             with open(data + "/items.json", "w") as f: json.dump(items, f)
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
@@ -7560,14 +7560,19 @@ class UINext(unittest.TestCase):
         self.wait(lambda: items() == [], "the task to be deleted")
         self.wait(lambda: not m.execute_script("return Services.prefs.prefHasUserValue(arguments[0])", [pref]), "its route to go", 5)
 
+    def elsewhere(self, **changes):
+        """Another program changes the first item. The window hears of it with the next answer about items."""
+        (self.data_root / "other.new").write_text(json.dumps(changes))
+        (self.data_root / "other.new").rename(self.data_root / "other")
+
     def test_close_page_then_moved_elsewhere(self):
         """Once all is saved, an address another program gave the task is the one that counts."""
         m, items, at, after = self.found_with_all_saved()
         other = after.replace("?next", "?other")
-        (self.data_root / "other-page").write_text(other)
+        self.elsewhere(page=other)
         m.execute_script("document.querySelector('[data-testid=add-input]').select()")
         self.real_type(m, "[data-testid=add-input]", "draft")
-        self.wait(lambda: not (self.data_root / "other-page").exists(), "another search")
+        self.wait(lambda: not (self.data_root / "other").exists(), "another search")
         time.sleep(1)
         self.assertEqual(items()[0]["page"], other, "searching wrote the old address back")
         self.point_away(m)
@@ -7607,6 +7612,17 @@ class UINext(unittest.TestCase):
         """)
         self.wait(lambda: url not in pages(), "it to be put away", 5)
         self.assertEqual(items()[0]["page"], url)
+        # Put away, it's the saved address that counts, whoever saved it.
+        other, name = url.replace("/a.html", "/b.html"), items()[0]["text"]
+        self.elsewhere(page=other)
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+        self.run_item(m, "say three")
+        self.wait(lambda: not (self.data_root / "other").exists() and len(items()) == 3, "the list again")
+        time.sleep(1)
+        self.assertEqual(items()[0]["page"], other, "the old address was written back")
+        self.open_row(m, name)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null") == other, "the newer page", 10)
 
     def test_close_page_warning_goes_once_saved(self):
         """Saved after all, the warning isn't true any more."""
@@ -7620,6 +7636,85 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: items()[0]["page"] == after, "both to be saved", 20)
         self.wait(lambda: warned() is None, "the warning to go", 5)
+
+    def close_warning(self, m):
+        return "This page may open again when you restart Skink." in [line.strip() for line in self.notices(m)]
+
+    def test_close_page_warning_follows_its_task_to_a_session(self):
+        """The task gets its session while you're at another one."""
+        url = self.two_pages() + "/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.wait(lambda: (self.data_root / "items.json").exists() and items()[0].get("page") == url, "its page to be saved")
+        self.assertNotIn("sessionId", items()[0])
+        (self.data_root / "fail-close").write_text("99")
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: self.close_warning(m), "the warning", 10)
+        self.elsewhere(sessionId="s9", status="idle")
+        self.run_item(m, "say two")
+        self.wait(lambda: items()[0].get("sessionId") == "s9" and len(items()) == 2, "its session")
+        time.sleep(1)
+        self.assertFalse(self.close_warning(m), "its warning is over another task")
+        self.open_row(m, url)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: self.close_warning(m), "the warning, with its task", 5)
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
+        self.wait(lambda: not self.close_warning(m), "the warning to go", 5)
+
+    def test_close_page_warning_leaves_other_failures(self):
+        """Taken back, it takes nothing else with it."""
+        url, go = self.serve_notice_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=self.notice_prefs)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "files" and items()[0].get("page"), "the page")
+        failed = lambda: sum("didn’t download." in line for line in self.notices(m))
+        under_way = lambda: m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            Downloads.getList(Downloads.ALL).then(list => list.getAll()).then(all => done(all.filter(d => !d.stopped).length));
+        """)
+        self.download(m, "broken")
+        self.wait(lambda: under_way() == 1, "a download")
+        go.set()
+        self.wait(lambda: failed() == 1, "it to fail")
+        go.clear()
+        self.download(m, "broken")
+        self.wait(lambda: under_way() == 1, "another download")
+        (self.data_root / "fail-close").write_text("99")
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: self.close_warning(m), "the warning", 10)
+        go.set()
+        self.wait(lambda: under_way() == 0, "the other to fail")
+        time.sleep(0.5)
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
+        self.wait(lambda: not self.close_warning(m) and failed() == 2, "both failures and no warning", 5)
+
+    def test_close_page_warning_gives_the_keyboard_back(self):
+        """Taken back while the keyboard is on Dismiss, with no page to go to."""
+        m = self.close_with_save_errors(99)
+        self.wait(lambda: self.close_warning(m), "the warning", 10)
+        (self.data_root / "go").unlink()
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "held").exists(), "the turn")
+        m.execute_script("document.querySelector('#notices .notice button').focus()")
+        (self.data_root / "fail-close").write_text("0")
+        (self.data_root / "go").touch()
+        self.wait(lambda: not self.close_warning(m), "the warning to go", 10)
+        self.wait(lambda: m.execute_script("return !document.querySelector('#notices .notice')"), "it to be gone", 5)
+        self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), "composer-input")
 
     def test_close_page_warning_leaves_with_its_task(self):
         """It says "this page", so with the task completed it isn't shown over another one."""
@@ -8047,7 +8142,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
         self.wait(lambda: (self.data_root / "close-attempts").stat().st_size == 5, "the close to be told again")
         self.check_page_closed(m)
-        self.assertEqual(m.execute_script("return document.querySelectorAll('#notices .notice').length"), 1)
+        self.wait(lambda: self.notices(m) == [], "the warning to go", 5)
 
     def test_close_page_leaves_other_questions(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

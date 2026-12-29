@@ -574,6 +574,8 @@ export function connect(window) {
       const left = addresses.get(key);
       addresses.delete(key);
       if (left && !addresses.has(session)) addresses.set(session, left);
+      // So may the line that says it couldn't be.
+      if (left) window.skinkPaneHost?.adopt(key, session);
     }
     const record = addressOf(session ?? key);
     record.item = item.identifier;
@@ -604,6 +606,12 @@ export function connect(window) {
       close.timer = null;
       if (record.close === close) saveAddress(record);
     }, wait);
+  }
+
+  // With no page open and all of it saved, there's nothing left to say. What
+  // the agent has counts from here, also once something else changes it.
+  function settle(record) {
+    if (!record.opened && !record.close && record.want === record.saved) record.want = undefined;
   }
 
   function saveAddress(record, retry = true) {
@@ -664,9 +672,7 @@ export function connect(window) {
     if (!reply.error) {
       record.saved = page;
       if (close?.byPerson && record.close) record.close.byPerson = record.close.own; // theirs is saved after all
-      // Left with no page open and all of it saved, there's nothing left to say.
-      // What the agent has counts from here, also once something else changes it.
-      if (record.gone && !record.opened && !record.close && record.want === page) record.want = undefined;
+      settle(record);
     } else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
   }
@@ -759,6 +765,7 @@ export function connect(window) {
     if (!Array.isArray(position) || position.length !== 2 || !position.every(Number.isFinite) || !safe()) return false;
     record.position = position;
     record.opened = false;
+    settle(record);
     host.close(String(browser.browserId), { putAway: true });
     return true;
   }

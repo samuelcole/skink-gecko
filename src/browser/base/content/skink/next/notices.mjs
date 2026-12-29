@@ -102,8 +102,9 @@ export function createNotices({ viewing, focusPage, paneOf }) {
   /** onlyThere: it's about what's on show with its task, so it's never shown anywhere else. */
   function add({ task, name, text, failed = false, onlyThere = false }) {
     const own = notices.filter(n => n.task === task);
-    const failures = own.filter(n => n.failed);
-    if (failed && failures.length >= MAX_FAILURES) {
+    // One that can be taken back never counts others, or is counted with them.
+    const failures = own.filter(n => n.failed && !n.onlyThere);
+    if (failed && !onlyThere && failures.length >= MAX_FAILURES) {
       const last = failures.at(-1);
       last.more = (last.more ?? 0) + 1;
       last.line?.querySelector("span").replaceChildren(...wordsFor(last));

@@ -89,7 +89,12 @@ async function showOncePainted(b) {
 }
 const notices = createNotices({
   viewing: () => viewing,
-  focusPage: () => asking()?.focus(),
+  focusPage() {
+    if (shown) return asking()?.focus();
+    // No page: the reply, or the list's box.
+    [...document.querySelectorAll("[data-testid=composer-input], [data-testid=add-input]")]
+      .find(box => !box.disabled && box.checkVisibility({ visibilityProperty: true }))?.focus();
+  },
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
 // Set on a page of a sign-in: the page itself, one it opened, or the copy that
