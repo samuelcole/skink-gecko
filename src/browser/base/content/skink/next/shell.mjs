@@ -441,10 +441,8 @@ const host = {
   },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
-  canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBack,
-  moveInHistory(forward) {
-    if (shown && !shown.skinkCovered && !signInOf(shown)) moveInHistory(shown, forward);
-  },
+  canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBackIgnoringUserInteraction,
+  goBack: () => navigateHistory(false),
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),
@@ -642,6 +640,25 @@ const host = {
   },
 };
 window.skinkPaneHost = host;
+
+function navigateHistory(forward) {
+  if (shown && !shown.skinkCovered && !signInOf(shown)) moveInHistory(shown, forward);
+}
+
+// Like Find, leave the shortcut to the page first (e.g. indent in an editor).
+const historyKeys = document.createXULElement("keyset");
+for (const bracket of ["[", "]"]) {
+  const key = document.createXULElement("key");
+  key.setAttribute("key", bracket);
+  key.setAttribute("modifiers", "accel");
+  key.setAttribute("reserved", "false");
+  key.addEventListener("command", event => {
+    if (event.sourceEvent?.repeat || document.querySelector("dialog:modal")) return;
+    if (document.querySelector(".skink-page-back")) navigateHistory(bracket === "]");
+  });
+  historyKeys.append(key);
+}
+document.documentElement.append(historyKeys);
 // Firefox's own "Learn more" links, as on the warning in a sign-in form that
 // isn't encrypted. They open like any other page, beside the task on show.
 window.openTrustedLinkIn = url => { host.open(url, { window: true }); };

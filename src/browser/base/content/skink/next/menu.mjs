@@ -16,11 +16,13 @@ const SUGGESTIONS = 5;
 // The menu, button and shortcuts are all the person's own move. Record
 // both the takeover and who requested the load before changing the page.
 export function moveInHistory(browser, forward) {
-  if (!(forward ? browser.canGoForward : browser.canGoBack)) return;
+  // One entry at a time, like voice navigation. The person may never have
+  // clicked in a page Skink opened before moving on to the next one.
+  if (!(forward ? browser.canGoForward : browser.canGoBackIgnoringUserInteraction)) return;
   SkinkAgent.userInput(browser, forward ? "forward" : "back");
   SkinkAgent.localAddresses.moving(browser);
-  if (forward) browser.goForward();
-  else browser.goBack();
+  if (forward) browser.goForward(false);
+  else browser.goBack(false);
 }
 
 export function installMenu() {
@@ -94,7 +96,7 @@ export function installMenu() {
       : context.onTextInput ? [copy(), all()]
       : selectionInfo && !selectionInfo.docSelectionIsCollapsed ? [copy()] : [];
     const page = [
-      item("Back", () => moveInHistory(browser, false), browser.canGoBack),
+      item("Back", () => moveInHistory(browser, false), browser.canGoBackIgnoringUserInteraction),
       item("Forward", () => moveInHistory(browser, true), browser.canGoForward),
       // Marked as the person's, as Firefox marks going back and forward.
       item("Reload", () => {

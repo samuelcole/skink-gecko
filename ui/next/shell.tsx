@@ -660,7 +660,7 @@ interface PageAddress {
 
 interface PaneHost {
   canGoBack?(): boolean;
-  moveInHistory?(forward: boolean): void;
+  goBack?(): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
@@ -1005,9 +1005,12 @@ function Composer({
       }}
     >
       {showBack && !over && !paneHost()?.signingIn?.() && (
-        <button type="button" data-testid="page-back" className="skink-page-back"
-          disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.moveInHistory?.(false)}>
-          Back
+        <button type="button" data-testid="page-back" className="skink-page-back" aria-label="Back"
+          title={navigator.platform.startsWith("Mac") ? "Back (⌘[)" : "Back (Ctrl+[)"}
+          disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.goBack?.()}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path d="M15 9H3m6-6L3 9l6 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       )}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
@@ -2080,15 +2083,7 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
     }
     function onKeyDown(event: globalThis.KeyboardEvent) {
       const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!accel || event.isComposing || event.shiftKey || event.altKey) return;
-      if (event.key === "[" || event.key === "]") {
-        if (back || document.querySelector("dialog:modal") || !paneHost()?.selected?.() || paneHost()?.signingIn?.()) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) paneHost()?.moveInHistory?.(event.key === "]");
-        return;
-      }
-      if (event.key.toLowerCase() !== "t") return;
+      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat || document.querySelector("dialog:modal")) return;
