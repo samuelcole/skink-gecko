@@ -53,8 +53,7 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
                 event.stopPropagation();
                 submit(memory.id);
               }} />
-            <span id="memory-reason-info">{online ? `Skink sends your reason to ${online} to check for passwords.` :
-              `Skink checks your reason for passwords on ${device}.`} Skink keeps it with your request, not for answers.</span>
+            <span id="memory-reason-info">{online && `Skink sends your reason to ${online} to check for passwords. `}Skink keeps this with your request and won’t use it in answers.</span>
           </label>}
           <button type="button" ref={confirm} className="skink-plain" data-testid="memory-confirm"
             aria-label={`Forget: ${memory.content}`} onClick={event => { if (event.detail <= 1) submit(memory.id); }}>Forget</button>

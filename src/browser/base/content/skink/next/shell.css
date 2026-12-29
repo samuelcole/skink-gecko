@@ -2378,6 +2378,10 @@
   font: inherit;
 }
 
+.skink-memory-reason + .skink-plain {
+  margin-inline-start: -8px; /* Align the button text with the memory above. */
+}
+
 .skink-memory-actions span:empty {
   margin-inline-start: -12px;
 }

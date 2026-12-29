@@ -17734,6 +17734,14 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, forget)
         self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).value', script_args=[why]), '')
         self.memory_list_pictures(m, 'reason')
+        self.assertTrue(m.execute_script('''
+          const row = document.querySelector('[data-testid=memory]');
+          const words = document.createRange();
+          words.selectNodeContents(row.querySelector('[data-testid=memory-confirm]'));
+          return Math.abs(words.getBoundingClientRect().left - row.querySelector('p').getBoundingClientRect().left) < 1;
+        '''), 'Forget lines up with the memory')
+        self.assertEqual(m.execute_script("return document.getElementById('memory-reason-info').textContent"),
+                         'Skink keeps this with your request and won’t use it in answers.')
         self.real_type(m, why, 'Moved away' + Keys.ENTER)
         self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'marked despite reason refusal')
         self.assertIn('couldn’t keep the reason', self.memory_list_text(m))
