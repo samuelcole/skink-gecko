@@ -4,10 +4,15 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { KnownSites } from "./knownSites.ts";
+import { KnownSites, siteDescription } from "./knownSites.ts";
 
 const first = { origin: "https://books.example", search: true };
 const second = { origin: "https://www.books.example", search: false };
+
+test("describe a saved search only when the agent confirms one", () => {
+  assert.equal(siteDescription(first), "Skink can search this site.");
+  assert.equal(siteDescription(second), "");
+});
 
 test("the overview distinguishes starting, empty and saved, without retaining the sites", async () => {
   const pages = [null, { sites: [], more: false }, { sites: [first], more: false }];

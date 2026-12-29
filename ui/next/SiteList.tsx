@@ -3,7 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { useRef, useSyncExternalStore } from "react";
-import type { KnownSites } from "./knownSites.ts";
+import { siteDescription, type KnownSites } from "./knownSites.ts";
 
 export function SiteList({ sites }: { sites: KnownSites }) {
   const { rows, more, reading, removing, error } = useSyncExternalStore(sites.subscribe, sites.getSnapshot);
@@ -22,8 +22,10 @@ export function SiteList({ sites }: { sites: KnownSites }) {
   return (
     <div ref={ref} className="skink-known-sites">
       <ul>
-        {rows.map(({ origin, search }, index) => {
+        {rows.map((site, index) => {
+          const { origin } = site;
           const host = new URL(origin).host;
+          const description = siteDescription(site);
           return (
             <li key={origin} data-testid="known-site">
               <h3>
@@ -31,7 +33,7 @@ export function SiteList({ sites }: { sites: KnownSites }) {
                 <img width="16" height="16" alt="" src={`page-icon:${origin}/`} />
                 {host}
               </h3>
-              {search && <p>Skink can search this site.</p>}
+              {description && <p>{description}</p>}
               <button type="button" className="skink-plain" aria-label={`Remove ${host}`} aria-disabled={busy}
                 onClick={event => void remove(origin, index, event.currentTarget)}>
                 {removing === origin ? "Removing…" : "Remove"}

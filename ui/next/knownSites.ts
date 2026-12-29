@@ -4,6 +4,10 @@
 
 import type { KnownSite, SkinkWireClient } from "../src/wire/client.ts";
 
+export function siteDescription(site: KnownSite) {
+  return site.search ? "Skink can search this site." : "";
+}
+
 export type SitesHost = Pick<SkinkWireClient["page"], "sites" | "removeSite">;
 
 interface State {

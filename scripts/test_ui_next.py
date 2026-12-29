@@ -17788,7 +17788,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_settings_known_sites(self):
         """Even with learning off, saved sites can be removed, one origin at a time."""
         self.require_model()
-        m = self.run_app(ui_next=True, model=True, extra_prefs={"skink.ui.siteGuides": False})
+        m = self.run_app(ui_next=True, model=True, extra_prefs={
+            "skink.ui.siteGuides": False, "skink.ui.siteLearning": False,
+        })
         self.wait_agent_ready(m)
         folder = self.data_root / "service/native/site-guides"
         folder.mkdir(parents=True, exist_ok=True)
