@@ -68,8 +68,8 @@ class UISavedTools(site_files.UISiteFiles):
         super().setUp()
         self.enterContext(site_files.mock.patch.object(site_files, "Sites", Sites))
 
-    def start(self, on=True, authors=True):
-        return super().start(on, authors)
+    def start(self, on=True, authors=True, several=False):
+        return super().start(on, several=several, authors=authors)
 
     def plant(self, name="plain", **more):
         origin = f"https://{name}.example"
@@ -310,6 +310,10 @@ class UISavedTools(site_files.UISiteFiles):
 
     def test_learning_alone_offers_none(self):
         self.off_offers_none(authors=False)
+
+    def test_beside_several_tasks_it_offers_none(self):
+        """Skink doesn't learn from sites there yet, nor use what it made."""
+        self.off_offers_none(several=True)
 
     def test_turning_it_off_stops_the_next_run(self):
         m = self.start()

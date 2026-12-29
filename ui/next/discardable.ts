@@ -11,7 +11,7 @@ export function discardable(state: ListState, task: string, conversation: (id: s
   const item = state.items?.find(i => (i.sessionId ?? `item:${i.identifier}`) === task);
   if (!item || item.state !== "open") return false;
   const id = item.identifier;
-  if (state.open === id || state.running === id || state.asking?.id === id || state.queued.includes(id) ||
+  if (state.open === id || state.running.includes(id) || state.asking[id] || state.queued.includes(id) ||
       state.modelWaiting.includes(id) || state.next[id] || state.removing.includes(id)) return false;
   if (!item.sessionId) return !item.status || item.status === "idle";
   const view = conversation(id);

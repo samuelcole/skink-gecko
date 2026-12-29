@@ -471,9 +471,14 @@ export class SkinkWireClient {
       this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null, true?]))),
     /** Pushed when a message waits for a yes to share its conversation, and
      * with null once that's answered or over (new UI only). */
-    onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
-      this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
+    /** Every one that's open now, at most one for each conversation. */
+    onShareQuestion: (handler: (asked: ShareAsked[]) => void): Unsubscribe =>
+      this.on("shareQuestion", args => handler((args as [ShareAsked[]])[0])),
     answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
+    /** The AI for new messages was signed out of, while others' tasks go on. `missing`:
+     * this computer has none. `at`: where to sign in again, if the person should be asked now. */
+    onAiLeft: (handler: (missing: boolean, at: { place: "otari" | "chatgpt"; server: string | null } | null) => void): Unsubscribe =>
+      this.on("aiLeft", args => handler(...(args as [boolean, { place: "otari" | "chatgpt"; server: string | null } | null]))),
     /** The current automatic pick or its storage warning changed (new UI only). */
     onModelRenewed: (handler: (warning: string | null) => void): Unsubscribe =>
       this.on("modelRenewed", args => handler((args as [string | null])[0])),
