@@ -15,7 +15,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The m
    - **Dropped:** the newest `dropped` comment names the current head. merge-all already found that this commit fails, so it's Not ready until its session pushes a fix.
    - **Not ready:** everything else, with the reason in a few words. An approval of an older head goes here or in Ready, with a note that it no longer counts.
 3. **Read each Ready and Approved PR:** the diff, not only its description, and the ledger's checks, coverage gaps and review findings. This is a summary, not a second review. If the diff does something the PR doesn't mention, say so.
-4. **Check how they combine.** Merge them in a scratch worktree, in the order you'd land them, as step 3 of [merge-all](../merge-all/SKILL.md) does, but don't build. A PR that conflicts with `main` or another PR in a way merge-all may not resolve is still shown, with the conflict named: it can't land until its session fixes it.
+4. **Check how they combine.** Merge them in a scratch worktree, in the order you'd land them, as step 3 of [merge-all](../merge-all/SKILL.md) does, but don't build. Compare the [design findings](../../../docs/agent-workflow.md#design-check) with the combined paths. Flag any material regression that appears only together, even without a merge conflict, and say which combination can't land and why. A PR that conflicts with `main` or another PR in a way merge-all may not resolve is still shown, with the conflict named: it can't land until its session fixes it.
 5. **Present,** in landing order:
    - the title and a link, the short head SHA, and whether it's approved already;
    - what changes for someone using Skink, in one to three sentences, or that nothing does;
