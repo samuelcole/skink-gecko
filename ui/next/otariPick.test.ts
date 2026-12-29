@@ -42,7 +42,29 @@ function server(models: Record<string, Offering[]>, then = () => {}) {
 const choose = (...ids: string[]) => chooseZeroRetention(globalThis, API, listed(...ids));
 const large = [offering("mistral:mistral-large-4", true)];
 
-test("Mistral Large 4 comes first, by its provider's exact name", async () => {
+const DEEP = "moonshotai/kimi-k3.1-pro", QUICK = "deepseek/deepseek-v4.1-flash-1214";
+
+test("a new Otari sign-in and Skink's previous pick both start on the checked Deep offering", async () => {
+  const models = { [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false), offering("c:kimi", true)] };
+  server(models);
+  const first = await pickModel(globalThis, API);
+  assert.equal(first.model, "c:kimi");
+  saved = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
+  try {
+    await pickAgain(globalThis);
+    assert.equal(JSON.parse(saved).model, first.model);
+    assert.equal(await pickAgain(globalThis), null, "a restart keeps the new choice");
+  } finally {
+    saved = "";
+  }
+});
+
+test("if Deep has no marked offering, prefer checked Quick to the old default", async () => {
+  server({ [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false)] });
+  assert.equal((await pickModel(globalThis, API)).model, "a:flash");
+});
+
+test("when neither new model is listed, the old order still uses the provider's exact name", async () => {
   server({ [FIRST]: [offering("a:first", true)], [GLM]: [offering("nebius:zai-org/GLM-5.3", true)], [LARGE]: large });
   const pick = await choose(FIRST, GLM, LARGE);
   assert.equal(pick.model, "mistral:mistral-large-4");
@@ -173,7 +195,7 @@ test("what's saved stays when nothing will do, or the server doesn't say", async
   assert.equal(saved, old);
 });
 
-const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
+const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 2, checked: true });
 
 test("a pick whose mark still holds is looked at on its own, and kept", async () => {
   saved = PINNED;

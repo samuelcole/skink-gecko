@@ -850,7 +850,8 @@ class StandIn(BaseHTTPRequestHandler):
                 hold.wait(30)
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
-            return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
+            ids = getattr(server, "model_ids", [getattr(server, "lists", "fixture")])
+            return self.answer(json.dumps({"data": [{"id": name} for name in ids]}))
         # `catalog` has each model's offerings, as (exact name, marked zero retention).
         if issues and self.path.startswith("/v1/catalog/models/"):
             if hold := getattr(server, "hold_catalog", None):
@@ -13248,6 +13249,26 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "secret-9031" in m.execute_script("return document.getElementById('conversation-root').innerText"),
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
+
+    def test_otari_upgrades_its_own_previous_pick(self):
+        large, deep = "mistralai/mistral-large-4", "moonshotai/kimi-k3.1-pro"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        server.catalog = {large: [("mistral:large", True)], deep: [("other:kimi", False), ("safe:kimi", True)]}
+        env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.run_app(ui_next=True, extra_env=env)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        old = dict(api=server.api, name=large, model="mistral:large", version=1, checked=True)
+        m.execute_script('Services.prefs.setStringPref("skink.agent.gateway", arguments[0])', script_args=[json.dumps(old)])
+        server.model_ids = [large, deep]
+        m = self.restart(m, env)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "safe:kimi",
+                  "Skink to move its old default to the checked Deep offering")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"safe:kimi"})
 
     def test_a_model_release_5_picked_is_looked_at_again(self):
         """Release 5 saved the model it picked with no word on who keeps data.

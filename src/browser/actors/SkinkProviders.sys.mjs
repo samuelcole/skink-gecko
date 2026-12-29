@@ -115,8 +115,9 @@ export async function checkMovedSignIn(win, api) {
 
 // The Otari models Skink takes when nobody chose one, the best first. Raise the
 // number with any change to the order, and Skink picks again.
-const PREFERRED = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
-const PICK_VERSION = 1;
+const PREVIOUS = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
+const PREFERRED = ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214", ...PREVIOUS];
+const PICK_VERSION = 2;
 // Where one provider offers a model in several ways, the only one Skink takes.
 // Bedrock's other name for this one lets any AWS region in the world have it.
 const EXACT = { "amazon/ergo-1.0": "bedrock:us.amazon.ergo-1.0" };
@@ -221,7 +222,9 @@ export function useServerAnyway(origin) {
 export async function pickModel(win, api, anyway) {
   check(!unsureServer(new URL(requestApi(api)).origin));
   const models = await gatewayModels(win, api);
-  const plain = PREFERRED.find(id => models.some(m => m.id === id)) ?? models[0].id;
+  // The new defaults are for checked offerings, not custom servers or the
+  // existing opt-in to a model whose provider may store what it receives.
+  const plain = PREVIOUS.find(id => models.some(m => m.id === id)) ?? models[0].id;
   if (!promised(api)) return { api, model: plain };
   const told = message => Object.assign(new Error(message), { name: "SkinkNoModel" });
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
