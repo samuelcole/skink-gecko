@@ -17742,6 +17742,34 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIn('I like tea.', self.memory_list_text(m))
         self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
 
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_reason_after_switching_online(self):
+        server = self.stand_in()
+        server.issues = 'first-key'
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'unchecked', 'content': 'I like tea.'},
+                 {'id': 'online', 'content': 'I live on Harbor Street.', 'checked': True}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.wait_memory(m, 'installed', 30)
+        agents = self.agents()
+        self.sign_in(m, server, 'first-key')
+        self.use_otari(m, server)
+        self.assertEqual(self.agents(), agents)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('sends your reason to Otari', self.memory_list_text(m))
+        self.real_type(m, '[data-testid=memory-why]', 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'checked as online, not local')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('Forget this memory?', self.memory_list_text(m))
+        self.assertNotIn('Why forget this?', self.memory_list_text(m))
+        self.real_click(m, '[data-testid=memory-confirm]')
+        self.wait(lambda: 'I like tea.' not in self.memory_list_text(m), 'unchecked memory forgotten without a note')
+
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
 

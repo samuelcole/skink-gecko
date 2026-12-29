@@ -505,6 +505,11 @@ export function connect(window) {
   // What new conversations use. Choosing another model changes only this:
   // the agent takes a route with each prompt, so it needn't restart.
   let defaultRoute = null;
+  let routeRevision = 0;
+  function setDefaultRoute(route) {
+    defaultRoute = route;
+    routeRevision++;
+  }
   // What each of the shell's choices of model means, by the number the shell
   // gave it. The one an agent started with has its channel's, negated. A task
   // can outlive its agent, so these do too.
@@ -1711,7 +1716,8 @@ export function connect(window) {
     saving.clear();
     removals.clear();
     fresh.clear(); // an unanswered first message may have been seen
-    agentRoute = defaultRoute = null;
+    agentRoute = null;
+    setDefaultRoute(null);
     chatGPT = new Map();
     chatGPTRoutes = new Map();
     endTurn();
@@ -2349,6 +2355,25 @@ export function connect(window) {
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
   const settingsCalls = new Map(); // Settings only, never an action chosen by a page or model.
+  // A reason is for the AI named when the list was shown, not necessarily
+  // the one that started the agent. Never prompt for consent or sign in here.
+  function reasonRoute(revision) {
+    const route = defaultRoute;
+    if (!route || revision !== routeRevision) return null;
+    if (route.provider === "Local") return localVerified || agentRoute?.provider === "Local" ? "local" : null;
+    try {
+      if (!agreedToUse(route) || !stillApproved({ route, byDefault: true })) return null;
+      if (route.provider === "ChatGPT") return chatGPT.get(route.account)?.gateway ?? null;
+      if (route.provider === "Otari") {
+        const { destination: api, model, account } = route;
+        if (gatewayIdentity(api) === account) return { api, model, key: gatewayCredentials(api).key, account };
+      }
+    } catch {
+      // The account or model may no longer be available. Still save the mark.
+    }
+    return null;
+  }
+
   function settingsCall(params) {
     const id = "skink-settings-" + Services.uuid.generateUUID();
     const call = Promise.withResolvers();
@@ -2395,7 +2420,7 @@ export function connect(window) {
       }
       const route = await onlineRoute({ provider: "Otari", ...asOtari(pick) });
       if (proc !== liveProc || defaultRoute !== started || !sameAccount(route, started)) return;
-      defaultRoute = route;
+      setDefaultRoute(route);
       // Messages that wait were for Skink's pick too.
       for (const [number, waiting] of routes) if (waiting === started) routes.set(number, route);
       showPick();
@@ -2409,7 +2434,7 @@ export function connect(window) {
   function useByDefault(route, pref) {
     endQuestion(false); // it was about the one chosen before
     // Without an agent, the next "open" starts one with it.
-    if (proc) defaultRoute = route;
+    if (proc) setDefaultRoute(route);
     routes.set(modelJob.number, route);
     Services.prefs.setStringPref("skink.agent.model", pref);
     return true;
@@ -2827,7 +2852,8 @@ export function connect(window) {
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
         const liveProc = proc = started.proc;
-        agentRoute = defaultRoute = started.route;
+        agentRoute = started.route;
+        setDefaultRoute(started.route);
         routes.set(-id, defaultRoute);
         if (started.service) chatGPT.set(started.service.account, started.service);
         watchSignIns.observe(); // it may have changed while the agent was starting
@@ -2888,12 +2914,13 @@ export function connect(window) {
       if (action === "settings.signOut") return signOut(...args);
 
       if (action === "settings.forgetMemory") {
-        const [id, reason = ""] = args;
-        check(args.length <= 2 && typeof id === "string" && id.length > 0);
+        const [id, reason = "", revision] = args;
+        check(args.length <= 3 && typeof id === "string" && id.length > 0);
         check(typeof reason === "string" && reason.length <= 300);
         if (!proc || !memoryWorks) return { forgotten: false };
+        const route = reason.trim() && reasonRoute(revision);
         const answer = await settingsCall({ action: "call", name: "memory_forget",
-          arguments: reason.trim() ? { id, reason } : { id }, _meta: {} });
+          ...(route && { route }), arguments: route ? { id, reason } : { id }, _meta: {} });
         check(typeof answer.forgotten === "boolean");
         return { forgotten: answer.forgotten, reason_kept: answer.reason_kept === true };
       }
@@ -2905,7 +2932,8 @@ export function connect(window) {
         check(memoryWorks);
         const page = await settingsCall({ action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} });
         check(Array.isArray(page.memories) && Number.isInteger(page.total) && typeof page.more === "boolean");
-        return page;
+        const reasonAI = defaultRoute ? { provider: defaultRoute.provider, revision: routeRevision } : undefined;
+        return { ...page, reasonAI };
       }
 
       // These files belong to the agent, not the optional memory runtime.

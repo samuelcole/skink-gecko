@@ -133,20 +133,38 @@ test("only a permitted, nonblank reason goes with the selected ID", async () => 
     [true, true, "  moved away  ", "moved away"], [false, false, "local", "local"],
     [false, true, "never send", undefined], [true, false, " \t", undefined],
   ] as const) {
-    const list = new Memories({ list: async () => ({ ...page("a"), memories: [{ id: "a", content: "old", checked: checked || undefined }] }),
+    const provider = online ? "Otari" : "Local";
+    const list = new Memories({ list: async () => ({ ...page("a"), reasonAI: { provider, revision: 4 },
+      memories: [{ id: "a", content: "old", checked: checked || undefined }] }),
       forget: async (id, words) => { calls.push([id, words]); return { forgotten: true, reason_kept: true }; } });
     await list.open();
-    await list.forget("a", reason, online);
+    await list.forget("a", reason, provider);
     assert.deepEqual(calls.at(-1), ["a", expected]);
     assert.equal(list.getSnapshot().rows.length, 0);
   }
 });
 
+test("a reason is bound to the AI shown, never a later choice", async () => {
+  const calls: unknown[] = [];
+  const list = new Memories({
+    list: async () => ({ ...page("a"), reasonAI: { provider: "Local" as const, revision: 7 } }),
+    forget: async (...args) => { calls.push(args); return { forgotten: true, reason_kept: true }; },
+  });
+  await list.open();
+  await list.forget("a", "checked here", "Local");
+  assert.deepEqual(calls[0], ["a", "checked here", 7]);
+  await list.open();
+  await list.forget("a", "never send", "ChatGPT");
+  assert.deepEqual(calls[1], ["a", undefined, undefined]);
+  assert.match(list.getSnapshot().notice!.text, /couldn’t keep the reason/);
+});
+
 test("a confirmed mark does not promise a missing reason was kept", async () => {
   for (const kept of [false, undefined]) {
-    const list = new Memories({ list: async () => page("a"), forget: async () => ({ forgotten: true, reason_kept: kept }) });
+    const list = new Memories({ list: async () => ({ ...page("a"), reasonAI: { provider: "Local", revision: 1 } }),
+      forget: async () => ({ forgotten: true, reason_kept: kept }) });
     await list.open();
-    await list.forget("a", "moved away", false);
+    await list.forget("a", "moved away", "Local");
     assert.equal(list.getSnapshot().count, 0);
     assert.match(list.getSnapshot().notice!.text, /reason/i);
     assert.doesNotMatch(list.getSnapshot().notice!.text, /moved away/);

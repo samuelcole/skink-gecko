@@ -17,7 +17,7 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
   const submit = (id: string) => {
     const draft = reason.current?.value ?? "";
     ask(null);
-    void memories.forget(id, draft, !!online);
+    void memories.forget(id, draft, online || "Local");
   };
   useEffect(() => { if (notice && !document.activeElement) status.current?.focus(); }, [notice]);
   const cancel = () => {
@@ -44,7 +44,7 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
         cancel();
       }}>
         {asking === memory.id ? <>
-          {online && !memory.checked ? <span>Forget this memory?</span> : <label className="skink-memory-reason">
+          {state.reasonAI?.provider !== (online || "Local") || (online && !memory.checked) ? <span>Forget this memory?</span> : <label className="skink-memory-reason">
             Why forget this?
             <input ref={reason} type="text" data-testid="memory-why" placeholder="Just forget it" maxLength={300}
               autoComplete="off" aria-describedby="memory-reason-info" onKeyDown={event => {
@@ -61,7 +61,7 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
           <button type="button" className="skink-plain" data-testid="memory-keep"
             aria-label={`Keep: ${memory.content}`} onClick={cancel}>Keep</button>
         </> : <>
-          <span>{pending === memory.id ? "Forgetting…" : memoryLine(memory, online)}</span>
+          <span>{pending === memory.id ? (state.checking ? "Checking the reason…" : "Forgetting…") : memoryLine(memory, online)}</span>
           <button type="button" className="skink-plain" data-testid="memory-forget" disabled={!!pending || reading}
             aria-label={`Forget: ${memory.content}`} onClick={() => ask(memory.id)}>Forget</button>
         </>}

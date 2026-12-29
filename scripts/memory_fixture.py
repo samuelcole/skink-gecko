@@ -41,7 +41,11 @@ for line in lines():
         raise AssertionError("The Settings list must not edit memories")
     elif method == "tools/call" and params["name"] == "memory_forget":
         args = params["arguments"]
-        assert set(args) == {"id"} or args == {"id": "chosen", "reason": "Moved away"}, args
+        if args["id"] == "online":
+            # A local agent switched to an online AI must check as online.
+            assert args == {"id": "online", "reason": "Moved away", "checked_only": True}, args
+        else:
+            assert set(args) == {"id"} or args == {"id": "chosen", "reason": "Moved away"}, args
         target = next((m for i, m in enumerate(memories) if m.get("id", str(i)) == args["id"] and not m.get("forgotten")), None)
         if target is not None:
             target["forgotten"] = True

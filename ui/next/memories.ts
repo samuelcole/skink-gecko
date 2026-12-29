@@ -7,7 +7,7 @@ import type { ForgetResult, Memory, MemoryPage } from "../src/wire/client.ts";
 interface MemoriesHost {
   /** Null while the agent or memory service is starting. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
-  forget?(id: string, reason?: string): Promise<ForgetResult>;
+  forget?(id: string, reason?: string, revision?: number): Promise<ForgetResult>;
 }
 
 export interface MemoriesState {
@@ -20,12 +20,14 @@ export interface MemoriesState {
   failed: boolean;
   away: boolean;
   pending: string | null;
+  checking: boolean;
+  reasonAI: MemoryPage["reasonAI"];
   notice: { index: number; text: string } | null;
 }
 
 const closed: MemoriesState = {
   open: false, count: null, query: "", rows: [], more: false, reading: false, failed: false, away: false,
-  pending: null, notice: null,
+  pending: null, notice: null, checking: false, reasonAI: undefined,
 };
 
 export function memoryLine({ provenance, checked }: Memory, online: string): string {
@@ -96,27 +98,28 @@ export class Memories {
     if (this.#state.more && !this.#state.reading && !this.#state.pending) return this.#read(true);
   }
 
-  async forget(id: string, draft = "", online = true) {
-    const { rows, reading, pending, count } = this.#state;
+  async forget(id: string, draft = "", provider = "") {
+    const { rows, reading, pending, count, reasonAI } = this.#state;
     const index = rows.findIndex(row => row.id === id);
     if (index < 0 || reading || pending || !this.#host.forget) return;
-    const reason = online && !rows[index].checked ? undefined : draft.trim() || undefined;
-    this.#set({ pending: id, notice: null });
+    const eligible = reasonAI?.provider === provider && (provider === "Local" || rows[index].checked);
+    const reason = eligible ? draft.trim() || undefined : undefined;
+    this.#set({ pending: id, checking: !!reason, notice: null });
     const request = this.#state;
     let result: ForgetResult | undefined;
     try {
-      result = await this.#host.forget(id, reason);
+      result = await this.#host.forget(id, reason, reason ? reasonAI?.revision : undefined);
     } catch {
       // Losing the answer doesn't tell us whether the mark was saved.
     }
     if (request !== this.#state) return;
     if (result?.forgotten === true) {
-      this.#set({ pending: null, rows: rows.filter(row => row.id !== id),
+      this.#set({ pending: null, checking: false, rows: rows.filter(row => row.id !== id),
         count: count === null ? null : Math.max(0, count - 1),
         notice: { index, text: draft.trim() && (!reason || result.reason_kept !== true)
           ? "Marked as forgotten. Skink couldn’t keep the reason." : "Marked as forgotten" } });
     } else {
-      this.#set({ pending: null, notice: { index: index + 1, text: result?.forgotten === false
+      this.#set({ pending: null, checking: false, notice: { index: index + 1, text: result?.forgotten === false
         ? "Skink couldn’t forget this memory." : "Skink couldn’t confirm whether this memory was forgotten." } });
     }
   }
@@ -136,6 +139,7 @@ export class Memories {
         count: query ? request.count : page.total,
         rows: !request.open ? [] : append ? request.rows.concat(page.memories) : page.memories,
         more: request.open && page.more,
+        reasonAI: request.open ? page.reasonAI : undefined,
       });
     } catch {
       if (this.#state === request) this.#set({ reading: false, failed: true, count: null });
