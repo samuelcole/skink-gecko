@@ -107,8 +107,9 @@ on the same document and target. This does not set `approved`: a step needing a
 question of its own still needs one. A popup covering the page stops the step.
 A message that had to wait for an online AI is checked again as it's about to go:
 the agent asks `_skink/may_send`, and the host answers it itself, from the sign-in,
-the yes to that AI and whether it may store what it's sent. Without a yes the
-message ends as `"not_sent"`.
+and whether that AI may store what it's sent. The yes it was sent with still
+counts after another AI is chosen. If the answer is no, the message ends as
+`"not_sent"`.
 
 While `skink.ui.siteLearning` is on, the host also says on every prompt whether
 its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
@@ -237,10 +238,9 @@ window only shows the question, and never as a system dialog. There are two:
   they then fail), `close`, another question and the window closing are all a no. For a reply written instead, the window sends
   the no. The host pushes the list again once it's over. With
   `skink.tasks.several` on, `session/cancel` and another question end only the
-  one in their own conversation, `chooseProvider` ends none, and
-  `settings.signOut` ends only those about the account it names. A yes is then
-  for that conversation's message and the AI its question named, even if another
-  AI has been chosen since. After the
+  one in their own conversation, `chooseProvider` ends them once the choice is
+  complete, and `settings.signOut` ends only those about the account it names.
+  After the
   yes, the sign-in is checked again, and so is the provider's own yes if it
   had one when the question came. A choice made after
   that counts from the next message. A message that never reached the agent is

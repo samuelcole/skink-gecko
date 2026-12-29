@@ -99,61 +99,30 @@ function agent(texts: string[]) {
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
-test("choosing this computer withdraws the fifth task waiting online", async () => {
-  const { list, tell, slow, cancelled, end } = agent(["a", "b", "c", "d", "e"]);
-  slow.places = 4;
-  list.ai = "Otari";
-  await list.start();
-  for (let i = 1; i <= 5; ++i) void list.run(`i${i}`);
-  await settle();
-  // Its AI has its words already: it's at work, like those that still run.
-  tell("s2", "queued");
-  list.settingUp("local");
-  await settle();
-  assert.deepEqual(cancelled, ["s5"]);
-  for (let i = 1; i <= 4; ++i) end(`s${i}`);
-});
-
-test("choosing this computer leaves a task that waits for the person's answer", async () => {
-  const { list, tell, slow, cancelled, end } = agent(["a", "b"]);
-  slow.places = 0;
-  list.ai = "Otari";
-  await list.start();
-  void list.run("i1");
-  void list.run("i2");
-  await settle();
-  // The browser asks about the first before the agent has it. Only the person
-  // can say no to that, and backing out of the choice changes nothing.
-  list.asks(["s1"]);
-  list.settingUp("local");
-  await settle();
-  assert.deepEqual(cancelled, ["s2"]);
-  list.stayed();
-  await settle();
-  assert.equal(list.getSnapshot().items!.find(item => item.identifier === "i1")!.status, "waiting");
-  assert.deepEqual(cancelled, ["s2"]);
-  tell("s1", "running");
-  end("s1");
-});
-
-test("choosing this computer again leaves what waits for its AI", async () => {
-  for (const before of ["On this Mac", "Otari"]) {
-    const { list, slow, cancelled, end } = agent(["a", "b"]);
+test("choosing another AI stops nothing that was sent, and the next message uses it", async () => {
+  for (const place of ["local", "otari"] as const) {
+    const { list, tell, slow, cancelled, prompts, end } = agent(["a", "b", "c", "d"]);
     slow.places = 1;
-    list.ai = before;
     await list.start();
-    if (before === "Otari") { // chosen since this agent started
-      list.settingUp("local");
-      list.chose(1);
-      list.ai = "On this Mac";
-    }
     void list.run("i1");
     void list.run("i2");
     await settle();
-    list.settingUp("local");
+    list.asks(["s2"]); // the browser asks about it before the agent has it
+    list.sendNext("i1", "more");
+    list.settingUp(place);
     await settle();
-    assert.deepEqual(cancelled, [], before);
+    assert.deepEqual([cancelled, prompts.length], [[], 2], place);
+    list.chose(1);
+    list.setModelState("ready");
+    void list.run("i3");
+    tell("s2", "running");
+    await settle();
     end("s1"), end("s2");
+    await settle();
+    assert.deepEqual(cancelled, [], place);
+    assert.deepEqual(prompts.map(params => [params.prompt[0].text, params._meta?.choice ?? params.choice]).sort(),
+      [["a", 0], ["b", 0], ["c", 1], ["more", 0]], place);
+    end("s1"), end("s3");
   }
 });
 

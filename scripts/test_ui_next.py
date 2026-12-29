@@ -18353,7 +18353,8 @@ sys.exit(proc.wait())
             self.assertLessEqual(len(named), 1, request["body"][-1500:])
 
     def test_choosing_local_with_a_fifth_task_waiting(self):
-        """Release four online slots only after the person has chosen local."""
+        """This computer's AI is chosen while the fifth waits for a place. What was
+        sent stops for nothing: all five finish on the AI they were sent to."""
         _, env = self.paused_model_download()
         m, server, _ = self.errands(extra_env=env)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -18361,22 +18362,16 @@ sys.exit(proc.wait())
             (self.add_item if i else self.run_item)(m, f"hold {name}")
             self.wait(lambda: name in server.thinking, f"{name} online")
         self.add_item(m, "say eve")
-        self.conversation(m, "ann")
         self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "fifth queued")
-        requests = lambda: [r for r in server.requests if r["path"].endswith("/chat/completions")]
-        self.assertGreaterEqual(len(requests()), 4)
-        self.assertFalse(any("say eve" in r["body"] for r in requests()))
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
         self.wait(lambda: "Downloading 50%" in self.model_line(m), "local chosen")
-        before = len(requests())
+        time.sleep(1)
+        self.assertEqual(self.row(m, "eve")["status"], "Waiting for its turn…")
         for name in self.KEEPS:
             self.let_go(server, name)
-        self.wait(lambda: not server.thinking, "online slots released")
-        self.wait(lambda: self.row(m, "eve")["status"] != "Waiting for its turn…", "fifth leaves online queue")
-        time.sleep(1)
-        self.assertFalse(any("say eve" in r["body"] for r in requests()), "the fifth task reached Otari")
-        self.assertEqual(len(requests()), before, "nothing further should reach Otari")
+        for name in (*self.KEEPS, "eve"):
+            self.wait(lambda: f"For {name}: done." in self.conversation(m, name), f"{name}'s answer", 30)
 
     def test_a_queued_task_waits_for_a_yes_to_storage(self):
         """A fifth task waits for a place. Meanwhile it turns out that its AI may
@@ -18412,9 +18407,10 @@ sys.exit(proc.wait())
         self.accept_storage_warning(m)
         self.wait(lambda: "For eve: done." in self.conversation(m, "eve"), "eve's answer after a yes", 30)
 
-    def unsent_after(self, change):
-        """A fifth task waits for a place while `change` runs in the window. The
-        window is asked as the place frees up, and the words stay here."""
+    def test_choosing_another_ai_stops_nothing(self):
+        """Another Otari server is chosen with four messages running and one
+        waiting. All finish where they were sent. The next in each chat, and a new
+        task, go to the new one."""
         m, server, _ = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         for i, name in enumerate(self.KEEPS):
@@ -18422,25 +18418,21 @@ sys.exit(proc.wait())
             self.wait(lambda: name in server.thinking, f"{name} online")
         self.add_item(m, "say eve")
         self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth to wait")
-        m.execute_script("""
-            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
-        """ + change)
+        other = self.chosen_instead(m)
         time.sleep(1)
         self.assertEqual(self.row(m, "eve")["status"], "Waiting for its turn…")
         for name in self.KEEPS:
             self.let_go(server, name)
-        self.wait(lambda: self.row(m, "eve")["status"] != "Waiting for its turn…", "the fifth to leave the line")
-        time.sleep(2)
-        self.assertFalse(any("say eve" in r["body"] for r in server.requests), "sent without a yes")
-        self.assertIn("Not sent. Choose another AI, then send it again.", self.row(m, "eve")["status"])
-        for name in self.KEEPS:  # those at work go on
+        for name in (*self.KEEPS, "eve"):
             self.wait(lambda: f"For {name}: done." in self.conversation(m, name), f"{name}'s answer", 30)
+            self.assertFalse(any(re.search(rf"(hold|say) {name}\b", r["body"]) for r in other.requests), f"{name} moved to the new AI")
+        self.add_item(m, "say fay")
+        self.wait(lambda: any("say fay" in r["body"] for r in other.requests), "a new task to go to the new AI", 30)
+        self.conversation(m, "eve")
+        self.real_type(m, "[data-testid=composer-input]", "say gus" + Keys.ENTER)
+        self.wait(lambda: self.question(m), "eve's chat to ask before it goes to the new AI", 20)
+        self.assertFalse(any("say gus" in r["body"] for r in (*server.requests, *other.requests)))
 
-    def test_a_queued_task_waits_when_its_ai_was_replaced(self):
-        self.unsent_after('p.saveGateway({...p.savedGateway(), model: "another"});')
-
-    def test_a_queued_task_waits_when_the_yes_is_gone(self):
-        self.unsent_after('Services.prefs.clearUserPref("skink.next.onlineYes");')
 
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is
@@ -18578,26 +18570,49 @@ sys.exit(proc.wait())
         self.accept_storage_warning(m)
         self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
 
-    def test_a_yes_goes_to_the_ai_it_named(self):
-        """Another AI is chosen while three tasks ask about the one before. The
-        questions stay, and a yes sends that task there and nowhere else. A new
-        task goes to the new AI."""
-        m, server = self.three_ask()
+    def test_a_task_with_a_question_about_its_page_stays_on_its_ai(self):
+        """Another AI is chosen while a task asks before it presses a button. The
+        question stays, and after a yes the task ends where it began."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText ?? ''")
+        self.run_item(m, "press ann")
+        self.wait(lambda: "Press ann" in prompt(), "ann's question", 60)
+        other = self.chosen_instead(m)
+        self.conversation(m, "ann")
+        self.wait(lambda: "Press ann" in prompt(), "ann's question to be there still")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow to be ready")
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: pressed == ["ann"], "ann's button", 20)
+        self.wait(lambda: "For ann:" in self.conversation(m, "ann"), "ann's answer", 30)
+        self.assertFalse(any("press ann" in r["body"] for r in other.requests))
+
+    def chosen_instead(self, m):
+        """Another Otari server, chosen and signed in to."""
         other = self.stand_in()
         other.issues = "other-key"
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, other)
         chosen = lambda: json.loads(m.execute_script('return Services.prefs.getStringPref("skink.agent.gateway", "{}")')).get("api")
         self.wait(lambda: chosen() == other.api, "the other AI to be chosen", 30)
-        self.still_ask(m, server)
-        self.conversation(m, "ann")
-        self.accept_storage_warning(m)
-        self.wait(lambda: "For ann: done." in self.conversation(m, "ann"), "ann's answer", 30)
-        self.assertFalse([r for r in other.requests if "say ann" in r["body"]], "a yes for one AI sent the words to another")
-        self.still_ask(m, server, ("bob", "cat"))
-        self.add_item(m, "say dan")
-        self.wait(lambda: any("say dan" in r["body"] for r in other.requests), "a new task to go to the new AI", 30)
-        self.assertFalse([r for r in server.requests if "say dan" in r["body"]])
+        return other
+
+    def test_a_new_choice_ends_the_questions_about_the_one_before(self):
+        """Another AI is chosen while three tasks ask about the one before. Once
+        that's done the questions end, nothing went out and the words are kept.
+        Sent again, they go to the new AI."""
+        m, server = self.three_ask()
+        other = self.chosen_instead(m)
+        self.wait(lambda: all("Not sent" in (self.row(m, name)["status"] or "") for name in ("ann", "bob", "cat")), "the questions to end", 20)
+        time.sleep(1)
+        said = lambda ai: [r for r in ai.requests if re.search(r"say (ann|bob|cat)", r["body"])]
+        self.assertEqual((said(server), said(other)), ([], []))
+        m.execute_script("""
+            [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent === "say ann")
+              .querySelector("[data-testid=item-run]").click();
+        """)
+        self.wait(lambda: any("say ann" in r["body"] for r in other.requests), "ann to go to the new AI", 30)
+        self.assertEqual(said(server), [])
 
     def at_work(self, m, name):
         return m.execute_script("""

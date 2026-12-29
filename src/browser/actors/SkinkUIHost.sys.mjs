@@ -2125,8 +2125,8 @@ export function connect(window) {
 
   // Asks in the conversation, and waits. Only an answer to this question's own
   // number can be a yes. Stop, another one in its conversation, signing out of the
-  // AI it names, the agent stopping and the window closing are all a no. So is
-  // choosing where Skink's AI runs, unless there can be several tasks.
+  // AI it names, choosing where Skink's AI runs, the agent stopping and the
+  // window closing are all a no.
   // `instead` asks something else in the same place: whether to use an AI that
   // may store what it's sent.
   function askToShare(session, route, instead, custom = false) {
@@ -2149,13 +2149,6 @@ export function connect(window) {
     if (!question) return;
     questions.delete(session);
     tellQuestions();
-    const turn = turns.get(session);
-    // With several tasks, another AI can be chosen while this is open. The yes
-    // is for this task and the AI it named, whichever is chosen by then.
-    if (several && yes && turn) {
-      turn.named = true;
-      turn.byDefault = false;
-    }
     question.resolve(yes);
   }
 
@@ -2164,7 +2157,7 @@ export function connect(window) {
     for (const [session, { route }] of [...questions]) if (about(route)) endQuestion(session, false);
   }
 
-  const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault, several);
+  const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault);
 
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
@@ -2187,8 +2180,10 @@ export function connect(window) {
         // Skink may have picked another model at this server since.
         route = now;
       }
-      // The yes this agent started with may have been replaced since.
-      if (route.provider !== "Local" && !agreedToUse(route)) {
+      // The yes this agent started with may have been replaced since. With
+      // several tasks, what was sent before this window's last choice keeps
+      // the yes it was sent with.
+      if (route.provider !== "Local" && !(several && chosen !== defaultRoute) && !agreedToUse(route)) {
         throw new Told("Not sent. Skink needs your OK to use " + route.provider + ". Choose it again where Skink’s AI runs.");
       }
       current();
@@ -2213,11 +2208,12 @@ export function connect(window) {
   }
 
   // A question or a page read can outlive the saved pick. Don't take
-  // another model's mark (or its yes) as an answer for this one.
+  // another model's mark (or its yes) as an answer for this one. With several
+  // tasks, choosing another AI doesn't move what was sent already.
   function stillApproved({ route, byDefault }) {
     if (route.provider !== "Otari") return true;
     try {
-      if (byDefault) {
+      if (byDefault && !several) {
         const { api, model } = savedGateway();
         if (api !== route.destination || model !== route.model) return false;
       }
@@ -2228,14 +2224,13 @@ export function connect(window) {
   }
 
   // Whether a message that waited in the agent's line may go to its AI now. The
-  // agent asks just before it does. Only what was agreed to when it was sent
-  // counts: nobody is asked anything here.
+  // agent asks just before it does. The yes it was sent with counts as long as
+  // that account is signed in, whichever AI was chosen since. Nobody is asked here.
   async function maySend(mine, liveProc) {
     try {
-      const { route, byDefault } = mine;
+      const { route } = mine;
       if (route.provider !== "Local" && !sameAccount(await onlineRoute(route), route)) return false;
       return proc === liveProc && running(mine) && mine.sent && !mine.withdrawn && !mine.left &&
-        (route.provider === "Local" || !byDefault || !!agreedToUse(route)) &&
         stillApproved(mine) && (mine.began = true);
     } catch {
       return false;
@@ -2310,7 +2305,7 @@ export function connect(window) {
         useModelAnyway(route);
         showPick();
       }
-      mine.byDefault = !mine.named && (!record || record.byDefault);
+      mine.byDefault = !record || record.byDefault;
       if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model) ||
           route.provider === "ChatGPT") {
@@ -2621,7 +2616,7 @@ export function connect(window) {
 
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
-    if (!several) endQuestions(); // it was about the one chosen before
+    endQuestions(); // they were about the one chosen before
     // Without an agent, the next "open" starts one with it.
     if (proc) defaultRoute = route;
     routes.set(modelJob.number, route);
@@ -2787,7 +2782,7 @@ export function connect(window) {
   async function choose(place, address, number, anyway) {
     // At once, not when the choice is complete: a download or a sign-in takes a
     // while, and a yes meanwhile would still go to the AI being left. With
-    // several tasks that's what each question says, so they stay.
+    // several tasks they end in useByDefault: backing out changes nothing.
     if (!several) endQuestions();
     // A cancelled one may still be closing its file or its sign-in.
     while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
