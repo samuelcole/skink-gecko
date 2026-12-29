@@ -1,0 +1,86 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Memories, memoryLine } from "./memories.ts";
+import type { MemoryPage } from "../src/wire/client.ts";
+
+function page(id: string, more = false): MemoryPage {
+  return { memories: [{ id, content: id }], more, total: more ? 2 : 1 };
+}
+
+test("a page continues the same search after the last ID, only once", async () => {
+  const calls: unknown[] = [];
+  const list = new Memories({ list: async (query, after) => {
+    calls.push([query, after]);
+    return after ? page("second") : page("first", true);
+  }});
+  await list.open();
+  await list.search(" lamp ");
+  await Promise.all([list.more(), list.more()]);
+  assert.deepEqual(calls, [["", null], ["lamp", null], ["lamp", "first"]]);
+  assert.deepEqual(list.getSnapshot().rows.map(row => row.id), ["first", "second"]);
+  assert.equal(list.getSnapshot().more, false);
+});
+
+test("an old page cannot join a new search or repopulate a closed list", async () => {
+  let finish!: (result: MemoryPage) => void;
+  const list = new Memories({ list: async (query, after) => after || query === "later"
+    ? new Promise<MemoryPage>(resolve => { finish = resolve; }) : page(query || "initial", true) });
+  await list.open();
+  const old = list.more();
+  const fresh = list.search("new");
+  finish(page("stale"));
+  await Promise.all([old, fresh]);
+  assert.deepEqual(list.getSnapshot().rows, page("new").memories);
+  const later = list.search("later");
+  list.close();
+  finish(page("private"));
+  await later;
+  assert.deepEqual(list.getSnapshot().rows, []);
+  assert.equal(list.getSnapshot().query, "");
+});
+
+test("unavailable, unreadable and empty stores are different", async () => {
+  let attempt = 0;
+  const list = new Memories({ list: async () => {
+    if (++attempt === 1) return null;
+    if (attempt === 2) throw Error("read");
+    return { memories: [], total: 0, more: false };
+  }});
+  await list.recount();
+  assert.equal(list.getSnapshot().count, null);
+  await list.recount();
+  assert.equal(list.getSnapshot().failed, true);
+  const retry = list.recount();
+  assert.equal(list.getSnapshot().failed, true, "retry does not flash a startup message");
+  await retry;
+  assert.equal(list.getSnapshot().failed, false);
+  assert.equal(list.getSnapshot().count, 0);
+});
+
+test("failed pagination keeps the first page and can be retried", async () => {
+  let refuse = true;
+  const list = new Memories({ list: async (_, after) => {
+    if (!after) return page("one", true);
+    if (refuse) throw Error("read");
+    return page("two");
+  }});
+  await list.open();
+  await list.more();
+  assert.equal(list.getSnapshot().failed, true);
+  assert.deepEqual(list.getSnapshot().rows, page("one").memories);
+  refuse = false;
+  await list.more();
+  assert.equal(list.getSnapshot().rows.length, 2);
+  assert.equal(list.getSnapshot().failed, false);
+});
+
+test("unchecked records are not described as private everywhere", () => {
+  const memory = page("x").memories[0];
+  assert.equal(memoryLine(memory, "ChatGPT"), "Not brought up with an online AI");
+  assert.equal(memoryLine(memory, ""), "");
+  assert.equal(memoryLine({ ...memory, checked: true }, "Otari"), "");
+});
