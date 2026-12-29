@@ -668,10 +668,6 @@
   .skink-pane-root [data-bar] .skink-bar-open {
     left: 44px;
   }
-
-  [data-bar="up"] [data-testid="composer"] .skink-box-body {
-    padding-inline-start: 48px;
-  }
 }
 
 :root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
@@ -2998,7 +2994,10 @@
         min-height: 23px;
         max-height: 115px;
         /* The site's line is above it, and grows with the text: 27px. */
-        margin: calc(6px + 21em / 17) 12px 6px;
+        --reply-top: calc(6px + 21em / 17);
+        margin: var(--reply-top) 12px 6px;
+        /* Beside Back until the site's line puts the reply below its 44px target. */
+        margin-inline-start: calc(12px + 44px * max(0, sign(44px - var(--reply-top))));
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
