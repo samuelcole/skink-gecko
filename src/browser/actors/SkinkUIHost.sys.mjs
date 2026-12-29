@@ -1434,9 +1434,10 @@ export function connect(window) {
     }
   }
 
-  // Tools Skink wrote run only while the setting is on, in a window that isn't
-  // private, on an https page.
-  const runsSavedTools = session => learnsSites() && !isPrivate() &&
+  // Tools Skink wrote run only while both settings are on, in a window that
+  // isn't private, on an https page.
+  const authorsSites = () => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
+  const runsSavedTools = session => authorsSites() && !isPrivate() &&
     visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
 
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
@@ -1450,7 +1451,7 @@ export function connect(window) {
     if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
     const browser = panes.get(session)?.browser;
     const now = () => {
-      const shown = learnsSites() && !isPrivate() && visibleDocument(browser);
+      const shown = authorsSites() && !isPrivate() && visibleDocument(browser);
       return shown && String(shown.global.innerWindowId) === allowed.documentId && shown.uri.prePath === saved.origin ? shown.global : null;
     };
     const global = now();
