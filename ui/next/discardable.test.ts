@@ -9,7 +9,7 @@ import type { ListState } from "./list.ts";
 import { discardable } from "./discardable.ts";
 
 const state = { items: [{ identifier: "i", state: "open", sessionId: "s", status: "idle" }],
-  next: {}, queued: [], removing: [], modelWaiting: [] } as unknown as ListState;
+  next: {}, running: [], asking: {}, queued: [], removing: [], modelWaiting: [] } as unknown as ListState;
 const idle: TaskView = { identifier: "s", status: "idle", turns: [] };
 
 test("a conversation can stay while its idle page goes, but not an offer or a quotation", () => {
@@ -21,8 +21,8 @@ test("a conversation can stay while its idle page goes, but not an offer or a qu
 });
 
 test("the open task, work and unanswered questions keep the page", () => {
-  for (const change of [{ open: "i" }, { running: "i" }, { queued: ["i"] }, { modelWaiting: ["i"] },
-    { asking: { id: "i", text: "why", turns: 1 } }]) {
+  for (const change of [{ open: "i" }, { running: ["other", "i"] }, { queued: ["i"] }, { modelWaiting: ["i"] },
+    { asking: { i: { text: "why", turns: 1 } } }]) {
     assert.ok(!discardable({ ...state, ...change }, "s", () => idle));
   }
   assert.ok(!discardable(state, "s", () => ({ ...idle, status: "waiting" })));
