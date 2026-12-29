@@ -460,7 +460,7 @@ export class SkinkWireClient {
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
     answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
-      this.request("answerChoices", provider, stop),
+      this.request("answerChoices", provider, ...(stop === undefined ? [] : [stop])),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>

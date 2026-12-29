@@ -46,6 +46,16 @@ function createFakeTransport(): FakeTransport {
   };
 }
 
+test("opening the picker omits the stop rather than sending a null selection", async () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const list = client.providers.answerChoices("Otari");
+  const choose = client.providers.answerChoices("Otari", "Quick");
+  assert.deepEqual(fake.sent.map(request => request.args), [["Otari"], ["Otari", "Quick"]]);
+  for (const { id } of fake.sent) fake.respond({ id, result: { provider: "Otari", options: ["Quick"] } });
+  await Promise.all([list, choose]);
+});
+
 test("a request resolves with the matching id's result", async () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);
