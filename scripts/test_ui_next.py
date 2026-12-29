@@ -19947,7 +19947,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
     for i, line in enumerate(sys.stdin):
         message = json.loads(line)
         if i and (message.get('params') or {}).get('closedPage'):
-            with open(data + '/told', 'a') as f: f.write('x')
+            with open(data + '/told', 'a') as f: f.write(message['params']['id'] + '\\n')
             if os.path.exists(data + '/refuse'):
                 out(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32603, 'message': 'save failed'}}) + '\\n')
                 continue
@@ -19960,7 +19960,13 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
         one: another task's work neither holds it up nor sets it off."""
         m, server, _ = self.errands(agent=self.REFUSES_CLOSE)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        told = lambda: (self.data_root / "told").stat().st_size if (self.data_root / "told").exists() else 0
+        def told(name):
+            """How often its close was told. ann's is the first, then cat's."""
+            log = self.data_root / "told"
+            ids = log.read_text().split() if log.exists() else []
+            order = list(dict.fromkeys(ids))
+            at = ("ann", "cat").index(name)
+            return ids.count(order[at]) if len(order) > at else 0
         close = lambda name: (self.conversation(m, name), self.wait(lambda: self.page_on_show(m) == f"{server.site}/{name}.html", f"{name}'s page"),
                               self.real_click(m, "[data-testid=close-page]"))
         (self.data_root / "refuse").touch()
@@ -19973,21 +19979,21 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
         self.wait(lambda: "bob" in server.thinking, "bob at work", 30)
         # ann isn't at work, so all four tries are made while bob is.
         close("ann")
-        self.wait(lambda: told() == 4, "all the tries, though bob is at work", 10)
+        self.wait(lambda: told("ann") == 4, "all the tries, though bob is at work", 10)
         # cat is, on something else than its page: told once, until that ends.
         self.conversation(m, "cat")
         self.real_type(m, "[data-testid=composer-input]", "hold dan" + Keys.ENTER)
         self.wait(lambda: "dan" in server.thinking, "cat at work again", 30)
         close("cat")
-        self.wait(lambda: told() == 5, "cat's close to be told", 10)
+        self.wait(lambda: told("cat") == 1, "cat's close to be told", 10)
         self.let_go(server, "bob")
         self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
         time.sleep(3)  # longer than all the tries take
-        self.assertEqual(told(), 5, "told again while cat is at work")
+        self.assertEqual(told("cat"), 1, "told again while cat is at work")
         self.assertIn("dan", server.thinking, "closing the page stopped work that wasn't on it")
         (self.data_root / "refuse").unlink()
         self.let_go(server, "dan")
-        self.wait(lambda: told() == 6, "cat's close, once its own work ends", 20)
+        self.wait(lambda: told("cat") == 2, "cat's close, once its own work ends", 20)
         self.assertEqual(self.pages_open(m), [])
 
     def test_close_page_asked_for_by_one_of_several_tasks(self):
