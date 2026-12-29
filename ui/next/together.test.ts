@@ -302,6 +302,18 @@ test("undo and restarting the agent respect a sign-in made after the task stoppe
   }
 });
 
+test("undo keeps the oversized reply warning ahead of a saved sign-in change", async () => {
+  const { list, items, prompts } = agent(["older words"]);
+  Object.assign(items[0]!, { sessionId: "s1", status: "failed", stopReason: { provider: "Otari", reason: "sign_in_changed" } });
+  await list.start();
+  await list.run("i1", "x".repeat(5000));
+  await list.tick("i1", true);
+  await list.tick("i1", false);
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
+  assert.equal(list.getSnapshot().refusals.i1, undefined);
+  assert.deepEqual(prompts, []);
+});
+
 test("a task whose sign-in changed says so, whichever AI is chosen, until it's sent again", async () => {
   const { list, slow, end } = agent(["a"]);
   slow.refuses = "a";

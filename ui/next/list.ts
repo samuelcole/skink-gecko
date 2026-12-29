@@ -607,6 +607,7 @@ export class TaskList {
   // after signing back in must not bring back the old prompt.
   #restoreStops(items: Item[]): Partial<ListState> {
     const stopped = items.filter(item => item.state === "open" && item.status === "failed" && item.stopReason &&
+      this.#state.runErrors[item.identifier] !== TOO_LONG &&
       !this.#state.items?.some(old => old.identifier === item.identifier && old.state === "open"));
     if (!stopped.length) return {};
     const runErrors = { ...this.#state.runErrors };
