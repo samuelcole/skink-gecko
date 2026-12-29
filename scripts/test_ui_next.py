@@ -14054,11 +14054,20 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         if not running:
             bad.mkdir()
         self.system_open(m, bad.as_uri())
+        expected = 'File not found.' if running else 'That’s a folder.'
         self.wait(lambda: m.execute_script('''
-            return document.querySelector('[data-testid=incoming-link]')?.innerText === 'Skink couldn’t open this file.';
-        '''), 'a plain file error')
+            return document.querySelector('[data-testid=incoming-link]')?.innerText;
+        ''') == expected, 'a plain file error')
         self.assertFalse(firefox())
         self.assertTrue(shown(), 'the error should not replace the open page')
+        self.assertTrue(m.execute_script('''
+            const note = document.querySelector('[data-testid=incoming-link]');
+            const text = document.createRange();
+            text.selectNodeContents(note);
+            const box = note.getBoundingClientRect(), words = text.getBoundingClientRect();
+            return words.width > 0 && words.left >= box.left && words.right <= box.right &&
+              words.top >= box.top && words.bottom <= box.bottom && note.scrollWidth <= note.clientWidth;
+        '''), 'the full file error should be visible')
 
     def test_system_file_at_launch(self):
         self.check_system_file(False)

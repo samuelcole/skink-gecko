@@ -2119,14 +2119,16 @@ export function connect(window) {
     try {
       check(fileURI.schemeIs("file") && !fileURI.host && principal.isSystemPrincipal);
       const file = fileURI.QueryInterface(Ci.nsIFileURL).file;
-      check(file.isFile() && /\.html?$/i.test(file.leafName));
+      if (!file.exists()) return "File not found.";
+      if (file.isDirectory()) return "That’s a folder.";
+      if (!file.isFile() || !/\.html?$/i.test(file.leafName)) return "Not an HTML file.";
       const { browser } = ensurePane(null);
       SkinkAgent.localAddresses.release(browser);
       browser.loadURI(fileURI, { triggeringPrincipal: principal });
       window.skinkPaneHost.reveal(browser);
       return file.leafName;
     } catch {
-      return "Skink couldn’t open this file.";
+      return "Can’t open file.";
     }
   }
 
