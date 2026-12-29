@@ -481,6 +481,10 @@ while True:
         for u in said.get(p["sessionId"], []): out(method="session/update", params={"sessionId": p["sessionId"], "update": u})
         out(id=m["id"], result={})
     elif method == "skink/items":
+        if os.path.exists(data + "/other-page"):  # another program moved the first one's page
+            items[0]["page"] = open(data + "/other-page").read()
+            os.remove(data + "/other-page")
+            with open(data + "/items.json", "w") as f: json.dump(items, f)
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
             if os.path.exists(data + "/slow-add"): time.sleep(1)
@@ -7516,8 +7520,8 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
 
-    def test_close_page_of_a_found_task_keeps_its_next_page(self):
-        """All saved as it's found again, it still opens with the page it was on last, and that can be closed too."""
+    def found_with_all_saved(self):
+        """A completed task found again, its close and the page after it saved only now. Its row is still there to press."""
         m = self.close_with_save_errors(99)
         items = lambda: json.loads((self.data_root / "items.json").read_text())
         at = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
@@ -7530,45 +7534,75 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(items()[0]["page"], after)
         (self.data_root / "fail-close").write_text("0")
         self.real_type(m, "[data-testid=add-input]", "draft.html")
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=found] [data-testid=item-open]').length") == 1, "the completed task to be found")
         self.wait(lambda: items()[0]["page"] == after, "both to be saved", 10)
         time.sleep(0.5)  # the window has the answer too
-        self.find_completed(m, "item-open")
+        self.point_away(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        return m, items, at, after
+
+    def test_close_page_of_a_found_task_keeps_its_next_page(self):
+        """All saved as it's found again, it still opens with the page it was on last, and that can be closed too."""
+        m, items, at, after = self.found_with_all_saved()
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
         self.wait(lambda: at() == after, "its page to come back", 10)
         self.columns_settled(m)
         self.real_click(m, "[data-testid=close-page]")
         self.wait(lambda: items()[0]["page"] is None, "that close to be saved", 10)
 
+    def test_close_page_of_a_found_task_then_deleted(self):
+        """Where its chat went is forgotten with it."""
+        m, items, _, _ = self.found_with_all_saved()
+        pref = "skink.chatRoute." + items()[0]["sessionId"]
+        m.execute_script("Services.prefs.setStringPref(arguments[0], 'x')", script_args=[pref])
+        self.real_click(m, "[data-testid=found] [data-testid=item-remove]")
+        self.real_click(m, "[data-testid=found] [data-testid=item-delete]")
+        self.wait(lambda: items() == [], "the task to be deleted")
+        self.wait(lambda: not m.execute_script("return Services.prefs.prefHasUserValue(arguments[0])", [pref]), "its route to go", 5)
+
+    def test_close_page_then_moved_elsewhere(self):
+        """Once all is saved, an address another program gave the task is the one that counts."""
+        m, items, at, after = self.found_with_all_saved()
+        other = after.replace("?next", "?other")
+        (self.data_root / "other-page").write_text(other)
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", "draft")
+        self.wait(lambda: not (self.data_root / "other-page").exists(), "another search")
+        time.sleep(1)
+        self.assertEqual(items()[0]["page"], other, "searching wrote the old address back")
+        self.point_away(m)
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: at() == other, "the newer page", 10)
+
     def test_close_page_warns_only_over_its_own_task(self):
         """Put back on the list while you're at another task, it waits until you open it."""
-        m = self.close_with_save_errors(99)
+        m = self.start_close_page()
         items = lambda: json.loads((self.data_root / "items.json").read_text())
         name = items()[0]["text"]
         warned = lambda: m.execute_script("return document.querySelector('#notices .notice span')?.textContent.trim() ?? null")
-        # Closed once more after it was completed, so that nothing was said yet.
-        self.wait(warned, "the first warning")
+        self.wait(lambda: items()[0].get("page"), "its page to be saved")
         self.real_click(m, "[data-testid=composer-done]")
         self.point_away(m)
         self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
-        (self.data_root / "fail-close").write_text("0")
         self.find_completed(m, "item-open")
-        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
-        self.real_type(m, "[data-testid=composer-input]", "open " + name.removeprefix("open ") + Keys.ENTER)
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=close-page]') && !document.querySelector('[data-testid=item-stop]')"), "its page again", 20)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=close-page]')"), "its page again", 20)
         self.columns_settled(m)
-        self.assertIsNone(warned())
         (self.data_root / "fail-close").write_text("99")
         self.real_click(m, "[data-testid=close-page]")
         self.real_click(m, "[data-testid=composer-done]")
         time.sleep(4)  # longer than all the retries take
+        self.assertEqual((self.data_root / "close-attempts").stat().st_size, 4)
+        self.assertIsNone(warned())
+        clear = lambda: (m.execute_script("document.querySelector('[data-testid=add-input]').select()"),
+                         self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE))
+        clear()
         self.run_item(m, "say two")
         self.find_completed(m, "item-reopen")
         self.wait(lambda: items()[0]["state"] != "archived", "it to be back on the list")
         time.sleep(4)
         self.screenshot(m, f"{self._testMethodName}-other")
         self.assertIsNone(warned(), "its warning is over another task")
-        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
-        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+        clear()
         self.open_row(m, name)
         self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
 

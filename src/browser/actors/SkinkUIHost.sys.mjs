@@ -662,6 +662,9 @@ export function connect(window) {
     if (!reply.error) {
       record.saved = page;
       if (close?.byPerson && record.close) record.close.byPerson = record.close.own; // theirs is saved after all
+      // Off the list with all of it saved, there's nothing left to say. What
+      // the agent has counts from here, also once something else changes it.
+      if (record.gone && !record.close && record.want === page) record.want = undefined;
     } else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
   }
