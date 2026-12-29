@@ -5095,6 +5095,54 @@ class UINext(unittest.TestCase):
             tip.keyup(modifier);
         """, script_args=["Meta" if MAC else "Control", key])
 
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_page_line_stays_behind_new_task(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+        # Hold the line still, with its gap at the top centre.
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"ui.prefersReducedMotion": 1})
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "Compare hours. CALL " + json.dumps(calls))
+        self.wait(lambda: self.slow_requests, "the second page", timeout=30)
+        for width in (1280, 390):
+            for dark in (False, True):
+                name = f"page-line-{width}-{'dark' if dark else 'light'}"
+                self.look(m, width, 800, dark)
+                self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-page-line[data-on] g path')"), "the page line")
+                before = self.shot_pixels(m, name + "-before")
+                self.new_task_key(m)
+                self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'add-input'"), "new task")
+                after = self.shot_pixels(m, name)
+                with self.subTest(width=width, dark=dark):
+                    if width == 390:
+                        # The list replaces the page here, rather than covering it.
+                        self.assertFalse(m.execute_script("return !!document.querySelector('.skink-page-line[data-on]')"))
+                        # Across the six-pixel mat at the left edge of the page.
+                        points = [(x, 80) for x in range(6)]
+                    else:
+                        left, top, right, bottom = m.execute_script("""
+                            const box = document.querySelector('[data-testid=add]').getBoundingClientRect();
+                            const y = document.getElementById('panes').getBoundingClientRect().top - 4;
+                            return [box.left, y, box.right, box.bottom];
+                        """)
+                        self.assertGreater(bottom, top + 5)
+                        # Clear of the hint, caret and centre gap. The stroke must
+                        # be visible before opening, then give way to solid fill.
+                        points = [(left + (right - left) / 4, top + dy) for dy in range(-4, 5)]
+
+                    def contrast(shot):
+                        scale = shot[0] / width
+                        colours = [pixel_at(shot, x * scale, y * scale) for x, y in points]
+                        return max(max(c) - min(c) for c in zip(*colours))
+
+                    self.assertGreater(contrast(before), 40, name)
+                    self.assertLess(contrast(after), 5, name)
+                self.new_task_key(m)
+
     def test_new_task_opens_the_box_fresh_over_a_page(self):
         """Command-T (Control-T elsewhere), with a page already open: the
         list stays on the left, and the box opens to its own full shape,
