@@ -126,6 +126,51 @@ test("choosing another AI stops nothing that was sent, and the next message uses
   }
 });
 
+test("a reply written after another AI is chosen isn't joined to one sent before", async () => {
+  const { list, prompts, end } = agent(["a"]);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "one");
+  list.sendNext("i1", "two");
+  list.settingUp("otari");
+  list.sendNext("i1", "three"); // for the new one, whichever that will be
+  list.chose(1);
+  list.sendNext("i1", "four");
+  assert.equal(list.getSnapshot().next.i1!.text, "one\n\ntwo\n\nthree\n\nfour");
+  assert.deepEqual(list.unsent(), { i1: "one\n\ntwo\n\nthree\n\nfour" });
+  for (let n = 0; n < 3; n++) {
+    await settle();
+    end("s1");
+  }
+  await settle();
+  assert.deepEqual(prompts.map(params => [params.prompt[0].text, params._meta?.choice ?? params.choice]),
+    [["a", 0], ["one\n\ntwo", 0], ["three\n\nfour", 1]]);
+  assert.deepEqual(list.getSnapshot().next, {});
+});
+
+test("replies for two AIs all go back in the box in order, or only those for one that isn't used after all", async () => {
+  for (const how of ["take back", "stop", "stayed"]) {
+    const { list, prompts, end } = agent(["a"]);
+    const back: string[] = [];
+    list.returned = (_id, text) => back.push(text);
+    await list.start();
+    void list.run("i1");
+    await settle();
+    list.sendNext("i1", "one");
+    list.settingUp("otari");
+    list.sendNext("i1", "two");
+    if (how === "take back") list.takeBack("i1");
+    if (how === "stop") list.stop("i1");
+    if (how === "stayed") list.stayed();
+    await settle();
+    assert.deepEqual(back, [how === "stayed" ? "two" : "one\n\ntwo"], how);
+    end("s1");
+    await settle();
+    assert.deepEqual(prompts.map(params => params.prompt[0].text), how === "stayed" ? ["a", "one"] : ["a"], how);
+  }
+});
+
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {
   const { list, items, cancelled, prompts, slow } = agent(["a"]);
   await list.start();

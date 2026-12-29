@@ -18433,6 +18433,29 @@ sys.exit(proc.wait())
         self.wait(lambda: self.question(m), "eve's chat to ask before it goes to the new AI", 20)
         self.assertFalse(any("say gus" in r["body"] for r in (*server.requests, *other.requests)))
 
+    def test_a_reply_after_another_ai_is_chosen_goes_to_that_one(self):
+        """Two replies wait in one chat, one written before another Otari server
+        is chosen and one after. Each goes to the AI it was written for, and the
+        second only after a yes."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        reply = lambda words: self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+        self.run_item(m, "hold ann")
+        self.wait(lambda: "ann" in server.thinking, "ann online")
+        self.conversation(m, "ann")
+        reply("say bob")
+        other = self.chosen_instead(m)
+        self.conversation(m, "ann")
+        reply("say cat")
+        time.sleep(1)
+        self.let_go(server, "ann")
+        self.wait(lambda: "For bob: done." in self.conversation(m, "ann"), "the first reply's answer", 30)
+        self.wait(lambda: self.question(m), "a question before the second goes to the new AI", 20)
+        self.assertFalse(any("say cat" in r["body"] for r in (*server.requests, *other.requests)), "sent before a yes")
+        self.accept_storage_warning(m)
+        self.wait(lambda: "For cat: done." in self.conversation(m, "ann"), "the second reply's answer", 30)
+        self.assertFalse(any("say cat" in r["body"] for r in server.requests), "the second went to the old AI")
+        self.assertTrue(any("say cat" in r["body"] for r in other.requests))
 
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is

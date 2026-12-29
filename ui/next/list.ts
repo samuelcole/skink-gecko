@@ -90,7 +90,7 @@ export function itemOf(state: ListState, id: string | null): Item | undefined {
 /** One of those on its way to another agent's list, with the reply written
  * while it waited. */
 export interface HeldEntry extends ModelWaitingEntry {
-  next?: { text: string; choice: number };
+  next?: Pick<Waiting, "text" | "choice" | "later">;
   /** The item itself, if it's completed: no agent lists those. */
   item?: Item;
   /** There's no agent to take it after all: its words go back in the box. */
@@ -106,7 +106,7 @@ function wordsOf(replies: [string, FollowUp | undefined][]): Record<string, stri
 
 /** The replies among what one agent's list left for the next, by item id. */
 export function unsentIn(held: HeldEntry[]): Record<string, string> {
-  return wordsOf(held.flatMap(({ id, followUp, next }): [string, FollowUp | undefined][] => [[id, followUp], [id, next?.text]]));
+  return wordsOf(held.flatMap(({ id, followUp, next }): [string, FollowUp | undefined][] => [[id, followUp], [id, next && allWords(next)]]));
 }
 
 /** Whether an item waits for the person: it's open, and Skink isn't on it,
@@ -151,7 +151,8 @@ function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): 
 export type Sent = boolean | null;
 
 /** Words waiting to be sent to an item's conversation. */
-type Waiting = { text: string; closes: boolean; choice: number; before: object[]; answered?: boolean; held?: boolean };
+type Waiting = { text: string; closes: boolean; choice: number; before: object[]; answered?: boolean; held?: boolean; later: { text: string; choice: number }[] };
+const allWords = ({ text, later }: Pick<Waiting, "text" | "later">) => [text, ...later.map(other => other.text)].join("\n\n");
 
 export class TaskList {
   /** What people call the AI in use, such as "Otari". */
@@ -191,6 +192,7 @@ export class TaskList {
   // `held`: its item still waits for the model, so it has no place yet.
   // `closes`: it was written instead of answering a question, so it goes on
   // with the turn that asked, ahead of the rest of the line.
+  // `later`: words for an AI chosen since, which follow in turns of their own.
   #next = new Map<string, Waiting>();
   // Replies on their way to the agent, by item id, until it says it has them.
   #sending = new Map<string, string>();
@@ -295,10 +297,10 @@ export class TaskList {
       this.#next.delete(entry.id);
       return {
         ...entry,
-        next: next && { text: next.text, choice: next.choice },
+        next,
         item: this.#kept.get(entry.id),
         giveUp: () => {
-          if (next) this.returned?.(entry.id, next.text, false);
+          if (next) this.returned?.(entry.id, allWords(next), false);
           entry.resolve(null);
         },
       };
@@ -311,7 +313,7 @@ export class TaskList {
   take({ id, followUp, choice, resolve, next, item }: HeldEntry): void {
     if (item) this.#kept.set(id, item);
     void this.run(id, followUp, choice).then(resolve);
-    if (next) this.sendNext(id, next.text, { choice: next.choice });
+    if (next) for (const { text, choice } of [next, ...next.later]) this.sendNext(id, text, { choice });
   }
 
   /** The model's state, at the start or from a later `_skink/model` push.
@@ -369,7 +371,7 @@ export class TaskList {
 
   /** Everything sent that has yet to go. */
   #inLine(): { choice: number }[] {
-    return [...this.#modelWaitingEntries, ...this.#next.values(), ...this.#tickets.values()];
+    return [...this.#modelWaitingEntries, ...[...this.#next.values()].flatMap(next => [next, ...next.later]), ...this.#tickets.values()];
   }
 
   /** The AI stays the one it was. What waited for another isn't sent to it. */
@@ -381,6 +383,13 @@ export class TaskList {
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
     for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
+    for (const [id, entry] of this.#next) {
+      const words = entry.later.filter(other => other.choice === NEXT_AI);
+      if (!words.length) continue;
+      entry.later = entry.later.filter(other => other.choice !== NEXT_AI);
+      this.#set({ next: this.#line() });
+      this.returned?.(id, words.map(other => other.text).join("\n\n"), false);
+    }
   }
 
   #startWaiting(): void {
@@ -865,7 +874,7 @@ export class TaskList {
     for (const entry of this.#modelWaitingEntries) {
       entry.choice = choice;
       const next = this.#next.get(entry.id);
-      if (next) next.choice = choice;
+      if (next) for (const words of [next, ...next.later]) words.choice = choice;
     }
   }
 
@@ -887,18 +896,25 @@ export class TaskList {
 
   /** Puts words for an item that Skink is busy with in the line, or for one
    * that waits for the model, to follow it. More of them join the ones already
-   * waiting, and are answered together. `closes`: they were written instead of
-   * answering its question. */
+   * waiting, and are answered together, unless another AI was chosen in between
+   * (with several tasks). `closes`: they were written instead of answering its
+   * question. */
   sendNext(id: string, text: string, { choice = this.#choice, closes = false } = {}): void {
     const waiting = this.#next.get(id);
     if (waiting) {
-      waiting.text = `${waiting.text}\n\n${text}`;
+      const last = waiting.later.at(-1) ?? waiting;
+      if (this.#state.together && last.choice !== choice) waiting.later.push({ text, choice });
+      else last.text = `${last.text}\n\n${text}`;
       waiting.closes ||= closes;
       this.#set({ next: this.#line() });
       return;
     }
+    this.#follow(id, { text, closes, choice, later: [] });
+  }
+
+  #follow(id: string, words: Pick<Waiting, "text" | "closes" | "choice" | "later">): void {
     const held = this.#state.modelWaiting.includes(id);
-    this.#next.set(id, { text, closes, choice, before: [], held });
+    this.#next.set(id, { ...words, before: [], held });
     if (held) this.#set({ next: this.#line() });
     else this.#lineUp(id);
   }
@@ -920,10 +936,18 @@ export class TaskList {
     const back = (sent: Sent) => {
       if (!sent) this.returned?.(id, entry.text, sent === false);
     };
-    if (this.#modelReady && entry.choice !== NEXT_AI) return back(await this.#work(id, entry.text, entry.choice, entry.closes));
+    // Once these are on their way, the words for the next AI are next.
+    const [then, ...later] = entry.later;
+    const follow = () => then && this.#follow(id, { ...then, closes: false, later });
+    if (this.#modelReady && entry.choice !== NEXT_AI) {
+      const work = this.#work(id, entry.text, entry.choice, entry.closes);
+      follow();
+      return back(await work);
+    }
     // Not awaited: it waits for the model outside this line.
     this.#set({ next: this.#line() });
     void this.run(id, entry.text, entry.choice).then(back);
+    follow();
   }
 
   /** Takes them out of the line, and gives them back. */
@@ -933,7 +957,7 @@ export class TaskList {
     this.#next.delete(id);
     const unseen = entry.answered && this.#state.open !== id && !this.#state.unseen.includes(id);
     this.#set({ next: this.#line(), unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
-    this.returned?.(id, entry.text, false);
+    this.returned?.(id, allWords(entry), false);
   }
 
   /** Replies that were sent but that the agent doesn't have yet, by item id.
@@ -943,7 +967,7 @@ export class TaskList {
       ...this.#sending,
       ...[...this.#tickets].map(([id, { text }]): [string, FollowUp | undefined] => [id, text]),
       ...this.#modelWaitingEntries.map(({ id, followUp }): [string, FollowUp | undefined] => [id, followUp]),
-      ...[...this.#next].map(([id, { text }]): [string, FollowUp | undefined] => [id, text]),
+      ...[...this.#next].map(([id, next]): [string, FollowUp | undefined] => [id, allWords(next)]),
     ]);
   }
 
@@ -954,7 +978,7 @@ export class TaskList {
 
   #line(): ListState["next"] {
     const still = new Set<object>([...this.#tickets.values(), ...this.#next.values()]);
-    return Object.fromEntries([...this.#next].map(([id, { text, closes, before, held }]) => [id, { text, first: closes || (!held && !before.some(other => still.has(other))) }]));
+    return Object.fromEntries([...this.#next].map(([id, { closes, before, held, ...words }]) => [id, { text: allWords(words), first: closes || (!held && !before.some(other => still.has(other))) }]));
   }
 
   /** One turn, once it's an item's place in the line. `closes`: it's a reply

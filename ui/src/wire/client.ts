@@ -475,11 +475,11 @@ export class SkinkWireClient {
     onShareQuestion: (handler: (asked: ShareAsked[]) => void): Unsubscribe =>
       this.on("shareQuestion", args => handler((args as [ShareAsked[]])[0])),
     answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
-    /** The current automatic pick or its storage warning changed (new UI only). */
     /** The AI for new messages was signed out of, while others' tasks go on. `missing`:
      * this computer has none. `at`: where to sign in again, if the person should be asked now. */
     onAiLeft: (handler: (missing: boolean, at: { place: "otari" | "chatgpt"; server: string | null } | null) => void): Unsubscribe =>
       this.on("aiLeft", args => handler(...(args as [boolean, { place: "otari" | "chatgpt"; server: string | null } | null]))),
+    /** The current automatic pick or its storage warning changed (new UI only). */
     onModelRenewed: (handler: (warning: string | null) => void): Unsubscribe =>
       this.on("modelRenewed", args => handler((args as [string | null])[0])),
     /** Pushed just before `open` is refused because another copy of Skink
