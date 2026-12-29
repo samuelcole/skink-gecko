@@ -76,6 +76,7 @@ the old UI doesn't have:
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
 
@@ -107,7 +108,7 @@ or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
 the page since their message. If so, the page can be handed back. The host answers
 the agent's `_skink/recalled` itself. `memory.getState(again?)` answers
-with `{enabled, asking?, install}`, and downloads this release's service once a model
+with `{enabled, asking?, install, memorySaveFailed?}`, and downloads this release's service once a model
 is chosen (after the local model's own download) if the service isn't there; the shell asks every second during a download.
 `again` re-checks a service that has failed, instead of waiting for the next message to try it;
 `asking` is true while that re-check, or the original start, is still under way.
@@ -115,6 +116,9 @@ is chosen (after the local model's own download) if the service isn't there; the
 service; messages go ahead meanwhile), `installed`, `failed` (with `reason: "room"` when
 the disk is too full, `"unreadable"` when the memories are there but can't be read, or `"start"` for any other failure to run), or `waiting` for an agent that started without memory,
 which the shell replaces once no task is running.
+The agent's notification `_skink/memory` with `memorySaveFailed: true` says that
+a message was lost to memory. It holds no words, task or account. The flag stays
+set until the window closes, also if the list wasn't open yet.
 `memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
@@ -441,6 +445,7 @@ is `{channel, type, text}`.
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `modelRenewed` | `[warning]` | The automatic pick or its storage warning changed. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
+| `memorySaveFailed` | `[]` | A message was lost to memory. New UI only. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |
 | `pages.call` | `[session, id, name, args, binding]` | A page-tool call to run; answer with `pages.result`. |

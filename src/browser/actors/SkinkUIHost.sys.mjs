@@ -606,7 +606,7 @@ export function connect(window) {
     }, wait);
   }
 
-  function saveAddress(record) {
+  function saveAddress(record, retry = true) {
     const { item, want, close } = record;
     if (!item || record.busy || close?.timer || (!close && (want === undefined || want === record.saved))) return;
     if (!proc) return retryClose(record, close);
@@ -621,7 +621,11 @@ export function connect(window) {
       // It never got there, so it isn't refused either: the next agent gets it.
       if (!saving.delete(id)) return;
       record.busy = false;
-      retryClose(record, record.close);
+      if (record.close) retryClose(record, record.close);
+      // Give a newer address its turn, or try this one just once more. A
+      // later navigation or reconnect can try again.
+      else if (record.want !== page) saveAddress(record);
+      else if (retry) saveAddress(record, false);
     });
   }
 
@@ -1600,6 +1604,8 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
+    for (const call of memoryLists.values()) call.reject(new Error("Skink's AI stopped"));
+    memoryLists.clear();
     const pending = starting;
     starting = null;
     proc = null;
@@ -1640,11 +1646,30 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
+          // A message is lost to memory. It doesn't say which.
+          if (parsed.method === "_skink/memory" && parsed.id == null) {
+            if (parsed.params?.memorySaveFailed === true && !memorySaveFailed) {
+              memorySaveFailed = true;
+              emit({ pane: "memorySaveFailed", args: [] });
+            }
+            return;
+          }
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
+            return;
+          }
+          if (parsed.method === undefined && memoryLists.has(parsed.id)) {
+            const call = memoryLists.get(parsed.id);
+            memoryLists.delete(parsed.id);
+            const page = asObject(parsed.result);
+            if (parsed.error || !Array.isArray(page.memories) || !Number.isInteger(page.total) || typeof page.more !== "boolean") {
+              call.reject(new Error("Skink couldn't read the list"));
+            } else {
+              call.resolve(page);
+            }
             return;
           }
           if (parsed.method === undefined) {
@@ -1844,6 +1869,9 @@ export function connect(window) {
   // Sign-ins from before Otari's API moved that it has refused, by account.
   // They stay saved until choosing Otari has signed in again.
   const refusedSignIns = new Set();
+  // Expired sign-ins that were deleted and not replaced yet, by origin. A bare
+  // address doesn't say which path the one before it used.
+  const unreplaced = new Map();
 
   // Starts the saved online provider. Returns null without a yes to it:
   // nothing has started and no request has been made.
@@ -2247,7 +2275,9 @@ export function connect(window) {
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
+  let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
+  const memoryLists = new Map(); // Settings reads, not chat requests
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2328,10 +2358,12 @@ export function connect(window) {
       if (anyway) useServerAnyway(chosenOrigin);
       check(!unsureServer(chosenOrigin)); // before anything goes there
     }
+    // Kept after a failed try, so the next one doesn't go to another path.
+    let replacing = explicit ? null : unreplaced.get(chosenOrigin) ?? null;
     const matches = api => parsed.ok && (explicit
       ? api === chosenOrigin + explicit
       : new URL(api).host === hostOf(address));
-    const find = apis => apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
+    const find = apis => replacing ? apis.find(api => api === replacing) : apis.find(matches) ?? apis.find(api => matches(otariRequestApi(api)));
     const saved = () => find([...savedGateways().keys()].filter(api => !refusedSignIns.has(gatewayIdentity(api))));
     function checkOrigin(origin) {
       if (origin !== chosenOrigin) throw new Told("Your sign-in is for " + origin + ". Enter that address to use it.");
@@ -2340,7 +2372,7 @@ export function connect(window) {
       try {
         // One that was refused is replaced under its own address, because the
         // agent files that server's chats by it.
-        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? address]);
+        const result = await otari("otari.connectChat", [find([...savedGateways().keys()]) ?? replacing ?? address]);
         if (result === "locked") throw new Told("Unlock credential storage and try again.");
         return result === "connected" || result === "cancelled" ? result : "failed";
       } finally {
@@ -2383,6 +2415,9 @@ export function connect(window) {
         // search uses it too.
         if (again || job.cancelled || error?.name !== "NotAllowedError" || !otari("otari.chatServers", []).includes(api)) throw error;
         check(await otari("otari.disconnect", [api]) === "revoked");
+        replacing = api;
+        unreplaced.set(chosenOrigin, api);
+        if (job.cancelled) return false; // or a new sign-in would open after Stop
       }
     }
     if (job.cancelled) return false;
@@ -2390,6 +2425,7 @@ export function connect(window) {
     if (job.cancelled) return false;
     saveYes(route); // not before: a choice that was stopped isn't one
     saveGateway(pick);
+    unreplaced.delete(chosenOrigin);
     return useByDefault(route, "--gateway");
   }
 
@@ -2765,6 +2801,22 @@ export function connect(window) {
 
       if (action === "settings.signOut") return signOut(...args);
 
+      if (action === "settings.memories") {
+        const [query, after] = args;
+        check(typeof query === "string" && query.length <= 1000 && (after === null || typeof after === "string"));
+        if (!proc || memoryWorks === null) return null;
+        check(memoryWorks);
+        const id = "skink-memory-list-" + Services.uuid.generateUUID();
+        const call = Promise.withResolvers();
+        memoryLists.set(id, call);
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory",
+          params: { action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} } }) + "\n").catch(error => {
+          memoryLists.delete(id);
+          call.reject(error);
+        });
+        return call.promise;
+      }
+
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
 
       if (action === "settings.makeDefaultBrowser") return void await ShellService.setDefaultBrowser(false);
@@ -2773,7 +2825,10 @@ export function connect(window) {
 
       if (action === "cancelModel") return cancelModel();
 
-      if (action === "memory.getState") return memoryState(args[0] === true);
+      if (action === "memory.getState") {
+        const state = await memoryState(args[0] === true);
+        return memorySaveFailed ? { ...state, memorySaveFailed: true } : state;
+      }
 
       if (action === "memory.retryInstall") {
         if (memoryWorks === false) {

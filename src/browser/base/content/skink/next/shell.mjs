@@ -18,7 +18,7 @@
 
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
-import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
+import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -601,6 +601,8 @@ const host = {
   },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
+  canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBackIgnoringUserInteraction,
+  goBack: () => navigateHistory(false),
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),
@@ -798,6 +800,25 @@ const host = {
   },
 };
 window.skinkPaneHost = host;
+
+function navigateHistory(forward) {
+  if (shown && !shown.skinkCovered && !signInOf(shown)) moveInHistory(shown, forward);
+}
+
+// Like Find, leave the shortcut to the page first (e.g. indent in an editor).
+const historyKeys = document.createXULElement("keyset");
+for (const bracket of ["[", "]"]) {
+  const key = document.createXULElement("key");
+  key.setAttribute("key", bracket);
+  key.setAttribute("modifiers", "accel");
+  key.setAttribute("reserved", "false");
+  key.addEventListener("command", () => {
+    if (document.querySelector("dialog:modal")) return;
+    if (document.querySelector(".skink-page-back")) navigateHistory(bracket === "]");
+  });
+  historyKeys.append(key);
+}
+document.documentElement.append(historyKeys);
 // Firefox's own "Learn more" links, as on the warning in a sign-in form that
 // isn't encrypted. They open like any other page, beside the task on show.
 window.openTrustedLinkIn = url => { host.open(url, { window: true }); };

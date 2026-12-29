@@ -2,7 +2,7 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. It runs when the user asks to end it, or once all of the session's work has merged.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
 
 | Skill | Outcome |
 | --- | --- |
@@ -58,6 +58,12 @@ The server's tools take exact field names, and every guess costs a failed call a
 - Pass `--repo samuelcole/skink-gecko` to every `gh pr` and `gh issue` command.
 - The repo holds only Skink's changes. Firefox's own files change only through `patches/skink.patch`, which stays as small as it can, so moving to a new Firefox release stays cheap. Moving to one is a normal SKK issue that changes `firefox.txt` and the patch.
 - Pinned builds: `agent.txt` names the skink-agent commit and `goose.txt` the goose commit the React renderer is built from. A change to either project itself is made in its own repo, by that repo's rules; this repo only moves the pin.
+
+## Early drafts
+
+At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. Open required companion PRs first and name them as dependencies. If blocked, preserve the local commit and record the blocker instead.
+
+Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Look up the branch's existing PR before creating one. Update the same PR as work continues. Before pushing a revision to a ready PR, return it to draft with `gh pr ready <number> --undo`, verify draft state and invalidate stale readiness in the ledger. If uncertain, stop before pushing. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
 
 ## Ownership
 
@@ -192,6 +198,20 @@ Gecko's own pitfalls are in `AGENTS.md`. These are about the process, and each h
 - **Agent presets aren't always available right away.** A running session picks up new or changed `skink-*` presets on its own schedule, and loses them on a branch without them. A restart loads them. If you can't wait, run a built-in agent at the preset's model with the role brief, and record the deviation.
 - **Write test data from what the running app reports, not from another source's names.** Log the real values (labels, titles, paths, tool names) from the packaged app before writing a fixture for them.
 - **Read a model check's actual prompts before trusting its results.** A prompt built from a missing value reads `undefined`, and the model's "wrong" answer may be the right one.
+
+## Design check
+
+Before a substantial change, trace one operation in the plan. Who owns the state and decides policy? Which side calls which, through what interface? Compare the simplest alternative, including reusing or removing a path, and name a test that would catch a boundary violation. A small edit that moves a decision across a boundary counts; a local correction needs no extra write-up.
+
+Explore with rough, reversible changes. Say what you're trying to learn and when you'll discard or consolidate the experiment. Before readiness, remove temporary paths and check the surviving design again.
+
+For model work, plan held-out variants and have the reviewer inspect misses as well as passes. Even in prototypes, hold changes that infer intent or repair answers with magic words, semantic regexes or branches tailored to a task or evaluation. Parsing a documented format is fine. Keep the original failures, report unassisted model results separately from system results and disclose retries and fallbacks. Never weaken tests or scoring to turn a miss into a pass.
+
+Use the same path for every publisher's declared capabilities and explicitly learned behavior. Block demo-site exceptions, tool-name fingerprints, host-specific prompt hints and privileged defaults. Before claiming generality, repeat the check with renamed tools and on an unrelated site.
+
+Before readiness, the independent reviewer follows the operation in the resulting system, across unchanged callers and companion changes too. Check the plan against the code and tests. Could one path now bypass a decision or keep a stale copy? Would removing a layer leave the same guarantees? Moving code into more files proves nothing about who owns it.
+
+Hold even a green change for a material design regression. In the existing finding, show where the change causes harm, the simplest remedy you see and what test or inspection would clear the hold. For example, if two panes now decide when a grant expires, show how they can disagree; have both ask the existing owner and verify revocation in both. Taste, line counts and a preference for another abstraction aren't grounds to block. Recheck the remedy and affected paths only. Take a disputed tradeoff to the maintainer rather than reopening the design each round.
 
 ## Leave it better than you found it
 
