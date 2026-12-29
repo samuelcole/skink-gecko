@@ -715,14 +715,6 @@
     & .skink-page-back { top: 9px; left: 6px; }
     & .skink-address { left: 54px; }
   }
-
-  [data-bar] :is(.skink-bar-site, .skink-bar-note) {
-    left: 56px;
-  }
-
-  .skink-pane-root [data-bar] .skink-bar-open {
-    left: 44px;
-  }
 }
 
 :root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
@@ -2687,22 +2679,22 @@
       line-height: 21px;
     }
 
-    /* A page above the list: its box is all that says so. First, as in the bar
-       under a page, and away from the words and Go. */
+    /* A page above the list: its box is all that says so. After Back, as in
+       the bar under a page, and away from the words and Go. */
     & [data-testid="add"] .skink-close-page {
       top: 9px;
       right: auto;
-      left: 6px;
+      left: 50px;
       width: 44px;
       height: 44px;
     }
 
     & [data-testid="add"]:has(.skink-close-page) {
-      padding-inline: 54px 9px;
+      padding-inline: 98px 9px;
     }
 
     & [data-testid="add"]:has(.skink-close-page) .skink-address {
-      left: 54px;
+      left: 98px;
       right: 16px;
     }
 
@@ -3067,11 +3059,9 @@
       & [data-testid="composer"] .skink-field {
         min-height: 23px;
         max-height: 115px;
-        /* The site's line is above it, and grows with the text: 27px. */
-        --reply-top: calc(6px + 21em / 17);
-        margin: var(--reply-top) 12px 6px;
-        /* Beside Back until the site's line puts the reply below its 44px target. */
-        margin-inline-start: calc(12px + 44px * max(0, sign(44px - var(--reply-top))));
+        /* Under Back and Close page, 44px, and under the site's line, which
+           grows with the text: 27px. */
+        margin: max(44px, 6px + 21em / 17) 12px 6px;
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
@@ -3187,25 +3177,22 @@
   color: var(--quiet);
 }
 
+/* After Back. */
 [data-bar] .skink-close-page {
-  inset: 0 auto auto 0;
+  inset: 0 auto auto 44px;
   width: 44px;
   height: 44px;
 }
 
 [data-bar] :is(.skink-bar-site, .skink-bar-note) {
-  left: 56px; /* 12px into the button that opens the bar, clear of its ring */
+  left: 100px; /* 12px into the button that opens the bar, clear of its ring */
 }
 
-:root:not(#_) [data-bar="up"]:has(.skink-close-page) [data-testid="composer"] .skink-field {
-  margin-inline-start: 48px;
-}
-
-/* Leave the close button its own target. */
+/* Leave Back and Close page their own targets. */
 .skink-pane-root .skink-bar-open {
   position: absolute;
   z-index: 1;
-  inset: 0 0 0 44px;
+  inset: 0 0 0 88px;
   border-radius: 12px;
 }
 
