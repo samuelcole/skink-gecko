@@ -173,7 +173,8 @@ class UIVisits(UISearches):
               b.style = "position:fixed;inset:0;width:600px;height:400px";
               win.document.documentElement.append(b);
               b.docShellIsActive = true;
-              win.skinkPaneHost = {selected: () => b};
+              // Null while the page is away, as when the window is minimized.
+              win.skinkPaneHost = {selected: () => check.away ? null : b};
               const check = window.visitCheck = {win, on: noticed ? 0 : 1, since: Infinity, told: [], refused: 0,
                 open: url => b.loadURI(Services.io.newURI(url), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})})};
               rememberVisits(win, {watching: () => check.on, ask: async params => {
@@ -191,6 +192,12 @@ class UIVisits(UISearches):
         m.execute_script("const check = window.visitCheck; check.since = Date.now(); check.on ||= check.since")
         time.sleep(STAY + 15)
         # Asked about once, not every few seconds.
+        self.assertEqual(m.execute_script("return [window.visitCheck.told, window.visitCheck.refused]"), [[], 0 if noticed else 1])
+        # Nor again once the page has been away and is back.
+        m.execute_script("window.visitCheck.away = true")
+        time.sleep(8)
+        m.execute_script("window.visitCheck.away = false")
+        time.sleep(STAY + 15)
         self.assertEqual(m.execute_script("return [window.visitCheck.told, window.visitCheck.refused]"), [[], 0 if noticed else 1])
         # Another page of that site, opened since, is one.
         m.execute_script("window.visitCheck.open('https://get.example/?more')")

@@ -188,6 +188,7 @@ async function inHistory(db, { site, at }) {
 
 export function rememberVisits(window, { ask, watching }) {
   let stay = null; // the page in front: { browser, site, since, told }
+  const refused = new Map(); // each site's visit that the agent said no to
   const site = browser => {
     const uri = browser?.currentURI;
     return uri && (uri.schemeIs("https") || uri.schemeIs("http")) ? new URL(uri.spec).origin : null;
@@ -208,7 +209,7 @@ export function rememberVisits(window, { ask, watching }) {
     const at = page?.visits?.[0]?.date.getTime();
     const since = watching();
     // Looked at again: they can go on to another page of the same site.
-    if (!since || at < since || at === current.refused) return void (current.told = false);
+    if (!since || at < since || at === refused.get(now)) return void (current.told = false);
     // The history can be a moment late, and the agent can be away.
     const answer = at ? await ask({ action: "visit", site: now, at }) : null;
     if (answer?.kept) {
@@ -218,7 +219,7 @@ export function rememberVisits(window, { ask, watching }) {
     }
     // The agent said no: it isn't asked about this visit again.
     current.told = false;
-    if (answer) current.refused = at;
+    if (answer) refused.set(now, at);
   }
 
   // One at a time. Asked for again meanwhile, it looks once more.
