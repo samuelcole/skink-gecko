@@ -2989,7 +2989,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(now["level"], now)
         for off in now["columns"]:
             self.assertAlmostEqual(off, 0, delta=0.8, msg=f"in the tasks' own columns: {now}")
-        self.assertIn(now["title"], ("New task (⌘T)", "New task (Ctrl+T)"))
+        self.assertEqual(now["title"], "New task (⌘N or ⌘T)" if MAC else "New task (Ctrl+N or Ctrl+T)")
         self.real_click(m, "[data-testid=new-task]")
         self.wait(lambda: look()["focus"] == "add-input", "the keyboard in the box")
 
@@ -4896,7 +4896,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "opening turn finished")
             self.press_page(m)
             self.wait(lambda: m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"), "page has the keyboard")
-            self.new_task_key(m)
+            self.new_task_key(m, "n")
             on_list("")
             self.new_task_key(m)
             self.wait(lambda: bar() == "away" and document_id() == original, "back to the same page")
@@ -4918,7 +4918,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(i % 2), "theme")
             if page and i == 1:
                 self.real_click(m, "[data-testid=earlier]")
-            self.real_type(m, "[data-testid=bar]" if page and not i else reply, shortcut)
+            self.real_type(m, "[data-testid=bar]" if page and not i else reply,
+                           (Keys.META if MAC else Keys.CONTROL) + "n" if i == 1 else shortcut)
             on_list("another task" if i else "")
             time.sleep(0.5)  # Let the list and the box finish fading in for the picture.
             self.screenshot(m, f"{self._testMethodName}-{via}-list")
@@ -5030,17 +5031,18 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
         self.wait(lambda: any(row["open"] for row in self.rows(m)), "back to the completed task")
 
-    def new_task_key(self, m):
+    def new_task_key(self, m, key="t"):
         m.execute_script("""
             const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
             if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
             const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
-            const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
+            const key = arguments[1], upper = key.toUpperCase();
+            const letter = new KeyboardEvent("", {key, code: "Key" + upper, keyCode: upper.charCodeAt(0)});
             tip.keydown(modifier);
-            tip.keydown(t);
-            tip.keyup(t);
+            tip.keydown(letter);
+            tip.keyup(letter);
             tip.keyup(modifier);
-        """, script_args=["Meta" if MAC else "Control"])
+        """, script_args=["Meta" if MAC else "Control", key])
 
     def test_new_task_opens_the_box_fresh_over_a_page(self):
         """Command-T (Control-T elsewhere), with a page already open: the
@@ -5092,7 +5094,20 @@ class UINext(unittest.TestCase):
                         listLeft: document.querySelector('.skink-list').getBoundingClientRect().left};
             """)
 
-        new_task()
+        if MAC:
+            # Exercise the command behind the Mac menu's key equivalent, not a DOM keydown.
+            label = m.execute_script("""
+                const doc = Services.appShell.hiddenDOMWindow.document;
+                const item = doc.getElementById('menu_newNavigator');
+                const key = doc.getElementById(item.getAttribute('key'));
+                key.doCommand();
+                return [item.label, key.getAttribute('key').toLowerCase(), key.getAttribute('modifiers')];
+            """)
+            self.wait(lambda: box_state()["over"], "Mac menu opened New task")
+            self.assertEqual(label, ["New task", "n", "accel"])
+            new_task()
+            self.wait(lambda: not box_state()["over"], "Command-T closed it")
+        self.new_task_key(m, "n")
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
                   "the box to take the keyboard")
         self.wait(grown, "the box at its size")
@@ -17233,7 +17248,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
     def test_no_menu_opens_a_firefox_window(self):
         """Nothing in the Mac's menu bar or the Dock's menu opens a plain Firefox window, offers a Mozilla
         account or starts a second copy: with Skink's window open, from the Library's own copy of the menu
-        bar, and with no window open. New Window and a page in History open in Skink instead."""
+        bar, and with no window open. New task and a page in History open in Skink instead."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "garden.html").write_text("<title>The garden</title><h1>The garden</h1>")
         page = self.pages_server(folder) + "/garden.html"
@@ -17352,7 +17367,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             choose(where, "menu_newNavigator")
             time.sleep(2)
             if kinds().count("skink:app") != 1 or "navigator:browser" in kinds():
-                problems.append(f"{name}: New Window left {windows()}")
+                problems.append(f"{name}: New task left {windows()}")
                 close_all()
 
         new_window("Library in front", "Places:Organizer")
@@ -17380,10 +17395,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         if profiles != [False, False]:
             problems.append(f"Firefox's profiles are on: {profiles}")
 
-        # macOS keeps the app running with no window. New Window brings Skink's back.
+        # macOS keeps the app running with no window. Command-N brings Skink's back.
         m.execute_script("""const hidden = Services.appShell.hiddenDOMWindow, skink = window;
             hidden.setTimeout(() => skink.close(), 0);
-            hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
+            hidden.setTimeout(() => hidden.document.getElementById("key_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
         deadline = time.monotonic() + 15
         while not (found := find_skink()) and time.monotonic() < deadline:
@@ -17391,8 +17406,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
+            self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                      "ready to type a new task")
         else:
-            problems.append("no window open: New Window didn't open Skink's")
+            problems.append("no window open: New task didn't open Skink's")
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     @unittest.skipUnless(MAC, "only the Mac's menu bar opens the Library")
