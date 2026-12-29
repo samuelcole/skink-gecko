@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { siteDescription, type KnownSites } from "./knownSites.ts";
 
 export function SiteList({ sites }: { sites: KnownSites }) {
@@ -10,14 +10,18 @@ export function SiteList({ sites }: { sites: KnownSites }) {
   const ref = useRef<HTMLDivElement>(null);
   const busy = reading || !!removing;
 
-  async function remove(origin: string, index: number, button: HTMLButtonElement) {
-    if (busy) return;
-    await sites.remove(origin);
-    // Don't steal focus if the person has already moved on.
-    if (!ref.current || document.activeElement && document.activeElement !== button) return;
+  const pendingFocus = useRef<number | null>(null);
+  // Wait for React to remove the old button, not just for the agent's reply.
+  useLayoutEffect(() => {
+    const index = pendingFocus.current;
+    if (index === null || busy) return;
+    pendingFocus.current = null;
+    if (error || !ref.current) return;
+    const active = document.activeElement;
+    if (active && active !== document.documentElement && active !== ref.current.closest("dialog")) return;
     const buttons = ref.current.querySelectorAll<HTMLButtonElement>("li button");
     (buttons[index] ?? buttons[index - 1] ?? ref.current.closest("dialog")?.querySelector<HTMLButtonElement>(".skink-settings-back"))?.focus();
-  }
+  }, [rows, busy, error]);
 
   return (
     <div ref={ref} className="skink-known-sites">
@@ -35,7 +39,11 @@ export function SiteList({ sites }: { sites: KnownSites }) {
               </h3>
               {description && <p>{description}</p>}
               <button type="button" className="skink-plain" aria-label={`Remove ${host}`} aria-disabled={busy}
-                onClick={event => void remove(origin, index, event.currentTarget)}>
+                onClick={event => {
+                  if (busy) return;
+                  if (document.activeElement === event.currentTarget) pendingFocus.current = index;
+                  void sites.remove(origin);
+                }}>
                 {removing === origin ? "Removing…" : "Remove"}
               </button>
             </li>

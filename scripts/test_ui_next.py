@@ -17845,8 +17845,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.wait(lambda: host not in names(), 'site to leave the list')
             self.assertFalse((folder / f"https-{host}.json").exists())
             target = '[data-testid=known-site] button' if names() else '[data-testid=settings-back]'
-            self.wait(lambda: m.execute_script('return document.activeElement === document.querySelector(arguments[0])',
-                                               script_args=[target]), 'focus on the next Remove or back to Settings')
+            focus = m.execute_script('''
+                const active = document.activeElement;
+                return [active === document.querySelector(arguments[0]), active?.localName,
+                        active?.dataset.testid, active?.getAttribute('aria-label')];
+            ''', script_args=[target])
+            self.assertTrue(focus[0], f'focus after removing {host}: expected {target}, got {focus}')
         self.real_click(m, '[data-testid=settings-back]')
         self.wait(lambda: m.execute_script('return !document.querySelector(arguments[0]) && !!document.querySelector("[data-testid=settings-ai]")', script_args=[show]), 'no sites line when empty')
 
