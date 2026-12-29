@@ -3669,7 +3669,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda: at() == b and enabled(), "Forward from the page")
 
     def test_the_address_can_be_changed(self):
-        """A click anywhere on the address selects all of it, as it was drawn.
+        """A click anywhere on the address but × selects all of it, as it was drawn.
         An address goes there in the same task, words start a new one, and
         leaving the box puts back where the page really is."""
         site = self.two_pages()
@@ -3685,8 +3685,9 @@ class UINext(unittest.TestCase):
         leave = lambda: m.execute_script("window.skinkPaneHost.selected().focus()")
         drawn = m.execute_script("""
             const words = document.querySelector("[data-testid=address]"), box = document.querySelector("[data-testid=add]").getBoundingClientRect();
+            const close = document.querySelector("[data-testid=add] [data-testid=close-page]").getBoundingClientRect();
             const r = document.createRange(); r.selectNodeContents(words); const t = r.getBoundingClientRect();
-            return {left: t.left, right: t.right, y: t.top + t.height / 2, end: box.right - 30, height: box.height, size: getComputedStyle(words).fontSize};
+            return {left: t.left, right: t.right, y: t.top + t.height / 2, end: close.left - 6, height: box.height, size: getComputedStyle(words).fontSize};
         """)
         for x, where in ((drawn["left"] + 2, "its start"), ((drawn["left"] + drawn["right"]) / 2, "its middle"),
                          (drawn["right"] - 2, "its end"), (drawn["end"], "the empty part")):
