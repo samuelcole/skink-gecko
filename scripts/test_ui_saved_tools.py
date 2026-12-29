@@ -426,7 +426,7 @@ class UISavedTools(site_files.UISiteFiles):
               window.took = 0; setTimeout(() => { window.took = work(); }, 50)"""
             self.page_script(m, speed)
             fresh = self.wait_took(m)
-            self.assertEqual(run("document.querySelector('iframe').src = 'https://away.example/inner'; await new Promise(r => setTimeout(r, 1500)); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
+            self.assertEqual(run("const f = document.querySelector('iframe'); await new Promise(r => { f.addEventListener('load', r, {once: true}); f.src = 'https://away.example/inner'; }); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
             self.frame_moved(m)
             self.page_script(m, speed)
             after = self.wait_took(m)
