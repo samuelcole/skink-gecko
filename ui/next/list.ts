@@ -315,10 +315,7 @@ export class TaskList {
   /** Runs what another agent's list was holding. */
   take({ id, followUp, choice, resolve, next, item }: HeldEntry): void {
     if (item) this.#kept.set(id, item);
-    void this.run(id, followUp, choice).then(sent => {
-      if (!sent && this.#state.runErrors[id]) this.takeBack(id); // before these words, as in #giveBack
-      resolve(sent);
-    });
+    void this.run(id, followUp, choice).then(resolve);
     if (next) for (const { text, choice } of [next, ...next.later]) this.sendNext(id, text, { choice });
   }
 
@@ -982,12 +979,9 @@ export class TaskList {
     follow();
   }
 
-  /** Gives words back that weren't answered. Any that waited to follow them go
-   * first, as each goes before what's in the box. */
+  /** Gives words back that weren't answered. */
   #giveBack(id: string, text: string, sent: Sent): void {
-    if (sent) return;
-    if (this.#state.runErrors[id]) this.takeBack(id);
-    this.returned?.(id, text, sent === false);
+    if (!sent) this.returned?.(id, text, sent === false);
   }
 
   /** Takes them out of the line, and gives them back. */
@@ -1075,9 +1069,10 @@ export class TaskList {
         // The browser kept it from the agent, so no conversation has it.
         // The same when Skink's AI stopped while the browser still asked.
         const asking = this.#state.asking[id];
-        // Or before the agent showed it had them.
+        // Or if the agent went, or has more to go back in the box, before the
+        // conversation showed them.
         const kept = asking !== undefined ? shown() <= asking.turns
-          : this.#client.closed && typeof followUp === "string" && shown() <= before;
+          : typeof followUp === "string" && (this.#client.closed || (!retry && this.#next.has(id))) && shown() <= before;
         if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
         throw error;
       }
@@ -1102,6 +1097,8 @@ export class TaskList {
     const { [id]: _, ...asking } = this.#state.asking;
     this.#set({ running: this.#state.running.filter(other => other !== id), asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     const sent = prompted ? ran : null;
+    // What was to follow goes back first: each goes before what's in the box.
+    if (!sent && this.#state.runErrors[id]) this.takeBack(id);
     if (unopened && !sent) this.returned?.(id, unopened, true);
     return sent;
   }

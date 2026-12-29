@@ -24,8 +24,8 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
   // refuses: words the browser keeps from the agent. drops: words on their way
-  // to it, of which nothing more is heard.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refused: 0, drops: "" };
+  // to it, of which nothing more is heard. past: each chat has an earlier turn.
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refused: 0, drops: "", past: false };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -40,6 +40,9 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
     tell(sessionId, status);
     out({ id, result: { stopReason: status === "idle" ? "end_turn" : "cancelled" } });
   }
+  /** The conversation shows it. */
+  const hear = (sessionId: string, text: string) =>
+    out({ method: "session/update", params: { sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text } } } });
   function fail(sessionId: string) {
     const id = turns.get(sessionId);
     turns.delete(sessionId);
@@ -51,6 +54,10 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
     if (method === "session/load") {
       assert.ok(!turns.has(params.sessionId), "a load during the same chat's turn");
       loads.push(params.sessionId);
+      if (slow.past) {
+        hear(params.sessionId, "before");
+        out({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Yes." } } } });
+      }
       return {};
     }
     if (method === "session/prompt") {
@@ -112,7 +119,7 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
   const list = new TaskList(new AcpClient(transport), "/work", "ready", askForModel);
   // Set from what the agent says at `initialize`.
   list.severalTasks = true;
-  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, fail, out, die: () => die(), words: () => prompts.map(params => params.prompt[0].text) };
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, fail, hear, die: () => die(), words: () => prompts.map(params => params.prompt[0].text) };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
@@ -531,13 +538,14 @@ test("a reply written while another AI is set up goes back in the box if that's 
 });
 
 test("a reply the conversation has isn't put in the box with the one after it", async () => {
-  const { list, prompts, fail, box, reply } = await twoReplies();
+  const { list, prompts, fail, hear, box, reply } = await twoReplies();
   void list.handBack("i1");
   reply();
   list.closedPage("i1");
   list.chose(1);
   list.setModelState("ready");
   await settle();
+  hear("p1", "one");
   fail("p1");
   await settle();
   assert.deepEqual([sentTo(prompts), box()], [[["one", 0]], "two"]);
@@ -559,20 +567,35 @@ test("unsent replies go back in the box in order from the list of a new agent to
   assert.deepEqual([old.box(), now.prompts.length, now.slow.refused], ["one\n\ntwo", 0, 1]);
 });
 
-test("a reply is kept when the agent goes before it has it, with another one behind it", async () => {
-  for (const had of [false, true]) {
-    const { list, prompts, slow, out, die, box, reply } = await twoReplies();
-    if (!had) slow.drops = "one";
-    void list.handBack("i1");
-    reply();
-    list.closedPage("i1");
-    list.chose(1);
-    list.setModelState("ready");
-    await settle();
-    if (had) out({ method: "session/update", params: { sessionId: "p1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "one" } } } });
-    die();
-    await settle();
-    // Once the conversation has it, Try again sends it: the box doesn't need it.
-    assert.deepEqual([prompts.length, box()], had ? [1, "two"] : [0, "one\n\ntwo"], had ? "in the conversation" : "on its way");
+test("a reply the conversation doesn't have is kept, before the one behind it, however its turn went wrong", async () => {
+  for (const how of ["page closed", "sent from the box"]) {
+    for (const wrong of ["agent gone", "turn failed"]) {
+      for (const had of [false, true]) {
+        const { list, prompts, slow, hear, fail, die, box, reply } = await twoReplies();
+        const what = `${how}, ${wrong}, ${had ? "shown" : "not shown"}`;
+        slow.past = true;
+        if (wrong === "agent gone" && !had) slow.drops = "one";
+        if (how === "page closed") {
+          void list.handBack("i1");
+          reply();
+          list.closedPage("i1");
+        } else {
+          // As shell.tsx does with what's sent from the box.
+          void list.run("i1", "one").then(sent => { if (!sent) list.returned!("i1", "one", sent === false); });
+          list.settingUp("otari");
+          list.sendNext("i1", "two");
+        }
+        list.chose(1);
+        list.setModelState("ready");
+        await settle();
+        if (had) hear("p1", "one");
+        if (wrong === "agent gone") die();
+        else fail("p1");
+        await settle();
+        // Once the conversation has it, Try again sends it: the box doesn't need it.
+        assert.deepEqual([box(), list.getSnapshot().next], [had ? "two" : "one\n\ntwo", {}], what);
+        assert.equal(prompts.length, slow.drops ? 0 : 1, what);
+      }
+    }
   }
 });
