@@ -7516,6 +7516,62 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
 
+    def test_close_page_of_a_found_task_keeps_its_next_page(self):
+        """All saved as it's found again, it still opens with the page it was on last, and that can be closed too."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        at = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec ?? null")
+        after = items()[0]["page"] + "?next"
+        self.real_type(m, "[data-testid=composer-input]", "open " + after + Keys.ENTER)
+        self.wait(lambda: at() == after and not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the next page", 20)
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        self.assertNotEqual(items()[0]["page"], after)
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=add-input]", "draft.html")
+        self.wait(lambda: items()[0]["page"] == after, "both to be saved", 10)
+        time.sleep(0.5)  # the window has the answer too
+        self.find_completed(m, "item-open")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: at() == after, "its page to come back", 10)
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: items()[0]["page"] is None, "that close to be saved", 10)
+
+    def test_close_page_warns_only_over_its_own_task(self):
+        """Put back on the list while you're at another task, it waits until you open it."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        name = items()[0]["text"]
+        warned = lambda: m.execute_script("return document.querySelector('#notices .notice span')?.textContent.trim() ?? null")
+        # Closed once more after it was completed, so that nothing was said yet.
+        self.wait(warned, "the first warning")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        (self.data_root / "fail-close").write_text("0")
+        self.find_completed(m, "item-open")
+        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
+        self.real_type(m, "[data-testid=composer-input]", "open " + name.removeprefix("open ") + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=close-page]') && !document.querySelector('[data-testid=item-stop]')"), "its page again", 20)
+        self.columns_settled(m)
+        self.assertIsNone(warned())
+        (self.data_root / "fail-close").write_text("99")
+        self.real_click(m, "[data-testid=close-page]")
+        self.real_click(m, "[data-testid=composer-done]")
+        time.sleep(4)  # longer than all the retries take
+        self.run_item(m, "say two")
+        self.find_completed(m, "item-reopen")
+        self.wait(lambda: items()[0]["state"] != "archived", "it to be back on the list")
+        time.sleep(4)
+        self.screenshot(m, f"{self._testMethodName}-other")
+        self.assertIsNone(warned(), "its warning is over another task")
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE)
+        self.open_row(m, name)
+        self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
+
     def test_close_page_saved_late_after_a_look(self):
         """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""
         m = self.close_with_save_errors(99)

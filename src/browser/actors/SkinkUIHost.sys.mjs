@@ -578,7 +578,6 @@ export function connect(window) {
     const record = addressOf(session ?? key);
     record.item = item.identifier;
     record.saved = item.page;
-    if (item.state !== "archived") record.gone = false;
     saveAddress(record);
   }
 
@@ -665,10 +664,6 @@ export function connect(window) {
       if (close?.byPerson && record.close) record.close.byPerson = record.close.own; // theirs is saved after all
     } else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
-    if (record.gone && !record.close && !record.busy) {
-      const at = [...addresses].find(([, other]) => other === record);
-      if (at) addresses.delete(at[0]); // all saved, and its task isn't on the list
-    }
   }
 
   // closedBy: "person" or "skink", for a close that was asked for.
