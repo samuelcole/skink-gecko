@@ -663,6 +663,8 @@ interface PageAddress {
 }
 
 interface PaneHost {
+  canGoBack?(): boolean;
+  goBack?(): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
@@ -842,6 +844,7 @@ function Composer({
   const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
+  const showBack = useNarrow() ? bar || (address && !at) : address;
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -1005,6 +1008,15 @@ function Composer({
         void submit();
       }}
     >
+      {showBack && !over && !paneHost()?.signingIn?.() && (
+        <button type="button" data-testid="page-back" className="skink-page-back" aria-label="Back"
+          title={navigator.platform.startsWith("Mac") ? "Back (⌘[)" : "Back (Ctrl+[)"}
+          disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.goBack?.()}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path d="M15 9H3m6-6L3 9l6 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
