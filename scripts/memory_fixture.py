@@ -40,6 +40,9 @@ for line in lines():
     elif method == "tools/call" and params["name"] == "memory_edit":
         raise AssertionError("The Settings list must only read memories")
     elif method == "tools/call" and params["name"] == "memory_list":
+        if Path(__file__).with_name("refuse-list").exists():
+            print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)
+            continue
         args = params["arguments"]
         query = args.get("query", "").strip().casefold()
         found = [{**m, "id": m.get("id", str(i))} for i, m in reversed(list(enumerate(memories)))

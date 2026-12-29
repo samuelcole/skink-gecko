@@ -17488,6 +17488,32 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'back in Settings')
         self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
 
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_more_memories_fails(self):
+        facts = [{"id": str(n), "content": f"Errand {n}"} for n in range(51)]
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in",
+                         files={"service/native/memory/fixture-facts.json": facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'list ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Show more' in self.memory_list_text(m), 'more than a page')
+        next(self.data_root.rglob('python3.12')).with_name('refuse-list').touch()
+        m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
+        self.real_type(m, '[data-testid=memory-more]', Keys.ENTER)
+        self.wait(lambda: 'couldn’t read' in self.memory_list_text(m), 'failure on the next page')
+        self.screenshot(m, 'more-failed')
+        visible = m.execute_script("""
+            const status = [...document.querySelectorAll('.skink-memories [role=status]')].find(p => p.innerText);
+            const box = status.getBoundingClientRect();
+            return box.top >= 0 && box.bottom <= innerHeight;
+        """)
+        m.execute_script("document.querySelector('[data-testid=settings]').scrollTo(0, 0)")
+        self.real_click(m, '[data-testid=settings-back]')
+        self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
+        self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
+                         (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
 

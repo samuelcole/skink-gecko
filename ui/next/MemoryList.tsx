@@ -24,11 +24,6 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
         What Skink remembers is stored on {navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}. When it’s relevant, Skink can send it to the online AI you choose.
       </p>
       <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} onChange={event => void memories.search(event.target.value)} />
-      <p role="status">
-        {failed ? "Skink couldn’t read this." : away ? "You can see this once Skink’s AI and memory are ready." :
-          reading || rows.length ? "" : query.trim() ? "Nothing with those words." : "Nothing yet"}
-      </p>
-      {(failed || away) && !more && <button type="button" className="skink-plain" onClick={() => void memories.search(query)}>Try again</button>}
       <ul ref={list} aria-busy={reading}>
         {rows.map(memory => (
           <li key={memory.id} tabIndex={-1} data-testid="memory">
@@ -37,6 +32,11 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
           </li>
         ))}
       </ul>
+      <p role="status">
+        {failed ? "Skink couldn’t read this." : away ? "You can see this once Skink’s AI and memory are ready." :
+          reading || rows.length ? "" : query.trim() ? "Nothing with those words." : "Nothing yet"}
+      </p>
+      {(failed || away) && !more && <button type="button" className="skink-plain" onClick={() => void memories.search(query)}>Try again</button>}
       {more && (
         <button type="button" className="skink-plain" data-testid="memory-more" aria-disabled={reading} onClick={event => void next(event.currentTarget)}>
           Show more

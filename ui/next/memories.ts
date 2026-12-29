@@ -92,7 +92,7 @@ export class Memories {
   }
 
   async #read(append: boolean) {
-    this.#set({ reading: true, failed: false, away: false });
+    this.#set({ reading: true, failed: !this.#state.open && this.#state.failed, away: false });
     // Any change, including closing and reopening with the same query,
     // supersedes this page. A count never keeps a copy of the rows.
     const request = this.#state;
@@ -100,9 +100,9 @@ export class Memories {
     try {
       const page = await this.#host.list(query, append ? request.rows.at(-1)!.id : null);
       if (this.#state !== request) return;
-      if (!page) return this.#set({ reading: false, away: true, count: null });
+      if (!page) return this.#set({ reading: false, failed: false, away: true, count: null });
       this.#set({
-        reading: false,
+        reading: false, failed: false,
         count: query ? request.count : page.total,
         rows: !request.open ? [] : append ? request.rows.concat(page.memories) : page.memories,
         more: request.open && page.more,

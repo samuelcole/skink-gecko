@@ -28,6 +28,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
   const list = useSyncExternalStore(memories.subscribe, memories.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
   const show = useRef<HTMLButtonElement | null>(null);
+  const done = useRef<HTMLButtonElement | null>(null);
   const back = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
     listed.current = list.open;
     if (!state.open) return;
     ref.current?.scrollTo(0, 0);
-    (list.open ? back : show).current?.focus();
+    (list.open ? back.current : show.current ?? done.current)?.focus();
   }, [list.open, state.open]);
   const online = ai === "Otari" || ai === "ChatGPT" ? ai : "";
 
@@ -109,7 +110,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
       )}
       <header>
         <h2 id="skink-settings-title">{list.open ? "What Skink remembers" : "Settings"}</h2>
-        <button type="button" data-testid="settings-done" className="skink-plain" onClick={() => settings.close()}>
+        <button ref={done} type="button" data-testid="settings-done" className="skink-plain" onClick={() => settings.close()}>
           Done
         </button>
       </header>

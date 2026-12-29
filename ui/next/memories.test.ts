@@ -54,7 +54,9 @@ test("unavailable, unreadable and empty stores are different", async () => {
   assert.equal(list.getSnapshot().count, null);
   await list.recount();
   assert.equal(list.getSnapshot().failed, true);
-  await list.recount();
+  const retry = list.recount();
+  assert.equal(list.getSnapshot().failed, true, "retry does not flash a startup message");
+  await retry;
   assert.equal(list.getSnapshot().failed, false);
   assert.equal(list.getSnapshot().count, 0);
 });
