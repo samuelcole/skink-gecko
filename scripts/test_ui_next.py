@@ -514,7 +514,7 @@ while True:
             out(id=turn, result={"stopReason": "end_turn"})
             continue
         call = f"tool-{n}"; ask = f"approval-{n}"; title = text if text.startswith("pages__") else "pages__a_b_page__search"
-        raw = json.load(open(data + "/search.json")) if title == "pages__web_search" and os.path.exists(data + "/search.json") else {"q": "x"}
+        raw = json.load(open(data + "/search.json")) if title in ("pages__web_search", "pages__webpane_open") and os.path.exists(data + "/search.json") else {"q": "x"}
         update({"sessionUpdate": "tool_call", "kind": "other", "status": "pending", "title": title, "toolCallId": call, "rawInput": raw})
         task(status="waiting", waiting={"requestId": ask, "title": title, "toolCallId": call})
         out(id=ask, method="session/request_permission", params={"sessionId": sid, "options": [
@@ -8391,7 +8391,11 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.run_item(m, "Open it. CALL " + json.dumps(
             [dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the page")
+        # A new task says "idle" for a moment before it starts, so the page has to be there too.
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=task-status]')?.dataset.status === "idle"
+              && window.skinkPaneHost.selected()?.currentURI.spec === arguments[0];
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/"]), "the page")
         seen = m.execute_async_script("""
             const done = arguments[0];
             (async () => {
@@ -8399,7 +8403,9 @@ class UINext(unittest.TestCase):
               const seen = [];
               let {outline} = await actor.sendQuery("Skink:Outline", {});
               for (let i = 1; i <= 30; i++) {
-                const ref = outline.match(/"Next".*\\[ref=(e\\d+)\\]/)[1];
+                const next = outline.match(/"Next".*\\[ref=(e\\d+)\\]/);
+                if (!next) throw new Error(`look ${i} has no Next button: ${outline}`);
+                const ref = next[1];
                 const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
                 const pressed = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
                 ({outline} = await actor.sendQuery("Skink:Outline", {}));
@@ -9568,17 +9574,8 @@ class UINext(unittest.TestCase):
             self.assertNotIn("/secret", [path for _, path in asked])
 
         with self.subTest("going back"):
-            # Firefox goes back only to a page someone touched.
-            touched = lambda: self.assertTrue(m.execute_script("""
-                const history = window.skinkPaneHost.selected().browsingContext.sessionHistory;
-                for (let i = 0; i < history.count; i++) {
-                    const page = history.getEntryAtIndex(i);
-                    if (page.URI.spec === arguments[0]) return page.hasUserInteraction = true;
-                }
-                return false;
-            """, script_args=[here(one, "/slow")]))
-            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/a"), go("http://other.example.com/b"))
-            touched()
+            # One page at a time, even past pages nobody clicked in.
+            ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://other.example.com/b"))
             asked.clear()
             choose("Back")
             self.wait(lambda: (one, "/slow") in asked, "the local page they went back to")
@@ -9592,7 +9589,6 @@ class UINext(unittest.TestCase):
             # That much is the person's. Until it answers, the public page is
             # still on show, and may not go there itself.
             ask(go("http://shop.example.com/first"), go(here(one, "/slow"), True), go("http://shop.example.com/keeps/one"))
-            touched()
             slow.clear()
             asked.clear()
             choose("Back")
@@ -12175,6 +12171,44 @@ class UINext(unittest.TestCase):
                 self.assertNotIn("pages__", words)
                 self.assertNotIn('"query"', words)
                 self.assertTrue(fits)
+
+    def test_site_search_question(self):
+        """In a task that used memory, looking for something with a site's own
+        search is asked about in a sentence, not in code."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
+        first = True
+        for name, site, words in (("short", "marlowbooks.example", "The Tin Coast"),
+                                  ("long", "a-shop-with-quite-a-long-name-of-its-own.example", "“quoted” " + "wwwwwwwwwwwwwwwwwwww " * 8 + "the end")):
+            (self.data_root / "search.json").write_text(json.dumps(dict(url=f"https://{site}/", search=words)))
+            for width, dark in ((1280, 0), (1280, 1), (390, 0), (390, 1)):
+                with self.subTest(name, width=width, dark=dark):
+                    m.set_window_rect(width=width, height=820)
+                    m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+                    if first:
+                        self.run_item(m, "pages__webpane_open")
+                    else:
+                        self.real_type(m, "[data-testid=composer-input]", "pages__webpane_open" + Keys.ENTER)
+                    first = False
+                    self.wait(shown, "the question")
+                    time.sleep(0.4)
+                    self.screenshot(m, f"{self._testMethodName}-{name}-{width}-{'dark' if dark else 'light'}")
+                    asked, cut = shown(), m.execute_script("""
+                        const box = document.querySelector('.skink-permission-scroll');
+                        return box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight;""")
+                    if name == "long" and width == 390 and dark:
+                        problems, _ = self.says_whats_below(m, "site search", ((320, 480),))
+                        self.assertEqual(problems, [])
+                        m.set_window_rect(width=390, height=820)
+                    self.real_click(m, "[data-testid=permission-deny]")
+                    self.wait(lambda: not shown(), "the answer")
+                    flat = lambda text: re.sub(r"\s+", " ", text)
+                    self.assertIn(f"Skink wants to search {site} for “{flat(words)}”.", flat(asked))
+                    for code in ("pages__", '"url"', "{"):
+                        self.assertNotIn(code, asked)
+                    self.assertFalse(cut, "some of the question is out of sight")
+        m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
 
     def site_question(self, values):
         """A site can call an order a price check. Only the destination and arguments are known."""
@@ -17926,7 +17960,7 @@ sys.exit(proc.wait())
                 self.screenshot(m, f"{name}-{width}-{'dark' if dark else 'light'}")
                 self.assertTrue(m.execute_script("""
                     const page = document.querySelector('[data-testid=settings]');
-                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,button,h2')].every(el => {
+                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,li h3,button,h2')].every(el => {
                       const r = document.createRange(); r.selectNodeContents(el);
                       const box = page.getBoundingClientRect(), text = r.getBoundingClientRect();
                       return !text.width || (text.left >= box.left - 1 && text.right <= box.right + 1 && el.scrollHeight <= el.clientHeight + 1);
@@ -18059,6 +18093,75 @@ sys.exit(proc.wait())
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice]').open"), "the question about the AI", timeout=30)
         self.assertEqual(self.setting(m, "otari"), ["Not signed in", "", None], "and nothing untrue about Otari")
         self.assertEqual(m.execute_script('return Services.prefs.getStringPref("skink.agent.model", "")'), "")
+
+    def test_settings_known_sites(self):
+        """Even with learning off, saved sites can be removed, one origin at a time."""
+        self.require_model()
+        m = self.run_app(ui_next=True, model=True, extra_prefs={
+            "skink.ui.siteGuides": False, "skink.ui.siteLearning": False,
+        })
+        self.wait_agent_ready(m)
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        hosts = ["fellsidebooks.example", "millbrook-council.example", "oldriverpots.example"]
+        for host in hosts:
+            (folder / f"https-{host}.json").write_text(json.dumps({
+                "version": 1, "site": f"https://{host}",
+                "searches": [{"path": "/catalog", "key": "q", "misses": 0, "checkedForOthers": False}],
+            }))
+        # One icon in Firefox's own database, two sites never visited. Nothing
+        # in this list should cause Firefox to visit any of them.
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const { PlacesUtils } = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            const url = 'https://fellsidebooks.example/';
+            const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+            canvas.width = canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#854436'; ctx.fillRect(0, 0, 16, 16);
+            PlacesUtils.history.insert({url, visits: [{}]}).then(() => PlacesUtils.favicons.setFaviconForPage(
+              Services.io.newURI(url), Services.io.newURI(url + 'favicon.ico'), Services.io.newURI(canvas.toDataURL())
+            )).then(() => done('ok'), e => done(String(e)));"""), 'ok')
+        m.execute_script("""
+            window.siteRequests = [];
+            window.observeSites = channel => {
+              const uri = channel.QueryInterface(Ci.nsIHttpChannel).URI;
+              if (uri.host.endsWith('.example')) window.siteRequests.push(uri.spec);
+            };
+            Services.obs.addObserver(window.observeSites, 'http-on-modify-request');""")
+        self.open_settings(m)
+        show = '[data-testid=settings-sites] button'
+        self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', script_args=[show]), 'Sites Skink knows')
+        self.assertEqual(self.setting(m, 'sites')[0], 'See which sites Skink has saved notes about.')
+        self.real_type(m, show, Keys.ENTER)
+        names = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=known-site] h3")].map(el => el.textContent)')
+        self.wait(lambda: names() == hosts, 'the three saved sites')
+        self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
+        self.assertNotIn('/catalog', m.execute_script('return document.querySelector("[data-testid=settings]").innerText'))
+        self.wait(lambda: m.execute_script('''
+            const icons = [...document.querySelectorAll('[data-testid=known-site] img')];
+            return icons.length === 3 && icons.every(icon => icon.src.startsWith('page-icon:') && icon.naturalWidth);
+        '''), 'saved icon and local fallbacks')
+        self.memory_list_pictures(m, 'known-sites')
+        m.execute_script('window.browsingContext.textZoom = 1.5')
+        self.memory_list_pictures(m, 'known-sites-large')
+        m.execute_script('window.browsingContext.textZoom = 1')
+        self.assertEqual(m.execute_script("""
+            Services.obs.removeObserver(window.observeSites, 'http-on-modify-request');
+            return window.siteRequests;"""), [])
+        for host in hosts:
+            self.real_type(m, '[data-testid=known-site] button', Keys.ENTER)
+            self.wait(lambda: host not in names(), 'site to leave the list')
+            self.assertFalse((folder / f"https-{host}.json").exists())
+            target = '[data-testid=known-site] button' if names() else '[data-testid=settings-back]'
+            focus = m.execute_script('''
+                const active = document.activeElement;
+                return [active === document.querySelector(arguments[0]), active?.localName,
+                        active?.dataset.testid, active?.getAttribute('aria-label')];
+            ''', script_args=[target])
+            self.assertTrue(focus[0], f'focus after removing {host}: expected {target}, got {focus}')
+        self.real_click(m, '[data-testid=settings-back]')
+        self.wait(lambda: m.execute_script('return !document.querySelector(arguments[0]) && !!document.querySelector("[data-testid=settings-ai]")', script_args=[show]), 'no sites line when empty')
 
     def test_settings_default_browser(self):
         """What the system says, asked again when the window gets the keyboard back. The system's own setting is never touched here."""
