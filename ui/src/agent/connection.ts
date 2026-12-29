@@ -177,8 +177,8 @@ export interface TaskNotification {
   status: TaskStatus;
   stopReason?: string;
   waiting?: TaskWaiting;
-  /** Set by the browser on "queued": it waits for this computer's own AI. */
-  local?: boolean;
+  /** Set by the browser from this turn's route, independently of the default. */
+  provider?: "Local" | "ChatGPT" | "Otari";
 }
 
 export interface PermissionOption {

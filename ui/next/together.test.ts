@@ -224,14 +224,15 @@ test("a task that waits for this computer's AI is known by where it was sent, no
   void list.run("i1");
   void list.run("i2");
   await settle();
-  assert.deepEqual(list.getSnapshot().waitsForLocal, [], "waiting for an online AI");
-  tell("s2", "queued", { local: true });
+  tell("s1", "running", { provider: "ChatGPT" });
+  tell("s2", "queued", { provider: "Local" });
   list.settingUp("otari");
   list.chose(1);
   await list.refresh(); // the agent's own list doesn't say
-  assert.deepEqual(list.getSnapshot().waitsForLocal, ["s2"]);
-  tell("s2", "running");
-  assert.deepEqual(list.getSnapshot().waitsForLocal, []);
+  assert.deepEqual([...list.getSnapshot().providers], [["s1", "ChatGPT"], ["s2", "Local"]]);
+  tell("s2", "running", { provider: "Local" });
+  tell("s1", "failed");
+  assert.deepEqual([...list.getSnapshot().providers], [["s2", "Local"]]);
   end("s1"), end("s2");
 });
 

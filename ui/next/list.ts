@@ -38,8 +38,8 @@ export interface ListState {
    * has a place in the line like any other. `first`: nothing else is before
    * it but what Skink is on now. */
   next: Record<string, { text: string; first: boolean }>;
-  /** Chats whose turn waits for this computer's AI, which does one at a time. */
-  waitsForLocal: string[];
+  /** The AI handling each live session, including turns waiting for their slot. */
+  providers: ReadonlyMap<string, string>;
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
   unseen: string[];
@@ -162,7 +162,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, waitsForLocal: [], removing: [], unseen: [], open: null, error: null,
+    items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, providers: new Map(), removing: [], unseen: [], open: null, error: null,
     runErrors: {}, refusals: {}, asking: {},
   };
   #listeners = new Set<() => void>();
@@ -249,10 +249,12 @@ export class TaskList {
         const sent = [...this.#sending.keys()].find(id => this.#item(id)?.sessionId === sessionId);
         if (sent !== undefined) this.#sent(sent);
       }
-      const local = task.status === "queued" && task.local === true;
-      if (local !== this.#state.waitsForLocal.includes(sessionId)) {
-        const others = this.#state.waitsForLocal.filter(other => other !== sessionId);
-        this.#set({ waitsForLocal: local ? [...others, sessionId] : others });
+      const provider = ["queued", "running", "waiting"].includes(task.status) ? task.provider : undefined;
+      if (provider !== this.#state.providers.get(sessionId)) {
+        const providers = new Map(this.#state.providers);
+        if (provider) providers.set(sessionId, provider);
+        else providers.delete(sessionId);
+        this.#set({ providers });
       }
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
       this.#set({ items: this.#asked(items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item))) });

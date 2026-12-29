@@ -18822,7 +18822,7 @@ sys.exit(proc.wait())
         listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
         return [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line.split(None, 1)[1].split(" --")[0]]
 
-    def otari_beside_the_local_ai(self, *more):
+    def otari_beside_the_local_ai(self, *more, task="hold ann"):
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.tasks.several": True})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -18832,8 +18832,8 @@ sys.exit(proc.wait())
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
         self.wait(lambda: "Otari" in self.model_line(m), "Otari to be chosen", 30)
-        self.run_item(m, "hold ann")
-        self.wait(lambda: "ann" in server.thinking, "ann at work", 30)
+        self.run_item(m, task)
+        self.wait(lambda: task.split()[-1] in server.thinking, "Otari at work", 30)
         for name in more:
             self.add_item(m, "hold " + name)
             self.wait(lambda: name in server.thinking, name + " at work", 30)
@@ -18874,6 +18874,9 @@ sys.exit(proc.wait())
         self.add_item(m, "say eve")
         self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth online task to wait", 30)
         self.assertEqual(status(), says)
+        self.assertEqual(in_chat(), says)
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=item-ai]')].map(el => el.innerText)"), ["Using this Mac’s AI"],
+                         "only bob needs the name; the waiting line already says it")
         self.screenshot(m, f"{self._testMethodName}-both")
         gate.set()
         self.wait(lambda: (status() or "") in ("", "Ready"), "it to run once this Mac's AI is free", 60)
@@ -18881,9 +18884,19 @@ sys.exit(proc.wait())
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
     def test_a_task_names_its_ai_only_when_the_corner_differs(self):
-        m, server, finishes = self.otari_beside_the_local_ai()
-        self.open_row(m, "hold ann")
-        self.wait(lambda: self.row(m, "ann")["open"], "ann on show")
+        task = "Find a room that can hold twenty"
+        m, server, finishes = self.otari_beside_the_local_ai(task=task)
+        # Give the scripted page task a readable name for the pictures.
+        m.execute_script("""
+            [...document.querySelectorAll('[data-testid=item]')].find(row => row.innerText.includes('Open bob'))
+                .querySelector('[data-testid=item-edit]').click();
+        """)
+        field = "[data-testid=item-edit-input]"
+        self.real_type(m, field, Keys.META + "a")
+        self.real_type(m, field, "Open bobcat trail maps" + Keys.ENTER)
+        self.wait(lambda: any(row["name"] == "Open bobcat trail maps" for row in self.rows(m)), "the new task name")
+        self.open_row(m, task)
+        self.wait(lambda: self.row(m, "twenty")["open"], "the Otari task on show")
 
         def names(where):
             return m.execute_script("""
@@ -18902,21 +18915,21 @@ sys.exit(proc.wait())
                 self.look(m, width, 800, dark)
                 label = f"task-ai-{width}-{'dark' if dark else 'light'}"
                 self.screenshot(m, label)
-                self.assertEqual(names("task"), ["Otari"])
+                self.assertEqual(names("task"), ["Using Otari"])
                 if width == 390:
                     self.real_click(m, "[data-testid=to-list]")
                     time.sleep(0.5)
                     self.screenshot(m, label + "-list")
-                self.assertEqual(names("item"), ["Otari"])
+                self.assertEqual(names("item"), ["Using Otari"])
                 if width == 390:
-                    self.open_row(m, "hold ann")
+                    self.open_row(m, task)
         self.look(m, 1280, 800)
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
         self.wait(lambda: "Otari" in self.model_line(m), "Otari again", 30)
         self.assertEqual(names("task"), [])
-        self.assertEqual(names("item"), ["On this Mac"])
-        self.let_go(server, "ann")
+        self.assertEqual(names("item"), ["Using this Mac’s AI"])
+        self.let_go(server, "twenty")
         finishes()
         self.assertEqual(names("item"), [])
 

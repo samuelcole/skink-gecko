@@ -1758,6 +1758,11 @@
   content: " · no answer in time";
 }
 
+.skink-task-ai {
+  font: 400 12px/18px var(--sans);
+  color: var(--quiet);
+}
+
 .skink-task-status {
   min-width: 0;
   /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
