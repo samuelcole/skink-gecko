@@ -748,7 +748,7 @@ export function connect(window) {
           pane.browser !== browser || pane.restoring || pane.onUse || pane.pointed || pane.outline ||
           turn?.session === session || !host.canPutAway(browser) ||
           webDocument(browser)?.global !== global || !uri.equals(browser.currentURI) ||
-          record.want !== uri.spec || addresses.get(session) !== record || browser.webProgress.isLoadingDocument) return false;
+          record.busy || record.want !== uri.spec || addresses.get(session) !== record || browser.webProgress.isLoadingDocument) return false;
       const bc = browser.browsingContext, history = bc.sessionHistory;
       if (history?.count !== 1 || history.index !== 0 || bc.opener || bc.children.length || hadFrames.has(global)) return false;
       // Restart will refuse a public name resolving to a private address,

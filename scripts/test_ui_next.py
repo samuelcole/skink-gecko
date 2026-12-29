@@ -3349,6 +3349,33 @@ class UINext(unittest.TestCase):
         self.screenshot(m, 'idle-return')
 
     @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_idle_page_with_an_address_on_its_way(self):
+        """A page that went somewhere and back as memory ran short is saved where it ended up."""
+        url = self.two_pages() + "/a.html"
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.run_item(m, "open " + url)
+        self.wait(lambda: m.execute_script(self.PAGE)["at"] == url and items()[0].get("page") == url, "its page to be saved")
+        page = str(m.execute_script(self.PAGE)["id"])
+        self.run_item(m, "say two")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to end")
+        time.sleep(0.5)
+        slow = self.data_root / "slow-save"
+        slow.touch()
+        self.ui_in_pane(m, page, "history.replaceState(null, '', '?there')")
+        self.wait(lambda: not slow.exists(), "that address to be on its way")
+        self.ui_in_pane(m, page, "history.replaceState(null, '', arguments[0])", url)
+        m.execute_script("""
+            window.skinkPaneHost.find(arguments[0]).skinkIdleSince = Date.now() - 3600000;
+            Cc['@mozilla.org/xpcom/memory-watcher;1'].getService(Ci.nsIAvailableMemoryWatcherBase).onUnloadAttemptCompleted(Cr.NS_ERROR_NOT_AVAILABLE);
+        """, script_args=[page])
+        self.assertEqual(items()[0]["page"], url, "the other address was saved too soon for this check")
+        time.sleep(2)
+        self.assertEqual(items()[0]["page"], url)
+
+    @unittest.skipUnless(MAC, "Mac memory watcher")
     def test_idle_task_keeps_its_conversation(self):
         site = self.two_pages()
         m = self.run_app(True, agent=SCRIPTED_AGENT)
@@ -7654,9 +7681,10 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         self.real_click(m, "[data-testid=close-page]")
         self.wait(lambda: self.close_warning(m), "the warning", 10)
-        self.elsewhere(sessionId="s9", status="idle")
         self.run_item(m, "say two")
-        self.wait(lambda: items()[0].get("sessionId") == "s9" and len(items()) == 2, "its session")
+        self.elsewhere(sessionId="s9", status="idle")  # with the second one on show already
+        self.run_item(m, "say three")
+        self.wait(lambda: items()[0].get("sessionId") == "s9" and len(items()) == 3, "its session")
         time.sleep(1)
         self.assertFalse(self.close_warning(m), "its warning is over another task")
         self.open_row(m, url)
@@ -7710,6 +7738,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
         self.wait(lambda: (self.data_root / "held").exists(), "the turn")
         m.execute_script("document.querySelector('#notices .notice button').focus()")
+        self.assertTrue(m.execute_script("return !!document.activeElement?.closest('.notice')"))
         (self.data_root / "fail-close").write_text("0")
         (self.data_root / "go").touch()
         self.wait(lambda: not self.close_warning(m), "the warning to go", 10)

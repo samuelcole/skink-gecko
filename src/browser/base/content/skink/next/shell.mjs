@@ -90,10 +90,9 @@ async function showOncePainted(b) {
 const notices = createNotices({
   viewing: () => viewing,
   focusPage() {
-    if (shown) return asking()?.focus();
-    // No page: the reply, or the list's box.
-    [...document.querySelectorAll("[data-testid=composer-input], [data-testid=add-input]")]
-      .find(box => !box.disabled && box.checkVisibility({ visibilityProperty: true }))?.focus();
+    // Never out of a sign-in that's still loading: a password may follow.
+    if (asking() || signInOf(shown)) asking()?.focus();
+    else focusBox();
   },
   paneOf: page => page?.embedderElement ?? closedPanes.get(page),
 });
@@ -494,14 +493,18 @@ closed.dataset.testid = "page-closed";
 closed.setAttribute("role", "status");
 document.documentElement.append(closed);
 let closedTimer;
+// With no page to have the keyboard: the reply, before the list's box.
+function focusBox() {
+  const boxes = ["composer-input", "add-input"].map(id => document.querySelector(`[data-testid="${id}"]`));
+  boxes.find(box => box && !box.disabled && box.checkVisibility({ visibilityProperty: true }))?.focus();
+}
 function sayClosed() {
   closed.textContent = "Page closed";
   clearTimeout(closedTimer);
   closedTimer = setTimeout(() => { closed.textContent = ""; }, 5000);
   requestAnimationFrame(() => {
     if (document.activeElement?.matches("textarea, input")) return;
-    const boxes = ["composer-input", "add-input"].map(id => document.querySelector(`[data-testid="${id}"]`));
-    boxes.find(box => box?.getClientRects().length)?.focus();
+    focusBox();
   });
 }
 
