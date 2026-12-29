@@ -3953,7 +3953,7 @@ class Native(e2e.Skink):
         self.connect_chatgpt()
         self.fixture("fixture.mode = 'drop'")
         self.send_question("Name a flower.")
-        note = "Something went wrong, so this turn didn't finish."
+        note = "Something went wrong, so this didn't finish. Try again."
         shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
         # Each hosted account has its own store.
         stores = lambda: list((self.root / "goose").rglob("chats.json"))
@@ -4034,17 +4034,12 @@ class Native(e2e.Skink):
         )
 
     def test_memory_refusal(self):
-        self.wait(lambda: "enough free memory" in self.text(), "memory refusal", 60)
-        self.assertIn("1.0 GB is free. Close some apps and try again, or use Otari.", self.text())
+        self.wait(lambda: "needs more free memory" in self.text(), "memory refusal", 60)
+        device = "this Mac" if e2e.MAC else "this device"
+        self.assertIn(f"Skink’s AI needs more free memory on {device}. Close some apps and try again.", self.text())
+        self.assertNotIn("choose an online AI in Settings", self.text())
         self.assertNotIn("Could not open the saved model", self.text())
-        # The agent refuses below its own estimate, so that's the number to show.
-        agent = next(e2e.resources(e2e.args.app.resolve()).glob("**/bin/skink-agent"))
-        with tempfile.TemporaryDirectory() as store:
-            run = subprocess.run([agent, "gecko", e2e.args.gguf, Path(store) / "store"],
-                                 input=b"", capture_output=True, timeout=30,
-                                 env=dict(os.environ, SKINK_TEST_MEMORY_STATE=str(self.root / "memory-state")))
-        required = int(run.stdout.split()[2])
-        self.assertIn(f"It needs about {required / 2 ** 30:.1f} GB and 1.0 GB is free", self.text())
+        self.assertNotIn("GB is free", self.text())
 
     def unload_model(self):
         self.wait_for_chat()
@@ -4054,9 +4049,10 @@ class Native(e2e.Skink):
     def test_memory_reload_refusal(self):
         self.unload_model()
         self.send_question()
-        self.wait(lambda: "enough free memory" in self.text(), "reload refusal", 60)
+        self.wait(lambda: "needs more free memory" in self.text(), "reload refusal", 60)
         time.sleep(3)
-        self.assertIn("1.0 GB is free", self.text())
+        device = "this Mac" if e2e.MAC else "this device"
+        self.assertIn(f"Skink’s AI needs more free memory on {device}.", self.text())
         # On top at its own middle, not only in the document: a toast can cover it.
         shown = lambda: self.ui("""
             return [...document.querySelectorAll('[data-testid="message-container"].user')].some(message => {
@@ -4086,7 +4082,7 @@ class Native(e2e.Skink):
             try:
                 self.wait(shown, "the refused question after a restart", 20)
                 self.wait(
-                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    lambda: ("This Mac" if e2e.MAC else "This device") + " ran short of memory. Close some apps and try again." in self.text(),
                     "the memory note after a restart",
                     20,
                 )
@@ -4104,7 +4100,7 @@ class Native(e2e.Skink):
         status = lambda: self.js("return document.getElementById('meetingStatus').textContent")
         self.wait(lambda: "Summarizing" not in status(), "summary refused", 60)
         (e2e.args.output / "meeting-refusal.png").write_bytes(self.m.screenshot(format="binary", full=False))
-        self.assertIn("enough free memory", status())
+        self.assertIn("needs more free memory", status())
         self.assertNotIn("idle", status())
         self.assertNotIn("Otari", status())
         self.assertFalse(self.js("return document.getElementById('meetingRetry').hidden"))
@@ -4179,7 +4175,7 @@ class Native(e2e.Skink):
         self.click_ui("Nemotron 3.5")
         self.wait(lambda: "Local · Nemotron 3.5" in self.text(), "local selection")
         self.send_question("Reply with only the name of that flower.")
-        self.wait(lambda: "enough free memory" in self.text(), "switch refusal", 60)
+        self.wait(lambda: "needs more free memory" in self.text(), "switch refusal", 60)
         self.wait(lambda: self.ui("""
             return document.querySelector('button[aria-label="Current model, ChatGPT · GPT Test"]')?.disabled === false;
         """), "the picker goes back to the model that works", 20)
@@ -4252,7 +4248,7 @@ class Native(e2e.Skink):
         self.wait(
             lambda: "Could not open the saved model" in self.text(), "saved model error"
         )
-        self.assertIn("Could not open the saved model. Try Nemotron or use Otari.", self.text())
+        self.assertIn("Could not open the saved model. Try Skink’s AI or use Otari.", self.text())
         self.click_ui("Use Nemotron")
         self.local_answer()
 

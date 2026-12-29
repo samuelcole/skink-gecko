@@ -64,13 +64,14 @@ export function PageQuestion({ ask }: { ask: PageAsk }) {
   return (
     <div data-testid="page-question" className="skink-ask">
       <div role="alert">
-        <p className={several ? "skink-ask-heading" : undefined}>{several ? heading(ask) : <Words parts={long === null ? sentence(ask) : longSentence(ask)} />}</p>
+        {/* First, so no small window or large text can cut it off. */}
         {!several &&
           warnings(ask.steps[0]).map(warning => (
             <p key={warning} data-testid="page-question-warning" className="skink-ask-warning">
               {warning}
             </p>
           ))}
+        <p className={several ? "skink-ask-heading" : undefined}>{several ? heading(ask) : <Words parts={long === null ? sentence(ask) : longSentence(ask)} />}</p>
         {empty && (
           <p data-testid="page-question-empty" className="skink-ask-warning">
             <Words parts={empty} />

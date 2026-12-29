@@ -1,0 +1,25 @@
+diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/Contents/Info.plist.in
+index 32f717f..b586def 100644
+--- a/browser/app/macbuild/Contents/Info.plist.in
++++ b/browser/app/macbuild/Contents/Info.plist.in
+@@ -194,6 +194,10 @@
+ 	<string>AppIcon</string>
+ 	<key>CFBundleIdentifier</key>
+ 	<string>@MOZ_MACBUNDLE_ID@</string>
++	<key>CFBundleDisplayName</key>
++	<string>Skink Gecko</string>
++	<key>LSHasLocalizedDisplayName</key>
++	<true/>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+diff --git a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
+index c84535d..3ed4e01 100644
+--- a/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
++++ b/browser/app/macbuild/Contents/Resources/English.lproj/InfoPlist.strings.in
+@@ -3,3 +3,5 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ CFBundleName = "@MAC_APP_NAME@";
++/* Skink: in place of the file name, while that is Info.plist's CFBundleDisplayName. */
++CFBundleDisplayName = "@MAC_APP_NAME@";

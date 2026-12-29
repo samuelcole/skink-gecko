@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import gzip
 import hashlib
 import http.client
 
@@ -19,6 +20,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+from zipfile import ZipFile
 
 from marionette_driver.errors import JavascriptException, NoSuchWindowException
 from marionette_driver.keys import Keys
@@ -493,16 +495,22 @@ class Skink(unittest.TestCase):
             copy_app(args.app.resolve(), app)
             if self._testMethodName == "test_page_rules":
                 use_scripted_agent(app)
-        if self._testMethodName in ("test_memory_bad_archive", "test_memory_cancel"):
+        if self._testMethodName == "test_memory_cancel":
             manifest = resources(app) / "skink-memory.json"
             manifest.write_text(json.dumps({"build":"123","sha256":"a"*64}))
-        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules"):
+        if self._testMethodName in ("test_memory_sidecar", "test_site_relay", "test_native_recall", "test_memory_restart", "test_memory_adoption", "test_page_rules", "test_memory_bad_archive"):
             runtime = self.root / "fixture"
-            binary = runtime / "runtime/python/bin/python3.12"
-            binary.parent.mkdir(parents=True)
-            fixture = Path(__file__).with_name("memory_fixture.py")
-            binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
-            binary.chmod(0o700)
+            if WINDOWS and self._testMethodName == "test_memory_bad_archive":
+                # This check observes installation, not runtime startup.
+                binary = runtime / "runtime/python/python.exe"
+                binary.parent.mkdir(parents=True)
+                shutil.copyfile(sys.executable, binary)
+            else:
+                binary = runtime / "runtime/python/bin/python3.12"
+                binary.parent.mkdir(parents=True)
+                fixture = Path(__file__).with_name("memory_fixture.py")
+                binary.write_text(f"#!{sys.executable}\n" + fixture.read_text())
+                binary.chmod(0o700)
             if self._testMethodName == "test_native_recall":
                 binary.with_name("sample").touch()
             if self._testMethodName == "test_page_rules":
@@ -1490,27 +1498,76 @@ class Skink(unittest.TestCase):
 
     def test_memory_bad_archive(self):
         self.wait_for_chat()
+        original = self.archive.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        changed = self.archive.with_name("changed-" + self.archive.name)
+        if MAC:
+            asset = "Skink-Memory.zip"
+            changed.write_bytes(original)
+            with ZipFile(changed, "a") as archive:
+                archive.comment += b"test archive comment"
+            with ZipFile(self.archive) as intact, ZipFile(changed) as altered:
+                self.assertEqual(altered.namelist(), intact.namelist())
+                for name in intact.namelist():
+                    self.assertEqual(altered.read(name), intact.read(name), name)
+        else:
+            asset = f"Skink-Memory-{'windows' if WINDOWS else 'linux'}-x86_64.tar.gz"
+            # Flip one bit of the gzip timestamp, not the tar payload or its CRC.
+            changed.write_bytes(original[:4] + bytes([original[4] ^ 1]) + original[5:])
+            self.assertEqual(gzip.decompress(changed.read_bytes()), gzip.decompress(original))
+        self.assertNotEqual(hashlib.sha256(changed.read_bytes()).hexdigest(), digest)
+
         self.js("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
-            window.downloads = [];
-            Downloads.createDownload = async ({source, target}) => {
-              window.downloads.push(source.url);
-              return {start: () => IOUtils.writeUTF8(target, "untrusted archive")};
-            };
-        """)
-        self.ui("""
-            const api = window.wrappedJSObject.electron;
-            const enabled = window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}');
-            api.setSetting("skinkMemory", enabled);
-        """)
-        self.wait(lambda: self.js("return window.downloads.length === 1"), "opt-in download")
-        self.assertEqual(self.js("return window.downloads[0]"),
-                         "https://github.com/samuelcole/skink-gecko/releases/download/build-123/Skink-Memory.zip")
-        self.wait(lambda: self.ui("""
-            window.wrappedJSObject.electron.memory.getState().then(s => document.body.dataset.state = s.install.state);
-            return document.body.dataset.state === "failed";
-        """), "refuse invalid memory archive")
-        self.assertEqual(list((self.root / "goose/service/runtimes").iterdir()), [])
+            const [changed, original] = arguments;
+            const archives = [changed, original];
+            window.memoryDownloads = [];
+            Downloads.createDownload = async ({source, target}) => ({async start() {
+              await IOUtils.copy(archives[window.memoryDownloads.length], target);
+              window.memoryDownloads.push(source.url);
+            }});
+        """, str(changed), str(self.archive))
+
+        def attempt(retry, expected):
+            self.ui("""
+                const [retry] = arguments;
+                const api = window.wrappedJSObject.electron;
+                const out = document.body.dataset;
+                delete out.memoryInstall;
+                (async () => {
+                  if (retry) {
+                    await api.memory.retryInstall();
+                  } else {
+                    const enabled = window.wrappedJSObject.JSON.parse('{"backend":"milamem","mode":"turn"}');
+                    await api.setSetting("skinkMemory", enabled);
+                  }
+                  for (;;) {
+                    const {state} = (await api.memory.getState()).install;
+                    if (state === "failed" || state === "installed") {
+                      out.memoryInstall = state;
+                      return;
+                    }
+                    await new Promise(resolve => window.setTimeout(resolve, 100));
+                  }
+                })().catch(error => out.memoryInstall = String(error));
+            """, retry)
+            def state():
+                return self.ui("return document.body.dataset.memoryInstall")
+
+            self.wait(state, f"memory install result (expected {expected})", 20)
+            self.assertEqual(state(), expected)
+
+        # The renderer gets "failed", not the installer's exception. Retrying with
+        # identical contents and the same manifest controls for download and unpack.
+        url = "https://github.com/samuelcole/skink-gecko/releases/download/build-1/" + asset
+        runtimes = self.root / "goose/service/runtimes"
+        attempt(False, "failed")
+        self.assertEqual(self.js("return window.memoryDownloads"), [url])
+        self.assertEqual(list(runtimes.iterdir()), [])
+        attempt(True, "installed")
+        self.assertEqual(self.js("return window.memoryDownloads"), [url, url])
+        marker = runtimes / (digest[:16] if WINDOWS else digest) / "installed"
+        self.assertEqual(marker.read_text(), digest)
 
     def test_memory_consent(self):
         self.wait_for_chat()

@@ -19,7 +19,7 @@
 -brand-shorter-name = Skink
 -brand-short-name = Skink
 -brand-shortcut-name = Skink
--brand-full-name = Skink Gecko
+-brand-full-name = Skink
 # This brand name can be used in messages where the product name needs to
 # remain unchanged across different versions (Nightly, Beta, etc.).
 -brand-product-name = Skink

@@ -4,11 +4,13 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
+import { ANOTHER_AI, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
 
-// The website's own words (skink-web, app/page.tsx).
+// The website's own words (skink-web, app/page.tsx), except ChatGPT's line:
+// that follows what OpenAI publishes, so check it there before changing it.
 // The dialog starts with the focus on the first.
 const PLACES: { place: Place; name: string; needs: string; detail: string }[] = [
   {
@@ -27,7 +29,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
     place: "chatgpt",
     name: "ChatGPT",
     needs: "Sign in through your browser · Uses your ChatGPT plan",
-    detail: "Your questions, pages and what Skink remembers go to OpenAI.",
+    detail: "Your questions, the pages it reads and what Skink remembers about you go to OpenAI. OpenAI says it stores content and, on personal plans, may use it to train its models.",
   },
 ];
 
@@ -38,6 +40,10 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
 
   // Otari's server address, once Otari is picked.
   const [server, setServer] = useState<string | null>(null);
+  // What it asks about that server first, in place of the address.
+  const [unsure, setUnsure] = useState<string | null>(null);
+  const { unmarked } = choice;
+  const field = useRef<HTMLInputElement | null>(null);
 
   async function pick(place: Place) {
     if (place !== "otari") return choice.choose(place);
@@ -48,14 +54,18 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
   // A failed sign-in comes back to the address that was typed.
   useEffect(() => {
     if (!state.asking && !state.working) setServer(null);
+    if (!state.asking) setUnsure(null);
   }, [state.asking, state.working]);
 
   useEffect(() => {
     if (!state.asking) return ref.current?.close();
     ref.current?.showModal();
     const { at } = choice;
-    if (at?.place === "otari") setServer(offeredServer(at.server ? [at.server] : []));
-    else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
+    if (at?.place === "otari") {
+      // No saved startup address (null) offers the hosted service. An
+      // unknown chat destination (empty string) must leave the field blank.
+      setServer(at.server === null ? offeredServer([]) : at.server && offeredServer([at.server]));
+    } else if (at) ref.current?.querySelector<HTMLElement>(`[data-testid=choice-${at.place}]`)?.focus();
   }, [state.asking, choice]);
 
   return (
@@ -72,20 +82,55 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       }}
     >
       <h2 id="skink-choice-title">Where should Skink’s AI run?</h2>
-      {server !== null && (
+      {unmarked !== null && !state.working && (
+        <div role="group" aria-labelledby="skink-choice-unmarked" data-testid="choice-unmarked" className="skink-choice-server">
+          <p id="skink-choice-unmarked" role="alert">{state.error}</p>
+          <div>
+            <button type="button" autoFocus data-testid="choice-another" className="skink-main" onClick={() => {
+              setServer(null);
+              choice.another();
+              requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("[data-testid=choice-otari]")?.focus());
+            }}>
+              {ANOTHER_AI}
+            </button>
+            <button type="button" data-testid="choice-keeps-anyway" className="skink-plain" onClick={() => void choice.choose("otari", unmarked, true)}>
+              {USE_ANYWAY}
+            </button>
+          </div>
+        </div>
+      )}
+      {server !== null && unsure !== null && (
+        <div role="group" aria-labelledby="skink-choice-unsure" data-testid="choice-unsure" className="skink-choice-server">
+          <p id="skink-choice-unsure" role="alert">{unsure}</p>
+          <div>
+            <button type="button" data-testid="choice-anyway" className="skink-main" onClick={() => void choice.choose("otari", server.trim(), true)}>
+              Use it
+            </button>
+            {/* It has the keyboard, so a second Enter on Connect isn't a yes. */}
+            <button type="button" autoFocus data-testid="choice-not-anyway" className="skink-plain" onClick={() => {
+              setUnsure(null);
+              // This button goes, and the keyboard with it.
+              requestAnimationFrame(() => field.current?.focus());
+            }}>
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+      {unmarked === null && server !== null && unsure === null && (
         <form
           className="skink-choice-server"
           onSubmit={event => {
             event.preventDefault();
-            if (server.trim()) void choice.choose("otari", server.trim());
+            if (server.trim()) void choice.connect(server.trim()).then(setUnsure);
           }}
         >
           <label>
             Otari server
-            <input data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
+            <input ref={field} data-testid="choice-server" autoFocus spellCheck={false} value={server} onChange={event => setServer(event.target.value)} />
           </label>
           <small>EU accounts: use {HOSTED_OTARI_EU_ADDRESS}</small>
-          <small>Skink opens its sign-in page beside this list.</small>
+          <small>Skink opens its sign-in page in this window.</small>
           <div>
             <button type="submit" data-testid="choice-connect" className="skink-main">
               Connect
@@ -100,7 +145,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           </div>
         </form>
       )}
-      {server === null && PLACES.map(({ place, name, needs, detail }) => (
+      {unmarked === null && server === null && PLACES.map(({ place, name, needs, detail }) => (
         <button
           key={place}
           type="button"
@@ -115,7 +160,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           <small>{needs}</small>
         </button>
       ))}
-      {server === null && (
+      {unmarked === null && server === null && (
         <p className="skink-choice-note" data-testid="choice-search">
           When Skink searches the web, your search words go to a search service.
         </p>
@@ -124,12 +169,12 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
       <p role="status" aria-live={state.progress ? "off" : "polite"} data-testid="choice-status">
         {state.working ? (state.progress ?? "Waiting for you to sign in…") : ""}
       </p>
-      {state.error && (
+      {state.error && unmarked === null && (
         <p role="alert" data-testid="choice-error" className="skink-error">
           {state.error}
         </p>
       )}
-      <div className="skink-choice-later">
+      {unmarked === null && unsure === null && <div className="skink-choice-later">
         <button
           type="button"
           data-testid="choice-cancel"
@@ -141,7 +186,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
         >
           Not now
         </button>
-      </div>
+      </div>}
     </dialog>
   );
 }

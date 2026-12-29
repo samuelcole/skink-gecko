@@ -756,7 +756,7 @@
 +    // The agent saves its own note for a failed turn, but doesn't send it.
 +    const reason = (error as { data?: { reason?: string } } | null)?.data?.reason;
 +    const notice = isAcpTurnError(error)
-+      ? "Something went wrong, so this turn didn't finish."
++      ? "Something went wrong, so this didn't finish. Try again."
 +      : reason === 'memory'
 +        ? formatAcpError(error)
 +        : undefined;

@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initialTaskView, reduceTask, type AgentEvent, type TaskView, takingUp } from "./task.ts";
+import { initialTaskView, reduceTask, type AgentEvent, type TaskView, takingUp, turnPassages, type TurnView } from "./task.ts";
 import type { SessionUpdate, TaskNotification } from "./connection.ts";
 import { splitLiveAndReplay, splitTranscript } from "./fixtures.ts";
 
@@ -216,6 +216,45 @@ test("a _skink/task push carries the dropped count forward, not just the update 
   assert.equal(afterTask.dropped, 1);
 });
 
+test("a tool call's own passage carries through a tool_call_update, under its own turn", () => {
+  const open = {
+    kind: "update" as const,
+    update: { sessionUpdate: "tool_call" as const, toolCallId: "c1", title: "pages__webpane_point", kind: "other", status: "pending" },
+  };
+  let view = reduceTask(initialTaskView(), open);
+  assert.equal(view.turns[0]!.toolCalls[0]!.passage, undefined);
+  view = reduceTask(view, {
+    kind: "update",
+    update: {
+      sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed",
+      _meta: { skink: { passage: { text: "eight on Tuesdays", site: "example.org", url: "https://example.org/hours" } } },
+    },
+  });
+  assert.deepEqual(view.turns[0]!.toolCalls[0]!.passage, { text: "eight on Tuesdays", site: "example.org", url: "https://example.org/hours" });
+});
+
+test("turnPassages lists each tool call's passage in order, an exact repeat shown once, calls with none skipped", () => {
+  const turn: TurnView = {
+    question: "", text: "", toolCalls: [
+      { id: "1", title: "a", kind: "other", status: "completed", passage: { text: "first" } },
+      { id: "2", title: "b", kind: "other", status: "completed" }, // no passage: not a mark
+      { id: "3", title: "c", kind: "other", status: "completed", passage: { text: "first" } }, // exact repeat
+      { id: "4", title: "d", kind: "other", status: "completed", passage: { text: "first", site: "example.org" } }, // same text, different site: not a repeat
+      { id: "5", title: "e", kind: "other", status: "completed", passage: { text: "second" } },
+    ],
+  };
+  assert.deepEqual(turnPassages(turn), [
+    { text: "first" },
+    { text: "first", site: "example.org" },
+    { text: "second" },
+  ]);
+});
+
+test("turnPassages on a turn with no passages at all is empty", () => {
+  const turn: TurnView = { question: "", text: "", toolCalls: [{ id: "1", title: "a", kind: "other", status: "completed" }] };
+  assert.deepEqual(turnPassages(turn), []);
+});
+
 test("a _skink/task push with no waiting field leaves the view with no waiting key at all", () => {
   const view = reduceTask(initialTaskView(), {
     kind: "task",
@@ -246,7 +285,7 @@ test("each list of what a call has done replaces the one before it", () => {
 
 test("the end of an answer can offer to hand the page back, for that turn only", () => {
   const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, handBack?: { page?: string; doing?: string }): AgentEvent =>
-    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } });
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(handBack ? { _meta: { skink: { handBack } } } : {}) } as SessionUpdate });
   const { turns } = fold([
     say("user_message_chunk", "buy the lamp"), say("agent_message_chunk", "Not yet."),
     say("agent_message_chunk", "\n\nSkink left shop.example to you.", { page: "shop_example" }),
@@ -261,7 +300,7 @@ test("the end of an answer can offer to hand the page back, for that turn only",
 
 test("an answer that was cut short can be gone on with, that turn only", () => {
   const say = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string, goOn?: boolean): AgentEvent =>
-    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(goOn === undefined ? {} : { _meta: { skink: { goOn } } }) } });
+    ({ kind: "update", update: { sessionUpdate, content: { type: "text", text }, ...(goOn === undefined ? {} : { _meta: { skink: { goOn } } }) } as SessionUpdate });
   const { turns } = fold([
     say("user_message_chunk", "compare them"), say("agent_message_chunk", "The first"),
     say("agent_message_chunk", "\n\nThis answer was cut short.", true),
