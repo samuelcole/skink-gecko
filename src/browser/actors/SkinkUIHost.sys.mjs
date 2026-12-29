@@ -644,7 +644,10 @@ export function connect(window) {
     saving.delete(reply.id);
     record.busy = false;
     if (close && record.close === close) {
-      if (reply.error) return retryClose(record, close);
+      if (reply.error) {
+        close.refused = true;
+        return retryClose(record, close);
+      }
       delete record.close;
     }
     if (!reply.error) {
@@ -1668,13 +1671,16 @@ export function connect(window) {
           }
           // What's left now took the place of anything left before that close,
           // so once it's saved it's only about the address.
+          // That goes for a close during this turn as well: once the agent has
+          // refused to save it, it withdraws what was left until then itself.
           const said = parsed.params?.update?._meta?.skink, about = parsed.params?.sessionId;
-          if (said?.handBack && about === turn?.session && turn.unsaved && addresses.get(about)?.close === turn.unsaved) {
-            turn.unsaved.own = turn.unsaved.byPerson = false;
+          const unsaved = said?.handBack && addresses.get(about)?.close;
+          if (unsaved && about === turn?.session && !turn.looks && (unsaved === turn.unsaved || unsaved.refused)) {
+            unsaved.own = unsaved.byPerson = false;
           }
           // A look, or the conversation opening, only repeats one from before
           // it. The agent may not know yet that they closed the page.
-          if (said?.handBack && addresses.get(about)?.close?.byPerson &&
+          if (unsaved?.byPerson &&
               ((turn?.looks && turn.session === about) ||
                (pendingRegistry?.method === "session/load" && pendingRegistry.knownSessionId === about))) {
             delete said.handBack;
@@ -1988,8 +1994,8 @@ export function connect(window) {
     if (turn) return refuse("Skink is still working on something else.");
     const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion,
-      // A close from before it. A look leaves no offer of its own: it repeats the last.
-      looks: params._meta.skinkLook === true, unsaved: params._meta.skinkLook ? null : addresses.get(params.sessionId)?.close };
+      // A look leaves no offer of its own: it repeats the last.
+      looks: params._meta.skinkLook === true, unsaved: addresses.get(params.sessionId)?.close };
     delete params.closeVersion; // local to this window, not an agent field
     tellHolder();
     const { choice } = params;

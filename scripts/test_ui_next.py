@@ -7266,6 +7266,23 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (saved() or "").endswith("?later"), "the next page to be saved", 5)
         self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
 
+    def test_close_page_saved_late_keeps_an_offer_from_the_same_turn(self):
+        """Closed while Skink works, and refused: what it leaves after that is newer than the close."""
+        m = self.start_close_page()
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page"), "its page to be saved")
+        (self.data_root / "go").unlink()
+        self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
+        self.wait((self.data_root / "held").exists, "the turn to be held")
+        (self.data_root / "fail-close").write_text("99")
+        self.real_click(m, "[data-testid=close-page]")
+        attempts = self.data_root / "close-attempts"
+        self.wait(lambda: attempts.exists() and attempts.stat().st_size == 4, "close save retries", 8)
+        (self.data_root / "offer").touch()
+        (self.data_root / "go").touch()
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "slow", "its answer", 20)
+        time.sleep(2)  # the list is read again as a turn ends
+        self.assertEqual(attempts.stat().st_size, 4, "the old close was told as if it were about the newer offer")
+
     def test_close_page_saved_late_after_a_look(self):
         """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""
         m = self.close_with_save_errors(99)
