@@ -101,9 +101,8 @@ anything but `false` keeps the agent from using or learning a site's guide.
 The result of opening, reading or outlining an `https` page then also carries the
 words in that page's own menus, at most 8,000 characters
 (`_meta.skink.navigation`, beside the result and never in its text). Menus in
-the page's header are left out, and all of them in a private window, or when the
-site has a cookie that looks like a sign-in. The agent only compares them with
-the words in an address.
+the page's header are left out, and all of them in a private window. The agent
+only compares them with the words in an address.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

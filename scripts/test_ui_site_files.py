@@ -13,10 +13,10 @@ under made-up names:
 - test_a_private_window_asks_for_nothing
 - test_off_it_asks_for_nothing
 - test_only_the_agent_gets_a_pages_own_menus: beside an opened, read or outlined
-  page. Not a menu in its header, one on a site the person looks signed in to,
-  or any of it in a private window or with learning off.
-- test_a_word_in_the_menus_stays_in_an_address: and a name in a signed-in
-  site's menu doesn't.
+  page, signed in or not. Not a menu in its header, or any of it in a private
+  window or with learning off.
+- test_signed_in_or_not_it_learns_the_same: a word the person only said stays in
+  the first part of an address, and one in the site's menus in a later part too.
 - test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links
 - test_turning_it_off_counts_from_the_next_message
 """
@@ -272,10 +272,9 @@ class UISiteFiles(UIPages):
 
     def test_only_the_agent_gets_a_pages_own_menus(self):
         m = self.start()
-        with self.subTest("open site"):
-            self.assertEqual(self.menus(self.results(m, "menus")), ["Home Openings Marlowe\nCatalogue"] * 3)
-        with self.subTest("signed in"):
-            self.assertEqual(self.menus(self.results(m, "member")), [None] * 3)
+        for name in ("menus", "member"): # signed out, and signed in
+            with self.subTest(name):
+                self.assertEqual(self.menus(self.results(m, name)), ["Home Openings Marlowe\nCatalogue"] * 3)
         with self.subTest("turned off"):
             m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
             self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
@@ -288,19 +287,17 @@ class UISiteFiles(UIPages):
         self.go_private(m)
         self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
 
-    def test_a_word_in_the_menus_stays_in_an_address(self):
+    def test_signed_in_or_not_it_learns_the_same(self):
         m = self.start()
-        def learned(name, path):
-            call = lambda tool, **args: dict(name=f"pages__webpane_{tool}", arguments=args)
-            self.run_item(m, f"TELL me about Marlowe and openings at https://{name}.example{path} CALL " + json.dumps(
-                [call("open", url=f"https://{name}.example{path}"), call("read")]))
-            kept = lambda: list(self.root.rglob(f"https-{name}.example.json"))
-            self.wait(kept, f"what it learned of {name}", timeout=40)
-            return kept()[0].read_text()
-        self.assertIn("/openings", learned("menus", "/openings"))
-        saved = learned("member", "/marlowe")
-        self.assertNotIn("marlowe", saved.lower())
-        self.assertNotIn("hollis", saved.lower())
+        call = lambda tool, **args: dict(name=f"pages__webpane_{tool}", arguments=args)
+        for name in ("menus", "member"):
+            for path in ("/hollis", "/list/openings", "/list/hollis"):
+                self.run_item(m, f"TELL me about Hollis and openings at https://{name}.example{path} CALL " + json.dumps(
+                    [call("open", url=f"https://{name}.example{path}"), call("read")]))
+            addresses = lambda: sorted(section.get("url") or section["urlPattern"]
+                for file in self.root.rglob(f"https-{name}.example.json") for section in json.loads(file.read_text())["guide"]["sections"])
+            self.wait(lambda: len(addresses()) == 3, f"what it learned of {name}", timeout=40)
+            self.assertEqual(addresses(), ["/hollis", "/list/openings", "/list/{name}"], name)
 
     def test_off_it_asks_for_nothing(self):
         m = self.start(on=False)
