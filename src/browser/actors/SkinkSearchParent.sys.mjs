@@ -24,6 +24,59 @@ if (globalThis.ChromeUtils) {
 
 const ANSWER_MS = 30000;
 
+// One visit in the selected pane, across documents. Unlike a search guide,
+// this is personal: only the memory observer supplies these actions. Never
+// wait for a model, and never let a timer save after permission was revoked.
+export function browsingVisits(save, clock = lazy) {
+  let current = null;
+  const clean = text => typeof text === "string" ? text.replace(/\s+/gu, " ").trim() : "";
+
+  function discard() {
+    if (current) clock.clearTimeout(current.timer);
+    current = null;
+  }
+
+  function finish() {
+    if (!current) return;
+    const { origin, generation, chatId, at, title, search, opened } = current;
+    discard();
+    const host = new URL(origin).host;
+    const site = title ? `${title} (${host})` : host;
+    const links = opened.map(name => `“${name}”`).join(" and ");
+    const text = search
+      ? `Searched ${site} for “${search}”${links ? ` and opened ${links}` : ""}.`
+      : `Opened ${links} on ${site}.`;
+    save({ origin, generation, chatId, at, text });
+  }
+
+  function leave(page) {
+    if (!current) return;
+    if (page && page.generation !== current.generation) discard();
+    else if (page?.pane !== current.pane || page.origin !== current.origin) finish();
+  }
+
+  function record(page, action) {
+    leave(page);
+    const { origin, generation, pane } = page;
+    const search = clean(action.search), opened = clean(action.opened), title = clean(action.title);
+    if (!pane.task || !generation || (!search && !opened) || search.length > 200 || opened.length > 120) return;
+    if (search) finish();
+    if (!current) {
+      current = { origin, generation, pane, chatId: pane.task, at: new Date().toISOString(),
+        title: title.length <= 120 ? title : "", search, opened: [] };
+    } else {
+      clock.clearTimeout(current.timer);
+    }
+    if (opened && current.opened.length < 2 && !current.opened.includes(opened)) current.opened.push(opened);
+    const timer = clock.setTimeout(() => {
+      if (current?.timer === timer) finish();
+    }, 15000);
+    current.timer = timer;
+  }
+
+  return { record, leave, discard };
+}
+
 const fold = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 const plain = text => fold(text).normalize("NFKD").replace(/\p{M}/gu, "");
 const wordsOf = text => plain(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
