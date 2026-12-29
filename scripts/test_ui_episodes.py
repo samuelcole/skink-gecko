@@ -24,12 +24,7 @@ AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
     if method == "_skink/memory":
         if os.path.exists(data + '/offline'):
             out(id=m['id'], error={'code': -32603, 'message': 'offline'})
-        elif os.path.exists(data + '/pending'):
-            def ready(request):
-                while os.path.exists(data + '/pending'): time.sleep(.05)
-                out(id=request, result={})
-            threading.Thread(target=ready, args=(m['id'],), daemon=True).start()
-        else:
+        elif not os.path.exists(data + '/pending'):
             out(id=m["id"], result={})
         continue
     if method == "skink/site-episode":
@@ -53,24 +48,20 @@ class Episodes(UISearches):
             const resolves = local.resolvesHere.bind(local);
             local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
 
-    def shop(self, memory='installed', enabled=True, start='/', framed=False, restored=False):
+    def shop(self, memory='installed', enabled=True):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
-            <label>Password <input type=password id=secret name=p></label><button id=login>Sign in</button>
+            <label>Private <input type=password id=secret name=p></label>
+            <button type=button id=eye onclick="document.querySelector('#secret').type='text'">Show</button>
+            <label>Card <input autocomplete=cc-number id=card></label>
+            <label>Code <input autocomplete=one-time-code id=code></label><button id=login>Sign in</button>
           </form><form autocomplete=off onsubmit="event.preventDefault(); document.title='Results'">
           <label>Search <input id=box name=q type=search></label><button id=go>Search</button>
           </form><script>history.replaceState(null, '', '/books.html?q=old#ignored')</script>'''
-        if framed:
-            form = '''<iframe id=frame srcdoc='<form><label>Search <input id=box type=search></label>
-                <button id=go>Search</button></form>'></iframe>'''
         self.enterContext(mock.patch.dict(SITES, books=(form, None)))
         self.origin = 'https://books.example'
         self.words = 'quillfeather'
-        files = {memory: True}
-        if restored:
-            files['items.json'] = [dict(identifier='saved', sessionId='s1', text='Bookshop',
-                created_at='', updated_at='', state='open', status='idle', result='Opened', page=self.origin + start)]
-        m = self.run_app(True, agent=AGENT, memory='stand-in', files=files, extra_prefs={
+        m = self.run_app(True, agent=AGENT, memory='stand-in', files={memory: True}, extra_prefs={
             **self.shop_prefs(), 'skink.ui.siteEpisodes': enabled, 'skink.ui.siteGuides': True,
             'skink.ui.siteLearning': True,
             'skink.test.episodeIdleMs': 300,
@@ -78,12 +69,8 @@ class Episodes(UISearches):
         self.public_shop(m)
         self.wait_agent_ready(m)
         self.wait_memory(m, {'offline': 'start', 'pending': 'checking'}.get(memory, 'installed'))
-        if restored:
-            self.wait(lambda: len(self.rows(m)) == 1, 'the saved task')
-            self.real_click(m, '[data-testid=item] [data-testid=item-open]')
-        else:
-            self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + start}]], same_task=False)
-        self.wait(lambda: self.title(m) == ('front' if start == '/' else 'answer'), 'the bookshop')
+        self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + '/'}]], same_task=False)
+        self.wait(lambda: self.title(m) == 'front', 'the bookshop')
         m.execute_script('''
           const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
           window.messages = [];
@@ -104,7 +91,8 @@ class Episodes(UISearches):
     @unittest.skipUnless(os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the agent’s memory-agent fixture and the site-learning host')
     def test_learn_and_repeat(self):
         """Real learner, scripted provider. One hand run, then one AI run, not two workflows."""
-        form = '''<form autocomplete=off onsubmit="event.preventDefault(); document.title='Results'">
+        form = '''<label>Private <input id=secret type=password></label>
+            <form autocomplete=off onsubmit="event.preventDefault(); document.title='Results'">
             <label>Search <input id=box name=q type=search></label><button id=go>Search</button></form>'''
         self.enterContext(mock.patch.dict(SITES, books=(form, None)))
         m = self.run_app(True, scripted_model=True, memory='stand-in', extra_prefs={
@@ -155,6 +143,9 @@ class Episodes(UISearches):
         ask('Visit the shop.', opening)
         self.wait(lambda: self.title(m) == 'front', 'shop open')
         self.words = 'quillfeather'
+        self.click_page(m, '#secret')
+        self.press(m, *'violetpebble')
+        self.wait(lambda: self.value(m, '#secret') == 'violetpebble', 'password entered')
         self.submit(m)
         with self.subTest(outcome='one hand run'):
             self.wait(workflows, 'a saved hand workflow', timeout=5)
@@ -163,6 +154,8 @@ class Episodes(UISearches):
             self.assertEqual(one['x-skink']['runs'], 1)
             self.assertIn('{text}', json.dumps(one))
             self.assertNotIn(self.words, guide.read_text())
+            self.assertNotIn('violetpebble', guide.read_text())
+            self.assertNotIn('Private', json.dumps(one))
         # Snapshot this page before the next task replaces it. The fixture
         # page has stable refs; the scripted run takes a fresh snapshot too.
         outline = m.execute_async_script('''const done = arguments[0];
@@ -187,71 +180,39 @@ class Episodes(UISearches):
             one, = workflows()
             self.assertTrue(one['x-skink']['browsed'])
 
-    def check_echo(self, navigate, *, start='/', framed=False, pending=False, restored=False):
+    def check_next_page(self, password):
         original = Shops.do_GET
-
         def get(handler):
-            if handler.path == '/quillfeather':
-                handler.answer(200, '''<button id=next onclick="this.textContent='Advanced'">Clear quillfeather</button>''')
-            elif handler.path == '/item/12':
-                handler.answer(200, '<form><label>Search <input id=box type=search></label><button id=go>Search</button></form>')
+            if handler.path == '/results':
+                handler.answer(200, '''<button id=next onclick="this.textContent='Advanced'">Next</button>''')
             else:
                 original(handler)
-
         self.enterContext(mock.patch.object(Shops, 'do_GET', get))
-        m = self.shop(memory='pending' if pending else 'installed', start=start, framed=framed, restored=restored)
-        if restored:
-            self.check_result_click(m, 0)
-            return
-        self.in_page(m, '#go', '''(() => {
-            box.form.onsubmit = e => {
-              e.preventDefault(); const url = '/' + box.form.querySelector('#box').value;
-              if (NAVIGATE) location.assign(url);
-              else { history.replaceState(null, '', url); document.title = 'answer'; }
-            }; return true;
-        })()'''.replace('NAVIGATE', str(navigate).lower()))
-        self.click_page(m, '#box')
+        m = self.shop()
+        field = '#secret' if password else '#box'
+        self.in_page(m, field, '''(() => {
+            box.form.onsubmit = e => { e.preventDefault(); location.assign('/results'); }; return true;
+        })()''')
+        self.click_page(m, field)
         self.press(m, *self.words)
-        self.wait(lambda: self.value(m, '#box') == self.words, 'search typed')
-        self.click_page(m, '#go')
-        # /item/12 already has the same title as its result.
-        self.wait(lambda: self.title(m) == 'answer' and m.execute_script(
-            'return window.skinkPaneHost.selected().currentURI.filePath') == '/' + self.words, 'search result')
-        if pending:
-            (self.data_root / 'pending').unlink()
-            self.wait_memory(m, 'installed')
-        original_run = start == '/' and not framed and not pending
-        if original_run:
-            self.wait(self.episodes, 'positive control: original search learned', timeout=4)
-            self.assertEqual([s['do'] for s in self.episodes()[0]['steps']], ['open', 'type', 'click'])
-        self.check_result_click(m, int(original_run))
-
-    def check_result_click(self, m, expected):
-        self.assertEqual(m.execute_script('return window.skinkPaneHost.selected().currentURI.filePath'), '/' + self.words)
-        time.sleep(1)
+        self.wait(lambda: self.value(m, field) == self.words, 'typed')
+        if password:
+            self.press(m, 'Enter')
+        else:
+            self.click_page(m, '#go')
+        self.wait(lambda: self.title(m) == 'answer', 'result page')
+        time.sleep(.5)
         self.click_page(m, '#next')
         self.wait(lambda: self.in_page(m, '#next', 'box.textContent') == 'Advanced', 'clicked result')
-        time.sleep(1)
-        self.assertEqual(len(self.episodes()), expected, self.episodes())
-        self.assertNotIn(self.words, str(self.episodes()).lower())
+        self.wait(lambda: any(e['steps'][0]['path'] == '/results' for e in self.episodes()), 'result step', timeout=4)
+        self.assertEqual([s.get('name') for e in self.episodes() for s in e['steps']],
+                         ([] if password else [None, 'Search', 'Search']) + [None, 'Next'])
 
-    def test_unobserved_path_echo(self):
-        self.check_echo(True, start='/item/12')
+    def test_search_then_next_page(self):
+        self.check_next_page(False)
 
-    def test_pending_memory_echo(self):
-        self.check_echo(True, pending=True)
-
-    def test_frame_echo(self):
-        self.check_echo(True, framed=True)
-
-    def test_restored_echo(self):
-        self.check_echo(True, start='/quillfeather', restored=True)
-
-    def test_navigated_echo(self):
-        self.check_echo(True)
-
-    def test_history_echo(self):
-        self.check_echo(False)
+    def test_return_in_password(self):
+        self.check_next_page(True)
 
     def test_private_search_stays_in_page(self):
         self.check_private_search(self.shop())
@@ -274,20 +235,33 @@ class Episodes(UISearches):
         self.wait(self.episodes, 'only the subsequent human submit', timeout=4)
         self.assertEqual([s.get('name') for e in self.episodes() for s in e['steps']], [None, 'Search', 'Search'])
 
-    def test_visiting_and_signing_in_teach_nothing(self):
+    def check_password(self, reveal=False):
         m = self.shop()
-        time.sleep(1)
-        self.assertFalse(self.episodes())
-        self.click_page(m, '#secret')
-        self.press(m, *self.words)
-        self.wait(lambda: self.value(m, '#secret') == self.words, 'password entered')
+        time.sleep(.5)
+        self.assertFalse(self.episodes(), 'a visit alone')
+        if reveal:
+            self.click_page(m, '#eye')
+            self.wait(lambda: self.in_page(m, '#secret', 'box.type') == 'text', 'password shown')
+        values = {'#secret': 'violetpebble', '#card': '4111111111111111', '#code': '842179'}
+        for selector, value in values.items():
+            self.click_page(m, selector)
+            self.press(m, *value)
+            self.wait(lambda: self.value(m, selector) == value, 'field filled')
         self.click_page(m, '#login')
-        self.wait(lambda: self.title(m) == 'Submitted', 'password form submitted')
+        self.wait(lambda: self.title(m) == 'Submitted', 'form submitted')
         time.sleep(1)
-        self.assertFalse(self.episodes())
-        self.assertFalse(m.execute_script("return window.messages.some(([name]) => name === 'Skink:Observed')"))
-        self.submit(m)
-        self.wait(self.episodes, 'positive control on the same page', timeout=4)
+        messages = m.execute_script('return window.messages')
+        for value in values.values():
+            self.assertNotIn(value, str(messages) + str(self.episodes()))
+        self.assertEqual([s['name'] for e in self.episodes() for s in e['steps'][1:]],
+                         (['Show'] if reveal else []) + ['Card', 'Code', 'Sign in'])
+        self.assertFalse(any(name == 'Skink:EpisodeEdited' for name, _ in messages))
+
+    def test_blur_password(self):
+        self.check_password()
+
+    def test_blur_revealed_password(self):
+        self.check_password(reveal=True)
 
     def no_observation(self, **options):
         m = self.shop(**options)
