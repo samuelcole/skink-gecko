@@ -2708,6 +2708,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       <SettingsScreen
         settings={settings}
         memories={memories}
+        sitesHost={wire.page}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {

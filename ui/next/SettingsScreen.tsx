@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { KnownSites, type SitesHost } from "./knownSites.ts";
+import { SiteList } from "./SiteList.tsx";
 import { MemoryList } from "./MemoryList.tsx";
 import type { Memories } from "./memories.ts";
 import { accountLine, type Settings } from "./settings.ts";
@@ -23,9 +25,12 @@ function Line({ id, name, children, note, action }: { id: string; name: string; 
 
 /** `ai` is where Skink's AI runs, or "" when nobody has chosen. `change` asks
  * for another. `busy` while one is being set up. */
-export function SettingsScreen({ settings, memories, ai, busy, change }: { settings: Settings; memories: Memories; ai: string; busy: boolean; change: () => void }) {
+export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change }: { settings: Settings; memories: Memories; sitesHost: SitesHost; ai: string; busy: boolean; change: () => void }) {
   const state = useSyncExternalStore(settings.subscribe, settings.getSnapshot);
   const list = useSyncExternalStore(memories.subscribe, memories.getSnapshot);
+  const [sites] = useState(() => new KnownSites(sitesHost));
+  const known = useSyncExternalStore(sites.subscribe, sites.getSnapshot);
+  const showSites = useRef<HTMLButtonElement | null>(null);
   const ref = useRef<HTMLDialogElement | null>(null);
   const show = useRef<HTMLButtonElement | null>(null);
   const done = useRef<HTMLButtonElement | null>(null);
@@ -34,17 +39,26 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
   useEffect(() => {
     if (!state.open) return ref.current?.close();
     ref.current?.showModal();
+    void sites.read();
     void memories.recount();
     const refresh = () => {
       void settings.refresh();
+      if (!sites.getSnapshot().open) void sites.read();
       void memories.recount();
     };
     window.addEventListener("focus", refresh);
     return () => {
       window.removeEventListener("focus", refresh);
       memories.close();
+      sites.close();
     };
-  }, [state.open, settings, memories]);
+  }, [state.open, settings, memories, sites]);
+
+  useEffect(() => {
+    if (!state.open || known.open || known.available !== null) return;
+    const timer = setInterval(() => void sites.read(), 3000);
+    return () => clearInterval(timer);
+  }, [state.open, known.open, known.available, sites]);
 
   // Skink's AI, or its memory, may only be starting.
   const unknown = state.open && !list.open && list.count === null;
@@ -55,14 +69,17 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
   }, [unknown, memories]);
 
   // The keyboard goes with what's shown, to the list and back to its line.
-  const listed = useRef(false);
+  const listed = useRef("");
+  const title = known.open ? "Sites Skink knows" : list.open ? "What Skink remembers" : "";
   useEffect(() => {
-    if (listed.current === list.open) return;
-    listed.current = list.open;
+    const previous = listed.current;
+    if (previous === title) return;
+    listed.current = title;
     if (!state.open) return;
     ref.current?.scrollTo(0, 0);
-    (list.open ? back.current : show.current ?? done.current)?.focus();
-  }, [list.open, state.open]);
+    const source = previous === "Sites Skink knows" ? showSites : show;
+    (title ? back.current : source.current ?? done.current)?.focus();
+  }, [title, state.open]);
   const online = ai === "Otari" || ai === "ChatGPT" ? ai : "";
 
   const accounts = (["Otari", "ChatGPT"] as const).flatMap(provider => {
@@ -103,18 +120,18 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
       // Escape. Never prevent this one: see ChoiceScreen.
       onCancel={() => settings.close()}
     >
-      {list.open && (
-        <button ref={back} type="button" data-testid="settings-back" className="skink-plain skink-settings-back" onClick={() => memories.close()}>
+      {title && (
+        <button ref={back} type="button" data-testid="settings-back" className="skink-plain skink-settings-back" onClick={() => known.open ? sites.back() : memories.close()}>
           ‹ Settings
         </button>
       )}
       <header>
-        <h2 id="skink-settings-title">{list.open ? "What Skink remembers" : "Settings"}</h2>
+        <h2 id="skink-settings-title">{title || "Settings"}</h2>
         <button ref={done} type="button" data-testid="settings-done" className="skink-plain" onClick={() => settings.close()}>
           Done
         </button>
       </header>
-      {list.open ? <MemoryList memories={memories} state={list} online={online} /> : <>
+      {known.open ? <SiteList sites={sites} /> : list.open ? <MemoryList memories={memories} state={list} online={online} /> : <>
       <Line
         id="ai"
         name="Where Skink’s AI runs"
@@ -140,6 +157,15 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
       >
         {list.failed ? "Skink couldn’t read this." : list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}`}
       </Line>
+      {known.available && (
+        <Line id="sites" name="Sites Skink knows" note={known.error} action={
+          <button ref={showSites} type="button" className="skink-plain" aria-label="Show sites Skink knows" onClick={() => void sites.open()}>
+            Show
+          </button>
+        }>
+          {known.error ? "" : "See what Skink has learned on each site."}
+        </Line>
+      )}
       <Line
         id="browser"
         name="Default browser"
