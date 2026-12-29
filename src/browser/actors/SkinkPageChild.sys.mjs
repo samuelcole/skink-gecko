@@ -377,6 +377,20 @@ export class SkinkPageChild extends JSWindowActorChild {
         const limit = 1_000_001;
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
+      // The words in the page's own menus. One in its header can greet the person.
+      case "Skink:Menus": {
+        // A role is a list of words, in any case.
+        const header = "header, [role~=banner i]", parts = [];
+        let length = 0;
+        for (const menu of doc.querySelectorAll("nav, [role~=navigation i]")) {
+          if (menu.closest(header) || menu.querySelector(header)) continue;
+          const text = (menu.innerText ?? "").replace(/\s+/g, " ").trim();
+          if (text) parts.push(text);
+          length += text.length;
+          if (length > data.most) break;
+        }
+        return parts.join("\n").slice(0, data.most);
+      }
       case "Skink:Point":
         if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
         this.#marked = true;
