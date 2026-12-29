@@ -1065,6 +1065,8 @@ export class TaskList {
       }
       this.#activeSession.set(id, sessionId);
       prompted = !this.#client.closed;
+      const shown = () => this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0;
+      const before = shown();
       if (!handBack && !look) this.#words.set(id, text);
       try {
         const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(closeVersion !== undefined ? { closeVersion } : {}), ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}), ...(closes && this.#state.together ? { reply: true } : {}) })) ?? {};
@@ -1073,7 +1075,9 @@ export class TaskList {
         // The browser kept it from the agent, so no conversation has it.
         // The same when Skink's AI stopped while the browser still asked.
         const asking = this.#state.asking[id];
-        const kept = asking !== undefined && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
+        // Or before the agent showed it had them.
+        const kept = asking !== undefined ? shown() <= asking.turns
+          : this.#client.closed && typeof followUp === "string" && shown() <= before;
         if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
         throw error;
       }

@@ -15,6 +15,7 @@ type Message = { id?: number; method: string; params: Record<string, any> };
 
 function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
   let deliver: (line: string) => void = () => {};
+  let die = () => {};
   const items = texts.map((text, i) => ({ identifier: `i${i + 1}`, created_at: "", updated_at: "", state: "open", text }) as Item);
   const turns = new Map<string, number>(); // chat -> the id of its prompt
   const prompts: Message["params"][] = [];
@@ -22,8 +23,9 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
   // stops: a stopped turn ends only with end(). lists: how the list was when
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
-  // refuses: words the browser keeps from the agent.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refused: 0 };
+  // refuses: words the browser keeps from the agent. drops: words on their way
+  // to it, of which nothing more is heard.
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refused: 0, drops: "" };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -58,6 +60,7 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
         out({ id, error: { code: -32603, message: "Not sent.", data: { reason: "not_sent" } } });
         return undefined;
       }
+      if (params.prompt[0].text === slow.drops) return undefined;
       turns.set(params.sessionId, id!);
       prompts.push(params);
       tell(params.sessionId, turns.size > slow.places ? "queued" : "running");
@@ -100,13 +103,16 @@ function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
       deliver = handler;
       return () => {};
     },
-    onClose: () => () => {},
+    onClose(handler) {
+      die = handler;
+      return () => {};
+    },
     close() {},
   };
   const list = new TaskList(new AcpClient(transport), "/work", "ready", askForModel);
   // Set from what the agent says at `initialize`.
   list.severalTasks = true;
-  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, fail, words: () => prompts.map(params => params.prompt[0].text) };
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, fail, out, die: () => die(), words: () => prompts.map(params => params.prompt[0].text) };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
@@ -504,12 +510,14 @@ test("replies that never reached the agent go back in the box in order", async (
 
 test("a reply written while another AI is set up goes back in the box if that's cancelled, also once the page is closed", async () => {
   const answer = Promise.withResolvers<boolean>();
-  const { list, prompts, box } = await twoReplies(() => answer.promise);
+  let asked = 0;
+  const { list, prompts, box } = await twoReplies(() => { asked++; return answer.promise; });
   void list.handBack("i1");
   list.settingUp("otari");
   list.sendNext("i1", "one");
   list.closedPage("i1");
   await settle();
+  assert.deepEqual([box(), list.getSnapshot().modelWaiting, asked], ["", ["i1"], 1], "it waits for the answer, asked for once");
   // Cancelled: the shell says so, and then the question is answered with a no.
   list.stayed();
   answer.resolve(false);
@@ -549,4 +557,22 @@ test("unsent replies go back in the box in order from the list of a new agent to
   await settle();
   await settle();
   assert.deepEqual([old.box(), now.prompts.length, now.slow.refused], ["one\n\ntwo", 0, 1]);
+});
+
+test("a reply is kept when the agent goes before it has it, with another one behind it", async () => {
+  for (const had of [false, true]) {
+    const { list, prompts, slow, out, die, box, reply } = await twoReplies();
+    if (!had) slow.drops = "one";
+    void list.handBack("i1");
+    reply();
+    list.closedPage("i1");
+    list.chose(1);
+    list.setModelState("ready");
+    await settle();
+    if (had) out({ method: "session/update", params: { sessionId: "p1", update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "one" } } } });
+    die();
+    await settle();
+    // Once the conversation has it, Try again sends it: the box doesn't need it.
+    assert.deepEqual([prompts.length, box()], had ? [1, "two"] : [0, "one\n\ntwo"], had ? "in the conversation" : "on its way");
+  }
 });
