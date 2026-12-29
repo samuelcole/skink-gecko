@@ -652,8 +652,8 @@ for (const bracket of ["[", "]"]) {
   key.setAttribute("key", bracket);
   key.setAttribute("modifiers", "accel");
   key.setAttribute("reserved", "false");
-  key.addEventListener("command", event => {
-    if (event.sourceEvent?.repeat || document.querySelector("dialog:modal")) return;
+  key.addEventListener("command", () => {
+    if (document.querySelector("dialog:modal")) return;
     if (document.querySelector(".skink-page-back")) navigateHistory(bracket === "]");
   });
   historyKeys.append(key);
