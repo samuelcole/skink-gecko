@@ -14100,6 +14100,124 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         for request in gateway.requests:
             self.assertNotIn("8841", request["body"])
 
+    def system_open(self, m, url):
+        # macOS's openURLs builds this command line for a running browser.
+        m.execute_script('''
+            const line = Cu.createCommandLine(['-url', arguments[0]], null, Ci.nsICommandLine.STATE_REMOTE_EXPLICIT);
+            for (const id of ['@mozilla.org/browser/clh;1', '@mozilla.org/browser/final-clh;1']) {
+              Cc[id].getService(Ci.nsICommandLineHandler).handle(line);
+            }
+        ''', script_args=[url])
+
+    def check_system_file(self, running):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        page = folder / 'garden notes.html'
+        (folder / 'next.txt').write_text('A different document')
+        page.write_text('''<!doctype html><title>Checking</title><h1>Water the ferns</h1>
+            <script>fetch('next.txt').then(r => r.text()).then(
+              () => document.title = 'Read another file', () => document.title = 'Garden notes');</script>''')
+        url = page.as_uri()
+        # Marionette's RecommendedPreferences changes the default file policy.
+        # Keep Firefox's normal isolation from the start: a launch URL can load
+        # before the test connects. A profile value wins over that default.
+        policy = 'security.fileuri.strict_origin_policy'
+        m = self.run_app(ui_next=True, url=None if running else url, extra_prefs={policy: True})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        prefs = m.execute_script('''
+            const key = arguments[0];
+            return [Services.prefs.getDefaultBranch('').getBoolPref(key), Services.prefs.getBoolPref(key)];
+        ''', script_args=[policy])
+        print('File isolation (automation default, effective):', prefs)
+        self.assertTrue(prefs[1])
+        if running:
+            self.system_open(m, url)
+        firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
+        shown = lambda: m.execute_script('''
+            const page = window.skinkPaneHost?.selected();
+            return page?.currentURI.spec === arguments[0] && ['Garden notes', 'Read another file'].includes(page.contentTitle);
+        ''', script_args=[url])
+        self.wait(lambda: firefox() or shown(), 'the file to open')
+        self.assertFalse(firefox(), 'a plain Firefox window opened for a local file')
+        self.assertTrue(shown(), 'the local file should be in Skink')
+        self.assertEqual(m.execute_script('return window.skinkPaneHost.selected().contentTitle'),
+                         'Garden notes', 'a local page must not read the file beside it')
+        self.assertTrue(m.execute_script('''
+            const p = window.skinkPaneHost.selected().contentPrincipal;
+            return p.isContentPrincipal && p.URI.schemeIs('file');
+        '''), 'the page has an ordinary file principal')
+        self.screenshot(m, self._testMethodName + '-opened')
+        bad = folder / ('missing.html' if running else 'folder.html')
+        if not running:
+            bad.mkdir()
+        self.system_open(m, bad.as_uri())
+        expected = 'File not found.' if running else 'That’s a folder.'
+        self.wait(lambda: m.execute_script('''
+            return document.querySelector('[data-testid=incoming-link]')?.innerText;
+        ''') == expected, 'a plain file error')
+        self.assertFalse(firefox())
+        self.assertTrue(shown(), 'the error should not replace the open page')
+        self.assertTrue(m.execute_script('''
+            const note = document.querySelector('[data-testid=incoming-link]');
+            const text = document.createRange();
+            text.selectNodeContents(note);
+            const box = note.getBoundingClientRect(), words = text.getBoundingClientRect();
+            return words.width > 0 && words.left >= box.left && words.right <= box.right &&
+              words.top >= box.top && words.bottom <= box.bottom && note.scrollWidth <= note.clientWidth;
+        '''), 'the full file error should be visible')
+
+    def test_system_xhtml(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        page = folder / 'garden #1 50%.xhtml'
+        page.write_text('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Garden map</title></head>'
+                        '<body><h1>Greenhouse</h1></body></html>')
+        m = self.run_app(ui_next=True, url=page.as_uri())
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script('''
+            const b = window.skinkPaneHost?.selected();
+            return b?.currentURI.spec === arguments[0] && b.contentTitle === 'Garden map';
+        ''', script_args=[page.as_uri()]), 'XHTML with punctuation in the file name')
+        self.assertFalse(m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')"))
+
+    def test_system_pdf(self):
+        # A single page with a green square, with offsets for its cross-reference table.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        page = folder / 'garden.pdf'
+        drawing = '0 0.5 0 rg 40 40 120 120 re f\n'
+        pdf = '%PDF-1.4\n'
+        offsets = ''
+        for i, obj in enumerate([
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>',
+            f'<< /Length {len(drawing)} >>\nstream\n{drawing}endstream',
+        ], 1):
+            offsets += f'{len(pdf):010} 00000 n \n'
+            pdf += f'{i} 0 obj\n{obj}\nendobj\n'
+        pdf += (f'xref\n0 5\n0000000000 65535 f \n{offsets}trailer\n<< /Size 5 /Root 1 0 R >>\n'
+                f'startxref\n{len(pdf)}\n%%EOF\n')
+        page.write_bytes(pdf.encode('ascii'))
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.system_open(m, page.as_uri())
+        self.wait(lambda: m.execute_script('''
+            const b = Services.wm.getMostRecentWindow('navigator:browser')?.gBrowser?.selectedBrowser;
+            return b?.currentURI.spec === arguments[0] && b.contentTitle.includes('garden.pdf');
+        ''', script_args=[page.as_uri()]), 'the usual Firefox PDF viewer')
+        self.assertFalse(m.execute_script('return !!window.skinkPaneHost.selected()'))
+        for handle in m.chrome_window_handles:
+            m.switch_to_window(handle)
+            if m.execute_script("return document.documentElement.getAttribute('windowtype') === 'navigator:browser'"):
+                break
+        time.sleep(.5)  # Let the viewer paint the square for the screenshot.
+
+    def test_system_file_at_launch(self):
+        self.check_system_file(False)
+
+    def test_system_file_while_running(self):
+        self.check_system_file(True)
+
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
         starting."""
