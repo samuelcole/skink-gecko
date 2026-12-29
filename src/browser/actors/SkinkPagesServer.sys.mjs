@@ -250,7 +250,9 @@ async function handle(method, path, headers, body) {
         const structured = result.structuredContent;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
-            { structuredContent: structured }) });
+            { structuredContent: structured }),
+          // For the agent alone: see siteMenus() in SkinkUIHost.sys.mjs.
+          ...(result.navigation && { _meta: { skink: { navigation: result.navigation } } }) });
       } finally {
         inflight.delete(key);
       }

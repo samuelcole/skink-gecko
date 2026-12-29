@@ -76,6 +76,7 @@ the old UI doesn't have:
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
 
@@ -97,7 +98,13 @@ its address or contents. Neither flag grants sharing or page permission.
 While `skink.ui.siteLearning` is on, the host also says on every prompt whether
 its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
 anything but `false` keeps the agent from using or learning a site's guide.
-While that setting is on, `tools/list` says `_meta.skink.savedTools: true` for an
+The result of opening, reading or outlining an `https` page then also carries the
+words in that page's own menus, at most 8,000 characters
+(`_meta.skink.navigation`, beside the result and never in its text). Menus in
+the page's header are left out, and all of them in a private window, or when the
+site has a cookie that looks like a sign-in. The agent only compares them with
+the words in an address.
+With `skink.ui.siteAuthoring` on as well, `tools/list` says `_meta.skink.savedTools: true` for an
 `https` page in a window that isn't private, and the agent then offers the tools
 it wrote for that site. Each comes with its code, in `_meta.skink.savedTool` on
 `session/request_permission` and again on `tools/call`. The host passes the

@@ -1,4 +1,5 @@
-"""Rendered check for running a tool Skink wrote for a site (skink.ui.siteLearning).
+"""Rendered check for running a tool Skink wrote for a site (skink.ui.siteLearning
+and skink.ui.siteAuthoring).
 
 Same app, helpers and arguments as test_ui_site_files.py. Needs
 SKINK_SCRIPTED_AGENT, skink-agent's memory-agent test build, from a commit that
@@ -12,7 +13,8 @@ saves tools. The sites are one https server on this machine, under made-up names
 - test_it_learns_a_site_then_uses_what_it_saved: the whole of it, with nothing
   planted. Two visits, a tool saved, the notes shown, the tool asked about and run.
 - test_a_private_window_has_no_tools: none offered, none run, nothing saved.
-- test_off_it_offers_none
+- test_off_it_offers_none: with either setting off, and none runs once the second
+  is turned off, even after a yes.
 - test_what_the_window_refuses: other code or input than was asked about.
 - test_what_stops_a_tool: loops, Stop, too long, a page that moves on, and what
   goes on all the same.
@@ -65,6 +67,9 @@ class UISavedTools(site_files.UISiteFiles):
     def setUp(self):
         super().setUp()
         self.enterContext(site_files.mock.patch.object(site_files, "Sites", Sites))
+
+    def start(self, on=True, authors=True):
+        return super().start(on, authors)
 
     def plant(self, name="plain", **more):
         origin = f"https://{name}.example"
@@ -222,18 +227,18 @@ class UISavedTools(site_files.UISiteFiles):
         """The stand-in AI saves a tool when it's asked, after the second visit."""
         m = self.start()
         folder = self.data_root / "service/native/site-guides"
-        saved, notes = "Skink saved a tool for this", "saved notes on how https://missing.example works"
+        notes = "saved notes on how https://missing.example works"
         def visit(*more):
             self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/")), dict(name="pages__webpane_read", arguments={}), *more]))
         visit()
         first = self.said(m)
-        self.assertNotIn(saved, first)
         self.assertNotIn(notes, first)
         self.assertFalse(list(folder.glob("*.tools")))
         visit()
-        second = self.said(m)
+        self.said(m)
+        # It's written after the task has ended.
+        self.wait(lambda: list(folder.glob("*.tools")), "the saved tool", timeout=20)
         self.screenshot(m, f"{self._testMethodName}-saved")
-        self.assertIn(saved, second)
         # What the visits taught is shown to the AI when it opens the site.
         self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/"))]))
         self.assertIn(notes, self.said(m))
@@ -290,13 +295,31 @@ class UISavedTools(site_files.UISiteFiles):
         self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
         self.assertEqual(files(), before)
 
-    def test_off_it_offers_none(self):
-        m = self.start(on=False)
+    def off_offers_none(self, **settings):
+        m = self.start(**settings)
         self.plant()
         self.ask(m)
         said = self.said(m)
         self.assertIn("Opened plain.example", said)
         self.assertNotIn('"left"', said)
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+
+    def test_off_it_offers_none(self):
+        self.off_offers_none(on=False)
+
+    def test_learning_alone_offers_none(self):
+        self.off_offers_none(authors=False)
+
+    def test_turning_it_off_stops_the_next_run(self):
+        m = self.start()
+        self.plant()
+        self.ask(m)
+        self.question(m)
+        m.execute_script("Services.prefs.setBoolPref('skink.ui.siteAuthoring', false)")
+        self.answer(m, True)
+        self.assertNotIn('"left"', self.said(m))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
 
     def test_what_the_window_refuses(self):
         m = self.start()
