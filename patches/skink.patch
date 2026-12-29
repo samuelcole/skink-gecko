@@ -160,14 +160,21 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1859,21 @@
+@@ -1803,6 +1859,28 @@
        }
      }
 
 +    const skink = skinkCommands.get(cmdLine);
 +    if (skink && !skink.closed) {
 +      const links = skinkLinks(skink);
-+      urls = urls.filter(({ uri }) => {
++      urls = urls.filter(({ uri, principal }) => {
++        // Keep Firefox's command-line load separate from ordinary link strings.
++        // Only the new window has a receiver for local files.
++        if (uri.schemeIs("file") && Services.prefs.getBoolPref("skink.ui.next", false)) {
++          links.pending.push({ fileURI: uri, principal });
++          return false;
++        }
++
 +        if (!uri.schemeIs("http") && !uri.schemeIs("https")) {
 +          return true;
 +        }

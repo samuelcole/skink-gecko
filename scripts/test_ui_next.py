@@ -14018,6 +14018,54 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         for request in gateway.requests:
             self.assertNotIn("8841", request["body"])
 
+    def system_open(self, m, url):
+        # macOS's openURLs builds this command line for a running browser.
+        m.execute_script('''
+            const line = Cu.createCommandLine(['-url', arguments[0]], null, Ci.nsICommandLine.STATE_REMOTE_EXPLICIT);
+            for (const id of ['@mozilla.org/browser/clh;1', '@mozilla.org/browser/final-clh;1']) {
+              Cc[id].getService(Ci.nsICommandLineHandler).handle(line);
+            }
+        ''', script_args=[url])
+
+    def check_system_file(self, running):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        page = folder / 'garden notes.html'
+        page.write_text('<!doctype html><title>Garden notes</title><h1>Water the ferns</h1>')
+        url = page.as_uri()
+        m = self.run_app(ui_next=True, url=None if running else url)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        if running:
+            self.system_open(m, url)
+        firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
+        shown = lambda: m.execute_script('''
+            const page = window.skinkPaneHost?.selected();
+            return page?.currentURI.spec === arguments[0] && page.contentTitle === 'Garden notes';
+        ''', script_args=[url])
+        self.wait(lambda: firefox() or shown(), 'the file to open')
+        self.assertFalse(firefox(), 'a plain Firefox window opened for a local file')
+        self.assertTrue(shown(), 'the local file should be in Skink')
+        self.assertTrue(m.execute_script('''
+            const p = window.skinkPaneHost.selected().contentPrincipal;
+            return p.isContentPrincipal && p.URI.schemeIs('file');
+        '''), 'the page has an ordinary file principal')
+        self.screenshot(m, self._testMethodName + '-opened')
+        bad = folder / ('missing.html' if running else 'folder.html')
+        if not running:
+            bad.mkdir()
+        self.system_open(m, bad.as_uri())
+        self.wait(lambda: m.execute_script('''
+            return document.querySelector('[data-testid=incoming-link]')?.innerText === 'Skink couldn’t open this file.';
+        '''), 'a plain file error')
+        self.assertFalse(firefox())
+        self.assertTrue(shown(), 'the error should not replace the open page')
+
+    def test_system_file_at_launch(self):
+        self.check_system_file(False)
+
+    def test_system_file_while_running(self):
+        self.check_system_file(True)
+
     def test_link_opens_while_the_agent_is_still_starting(self):
         """A link must not wait for an agent, even one that never finishes
         starting."""
