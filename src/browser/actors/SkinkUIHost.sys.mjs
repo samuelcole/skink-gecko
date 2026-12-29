@@ -2637,6 +2637,9 @@ export function connect(window) {
   });
   forgetWhenCleared(window, async ({ host, under }) => {
     if (!host) return !!await askGuides({ action: "site_search_clear" });
+    // Always, since the list leaves out a damaged file, and a site that a task
+    // is still learning about. This stops what every running task would save.
+    if (!await askGuides({ action: "site_search_remove", origin: `https://${host}` })) return false;
     let page, after = "";
     do {
       page = await askGuides({ action: "site_search_list", after });
