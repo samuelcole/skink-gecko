@@ -1700,8 +1700,8 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
-    for (const call of memoryLists.values()) call.reject(new Error("Skink's AI stopped"));
-    memoryLists.clear();
+    for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
+    settingsCalls.clear();
     const pending = starting;
     starting = null;
     proc = null;
@@ -1754,15 +1754,11 @@ export function connect(window) {
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
           }
-          if (parsed.method === undefined && memoryLists.has(parsed.id)) {
-            const call = memoryLists.get(parsed.id);
-            memoryLists.delete(parsed.id);
-            const page = asObject(parsed.result);
-            if (parsed.error || !Array.isArray(page.memories) || !Number.isInteger(page.total) || typeof page.more !== "boolean") {
-              call.reject(new Error("Skink couldn't read the list"));
-            } else {
-              call.resolve(page);
-            }
+          if (parsed.method === undefined && settingsCalls.has(parsed.id)) {
+            const call = settingsCalls.get(parsed.id);
+            settingsCalls.delete(parsed.id);
+            if (parsed.error) call.reject(new Error("Skink couldn't read or change the list"));
+            else call.resolve(asObject(parsed.result));
             return;
           }
           if (parsed.method === undefined) {
@@ -2352,7 +2348,22 @@ export function connect(window) {
   let memoryWorks = null;
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
-  const memoryLists = new Map(); // Settings reads, not chat requests
+  const settingsCalls = new Map(); // Settings only, never an action chosen by a page or model.
+  function settingsCall(params) {
+    const id = "skink-settings-" + Services.uuid.generateUUID();
+    const call = Promise.withResolvers();
+    settingsCalls.set(id, call);
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory", params }) + "\n").catch(error => {
+      settingsCalls.delete(id);
+      call.reject(error);
+    });
+    return call.promise;
+  }
+
+  function siteOrigin(origin) {
+    check(typeof origin === "string" && origin.startsWith("https://") && new URL(origin).origin === origin);
+    return origin;
+  }
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2881,15 +2892,32 @@ export function connect(window) {
         check(typeof query === "string" && query.length <= 1000 && (after === null || typeof after === "string"));
         if (!proc || memoryWorks === null) return null;
         check(memoryWorks);
-        const id = "skink-memory-list-" + Services.uuid.generateUUID();
-        const call = Promise.withResolvers();
-        memoryLists.set(id, call);
-        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory",
-          params: { action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} } }) + "\n").catch(error => {
-          memoryLists.delete(id);
-          call.reject(error);
+        const page = await settingsCall({ action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} });
+        check(Array.isArray(page.memories) && Number.isInteger(page.total) && typeof page.more === "boolean");
+        return page;
+      }
+
+      // These files belong to the agent, not the optional memory runtime.
+      if (action === "settings.sites") {
+        if (!proc) return null;
+        const [after] = args;
+        const page = await settingsCall({ action: "site_search_list", ...(after !== null && { after: siteOrigin(after) }) });
+        check(Array.isArray(page.sites) && typeof page.more === "boolean" && (!page.more || page.sites.length));
+        let previous = after;
+        const sites = page.sites.map(row => {
+          const origin = siteOrigin(row.origin);
+          check(previous === null || origin > previous);
+          previous = origin;
+          return { origin, search: row.search === true };
         });
-        return call.promise;
+        return { sites, more: page.more };
+      }
+
+      if (action === "settings.removeSite") {
+        check(proc);
+        const result = await settingsCall({ action: "site_search_remove", origin: siteOrigin(args[0]) });
+        check(typeof result.removed === "boolean"); // false: already gone.
+        return;
       }
 
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
