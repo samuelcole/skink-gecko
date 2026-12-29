@@ -53,7 +53,7 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -2633,7 +2633,7 @@ export function connect(window) {
   let memoryWorks = null;
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
-  const settingsCalls = new Map(); // Settings only, never an action chosen by a page or model.
+  const settingsCalls = new Map(); // Settings and clearing browsing data, never an action chosen by a page or model.
   function settingsCall(params) {
     const id = "skink-settings-" + Services.uuid.generateUUID();
     const call = Promise.withResolvers();
@@ -3017,6 +3017,28 @@ export function connect(window) {
       params: { action: "search", ...search } }) + "\n").catch(() => {});
   });
 
+  // No agent, or an error from it, leaves this waiting: see removeCleared().
+  forgetWhenCleared(window, async ({ host, under }) => {
+    if (!proc) return false;
+    if (!host) {
+      await settingsCall({ action: "site_search_clear" });
+      return true;
+    }
+    // Always, since the list leaves out a damaged file, and a site that a task
+    // is still learning about. This stops what every running task would save.
+    await settingsCall({ action: "site_search_remove", origin: `https://${host}` });
+    let page, after = "";
+    do {
+      page = await settingsCall({ action: "site_search_list", after });
+      for (const { origin } of page.sites) {
+        after = origin;
+        const site = new URL(origin).host;
+        if (site === host || (under && site.endsWith("." + host))) await settingsCall({ action: "site_search_remove", origin });
+      }
+    } while (page.more && page.sites.length);
+    return true;
+  });
+
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
@@ -3131,6 +3153,7 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        removeCleared().catch(() => {}); // what was cleared while no agent ran
         showPick();
         if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;
