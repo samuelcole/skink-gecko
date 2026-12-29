@@ -11,8 +11,14 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
   const { query, rows, reading, failed, away, more, pending, notice } = state;
   const [asking, ask] = useState<string | null>(null);
   const confirm = useRef<HTMLButtonElement>(null);
+  const reason = useRef<HTMLInputElement>(null);
   const status = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (asking) confirm.current?.focus(); }, [asking]);
+  useEffect(() => { if (asking) (reason.current ?? confirm.current)?.focus(); }, [asking]);
+  const submit = (id: string) => {
+    const draft = reason.current?.value ?? "";
+    ask(null);
+    void memories.forget(id, draft, !!online);
+  };
   useEffect(() => { if (notice && !document.activeElement) status.current?.focus(); }, [notice]);
   const cancel = () => {
     ask(null);
@@ -38,12 +44,20 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
         cancel();
       }}>
         {asking === memory.id ? <>
-          <span>Forget this memory?</span>
-          <button type="button" ref={confirm} className="skink-plain" data-testid="memory-confirm" onClick={event => {
-            if (event.detail > 1) return;
-            ask(null);
-            void memories.forget(memory.id);
-          }} aria-label={`Forget: ${memory.content}`}>Forget</button>
+          {online && !memory.checked ? <span>Forget this memory?</span> : <label className="skink-memory-reason">
+            Why forget this?
+            <input ref={reason} type="text" data-testid="memory-why" placeholder="Just forget it" maxLength={300}
+              autoComplete="off" aria-describedby="memory-reason-info" onKeyDown={event => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                submit(memory.id);
+              }} />
+            <span id="memory-reason-info">{online ? `Skink sends your reason to ${online} to check for passwords.` :
+              `Skink checks your reason for passwords on ${device}.`} Skink keeps it with your request, not for answers.</span>
+          </label>}
+          <button type="button" ref={confirm} className="skink-plain" data-testid="memory-confirm"
+            aria-label={`Forget: ${memory.content}`} onClick={event => { if (event.detail <= 1) submit(memory.id); }}>Forget</button>
           <button type="button" className="skink-plain" data-testid="memory-keep"
             aria-label={`Keep: ${memory.content}`} onClick={cancel}>Keep</button>
         </> : <>

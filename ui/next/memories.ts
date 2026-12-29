@@ -2,12 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import type { Memory, MemoryPage } from "../src/wire/client.ts";
+import type { ForgetResult, Memory, MemoryPage } from "../src/wire/client.ts";
 
 interface MemoriesHost {
   /** Null while the agent or memory service is starting. */
   list(query: string, after: string | null): Promise<MemoryPage | null>;
-  forget?(id: string): Promise<boolean>;
+  forget?(id: string, reason?: string): Promise<ForgetResult>;
 }
 
 export interface MemoriesState {
@@ -96,25 +96,27 @@ export class Memories {
     if (this.#state.more && !this.#state.reading && !this.#state.pending) return this.#read(true);
   }
 
-  async forget(id: string) {
+  async forget(id: string, draft = "", online = true) {
     const { rows, reading, pending, count } = this.#state;
     const index = rows.findIndex(row => row.id === id);
     if (index < 0 || reading || pending || !this.#host.forget) return;
+    const reason = online && !rows[index].checked ? undefined : draft.trim() || undefined;
     this.#set({ pending: id, notice: null });
     const request = this.#state;
-    let forgotten: boolean | undefined;
+    let result: ForgetResult | undefined;
     try {
-      forgotten = await this.#host.forget(id);
+      result = await this.#host.forget(id, reason);
     } catch {
       // Losing the answer doesn't tell us whether the mark was saved.
     }
     if (request !== this.#state) return;
-    if (forgotten === true) {
+    if (result?.forgotten === true) {
       this.#set({ pending: null, rows: rows.filter(row => row.id !== id),
         count: count === null ? null : Math.max(0, count - 1),
-        notice: { index, text: "Marked as forgotten" } });
+        notice: { index, text: draft.trim() && (!reason || result.reason_kept !== true)
+          ? "Marked as forgotten. Skink couldn’t keep the reason." : "Marked as forgotten" } });
     } else {
-      this.#set({ pending: null, notice: { index: index + 1, text: forgotten === false
+      this.#set({ pending: null, notice: { index: index + 1, text: result?.forgotten === false
         ? "Skink couldn’t forget this memory." : "Skink couldn’t confirm whether this memory was forgotten." } });
     }
   }

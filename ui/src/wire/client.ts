@@ -164,6 +164,11 @@ export interface KnownSite {
   search: boolean;
 }
 
+export interface ForgetResult {
+  forgotten: boolean;
+  reason_kept?: boolean;
+}
+
 export interface MemoryPage {
   memories: Memory[];
   /** All that match, on this page or not. */
@@ -531,7 +536,8 @@ export class SkinkWireClient {
     sites: (after: string | null): Promise<{ sites: KnownSite[]; more: boolean } | null> => this.request("settings.sites", after),
     removeSite: (origin: string): Promise<void> => this.request("settings.removeSite", origin),
     memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
-    forgetMemory: (id: string): Promise<boolean> => this.request("settings.forgetMemory", id),
+    forgetMemory: (id: string, reason?: string): Promise<ForgetResult> =>
+      reason ? this.request("settings.forgetMemory", id, reason) : this.request("settings.forgetMemory", id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),

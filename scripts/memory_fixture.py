@@ -41,12 +41,14 @@ for line in lines():
         raise AssertionError("The Settings list must not edit memories")
     elif method == "tools/call" and params["name"] == "memory_forget":
         args = params["arguments"]
-        assert set(args) == {"id"}, args
+        assert set(args) == {"id"} or args == {"id": "chosen", "reason": "Moved away"}, args
         target = next((m for i, m in enumerate(memories) if m.get("id", str(i)) == args["id"] and not m.get("forgotten")), None)
         if target is not None:
             target["forgotten"] = True
             store.write_text(json.dumps(memories))
         result = {"content": [], "structuredContent": {"forgotten": target is not None}}
+        if "reason" in args:
+            result["structuredContent"]["reason_kept"] = False
     elif method == "tools/call" and params["name"] == "memory_list":
         if Path(__file__).with_name("refuse-list").exists():
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)

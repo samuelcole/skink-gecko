@@ -17715,6 +17715,33 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         show(m, '1 thing')
         self.assertNotIn('Harbor Street', self.memory_list_text(m))
 
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_optional_forget_reason(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'I like tea.'}, {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        forget, why = '[data-testid=memory-forget]', '[data-testid=memory-why]'
+        self.real_click(m, forget)
+        self.assertIn('Why forget this?', self.memory_list_text(m))
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-why', 'reason focused')
+        self.real_type(m, why, 'Do not save' + Keys.ESCAPE)
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-forget', 'Keep focus')
+        self.real_click(m, forget)
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).value', script_args=[why]), '')
+        self.memory_list_pictures(m, 'reason')
+        self.real_type(m, why, 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'marked despite reason refusal')
+        self.assertIn('couldn’t keep the reason', self.memory_list_text(m))
+        self.assertNotIn('Moved away', self.memory_list_text(m))
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertIn('I like tea.', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
 

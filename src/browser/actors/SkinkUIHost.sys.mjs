@@ -2888,12 +2888,14 @@ export function connect(window) {
       if (action === "settings.signOut") return signOut(...args);
 
       if (action === "settings.forgetMemory") {
-        const [id] = args;
-        check(args.length === 1 && typeof id === "string" && id.length > 0);
-        if (!proc || !memoryWorks) return false;
-        const answer = await settingsCall({ action: "call", name: "memory_forget", arguments: { id }, _meta: {} });
+        const [id, reason = ""] = args;
+        check(args.length <= 2 && typeof id === "string" && id.length > 0);
+        check(typeof reason === "string" && reason.length <= 300);
+        if (!proc || !memoryWorks) return { forgotten: false };
+        const answer = await settingsCall({ action: "call", name: "memory_forget",
+          arguments: reason.trim() ? { id, reason } : { id }, _meta: {} });
         check(typeof answer.forgotten === "boolean");
-        return answer.forgotten;
+        return { forgotten: answer.forgotten, reason_kept: answer.reason_kept === true };
       }
 
       if (action === "settings.memories") {

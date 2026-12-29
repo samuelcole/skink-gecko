@@ -2324,7 +2324,13 @@
   list-style: none;
 }
 
-.skink-memories > input {
+.skink-memory-reason {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-block-start: 8px;
+}
+
+.skink-memories input {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -2339,7 +2345,11 @@
   font: inherit;
 }
 
-.skink-memories > input::placeholder {
+.skink-memory-reason input {
+  margin-block: 4px;
+}
+
+.skink-memories input::placeholder {
   color: var(--quiet);
   opacity: 1;
 }
@@ -2505,7 +2515,7 @@
     inset-block-start: 12px;
   }
 
-  .skink-memories > input {
+  .skink-memories input {
     font-size: 16px;
   }
 

@@ -83,7 +83,7 @@ test("only the selected ID is forgotten, once and only after confirmation", asyn
   let finish!: (ok: boolean) => void;
   const list = new Memories({
     list: async () => ({ ...page("other"), total: 2, memories: [{ id: "a", content: "same" }, { id: "b", content: "same" }] }),
-    forget: id => new Promise(resolve => { calls.push(id); finish = resolve; }),
+    forget: id => new Promise(resolve => { calls.push(id); finish = forgotten => resolve({ forgotten }); }),
   });
   await list.open();
   await list.forget("missing");
@@ -102,7 +102,7 @@ test("only the selected ID is forgotten, once and only after confirmation", asyn
 test("a refusal and a lost reply never confirm or retry", async () => {
   let calls = 0;
   const list = new Memories({ list: async () => page("a"), forget: async () => {
-    if (++calls === 1) return false;
+    if (++calls === 1) return { forgotten: false };
     throw Error("stopped");
   }});
   await list.open();
@@ -116,7 +116,7 @@ test("a refusal and a lost reply never confirm or retry", async () => {
 
 test("a late reply cannot change a reopened list", async () => {
   let finish!: (ok: boolean) => void;
-  const list = new Memories({list: async () => page("a"), forget: () => new Promise(resolve => { finish = resolve; })});
+  const list = new Memories({list: async () => page("a"), forget: () => new Promise(resolve => { finish = forgotten => resolve({ forgotten }); })});
   await list.open();
   const first = list.forget("a");
   list.close();
@@ -125,6 +125,32 @@ test("a late reply cannot change a reopened list", async () => {
   await first;
   assert.equal(list.getSnapshot().notice, null);
   assert.deepEqual(list.getSnapshot().rows, page("a").memories);
+});
+
+test("only a permitted, nonblank reason goes with the selected ID", async () => {
+  const calls: unknown[] = [];
+  for (const [checked, online, reason, expected] of [
+    [true, true, "  moved away  ", "moved away"], [false, false, "local", "local"],
+    [false, true, "never send", undefined], [true, false, " \t", undefined],
+  ] as const) {
+    const list = new Memories({ list: async () => ({ ...page("a"), memories: [{ id: "a", content: "old", checked: checked || undefined }] }),
+      forget: async (id, words) => { calls.push([id, words]); return { forgotten: true, reason_kept: true }; } });
+    await list.open();
+    await list.forget("a", reason, online);
+    assert.deepEqual(calls.at(-1), ["a", expected]);
+    assert.equal(list.getSnapshot().rows.length, 0);
+  }
+});
+
+test("a confirmed mark does not promise a missing reason was kept", async () => {
+  for (const kept of [false, undefined]) {
+    const list = new Memories({ list: async () => page("a"), forget: async () => ({ forgotten: true, reason_kept: kept }) });
+    await list.open();
+    await list.forget("a", "moved away", false);
+    assert.equal(list.getSnapshot().count, 0);
+    assert.match(list.getSnapshot().notice!.text, /reason/i);
+    assert.doesNotMatch(list.getSnapshot().notice!.text, /moved away/);
+  }
 });
 
 test("unchecked records are not described as private everywhere", () => {
