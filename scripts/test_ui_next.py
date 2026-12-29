@@ -17823,6 +17823,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.open_settings(m)
         show = '[data-testid=settings-sites] button'
         self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', script_args=[show]), 'Sites Skink knows')
+        self.assertEqual(self.setting(m, 'sites')[0], 'See which sites Skink has saved notes about.')
         self.real_type(m, show, Keys.ENTER)
         names = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=known-site] h3")].map(el => el.textContent)')
         self.wait(lambda: names() == hosts, 'the three saved sites')
@@ -17843,6 +17844,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             self.real_type(m, '[data-testid=known-site] button', Keys.ENTER)
             self.wait(lambda: host not in names(), 'site to leave the list')
             self.assertFalse((folder / f"https-{host}.json").exists())
+            target = '[data-testid=known-site] button' if names() else '[data-testid=settings-back]'
+            self.wait(lambda: m.execute_script('return document.activeElement === document.querySelector(arguments[0])',
+                                               script_args=[target]), 'focus on the next Remove or back to Settings')
         self.real_click(m, '[data-testid=settings-back]')
         self.wait(lambda: m.execute_script('return !document.querySelector(arguments[0]) && !!document.querySelector("[data-testid=settings-ai]")', script_args=[show]), 'no sites line when empty')
 

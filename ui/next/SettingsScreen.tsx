@@ -163,7 +163,7 @@ export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change
             Show
           </button>
         }>
-          {known.error ? "" : "See what Skink has learned on each site."}
+          {known.error ? "" : "See which sites Skink has saved notes about."}
         </Line>
       )}
       <Line
