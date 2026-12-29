@@ -3049,7 +3049,13 @@
         min-height: 56px;
         /* The button's room: the site and the words beside it end before it. */
         --button: 60px;
+        /* Back and Close page. A sign-in has neither. */
+        --buttons: 0px;
         transition: min-height var(--move), background var(--move), box-shadow var(--move);
+      }
+
+      & [data-testid="composer"]:has(.skink-close-page) {
+        --buttons: 44px;
       }
 
       & [data-testid="composer"]:has([data-does="send"], [data-does="stop"]) {
@@ -3061,7 +3067,7 @@
         max-height: 115px;
         /* Under Back and Close page, 44px, and under the site's line, which
            grows with the text: 27px. */
-        margin: max(44px, 6px + 21em / 17) 12px 6px;
+        margin: max(var(--buttons), 6px + 21em / 17) 12px 6px;
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
@@ -3184,16 +3190,20 @@
   height: 44px;
 }
 
-[data-bar] :is(.skink-bar-site, .skink-bar-note) {
+[data-bar]:has(.skink-close-page) :is(.skink-bar-site, .skink-bar-note) {
   left: 100px; /* 12px into the button that opens the bar, clear of its ring */
 }
 
-/* Leave Back and Close page their own targets. */
 .skink-pane-root .skink-bar-open {
   position: absolute;
   z-index: 1;
-  inset: 0 0 0 88px;
+  inset: 0;
   border-radius: 12px;
+}
+
+/* Leave Back and Close page their own targets. */
+.skink-pane-root [data-bar]:has(.skink-close-page) .skink-bar-open {
+  left: 88px;
 }
 
 /* Inside the bar, clear of the page above it. */

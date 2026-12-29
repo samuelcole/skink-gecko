@@ -263,7 +263,8 @@ Only the person's own close of the last page, not one through
 hand-back offer, without sending the address or any page content. After a
 failed save the window retries three times, then warns that the page may
 open again at restart. An agent that refuses to save it has withdrawn the
-offer all the same, unless the error's reason is `items_unreadable`. So the
+offer all the same, unless the error gives a reason, such as
+`items_unreadable` or `no_space`: that can come first. After one without, the
 window doesn't tell it again while a turn of that task runs, and takes what
 that turn leaves as newer than the close. Until the close is saved, any other
 offer is left out, such as one that a look or `session/load` repeats.

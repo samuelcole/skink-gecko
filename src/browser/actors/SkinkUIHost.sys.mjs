@@ -652,8 +652,9 @@ export function connect(window) {
     record.busy = false;
     if (close && record.close === close) {
       if (reply.error) {
-        // With its list unreadable it never got as far as withdrawing anything.
-        if (reply.error.data?.reason !== "items_unreadable") close.refusedBy = proc;
+        // One with a reason (an unreadable list, a full disk) can come before
+        // the agent got as far as withdrawing anything.
+        if (!reply.error.data?.reason) close.refusedBy = proc;
         return retryClose(record, close);
       }
       delete record.close;
@@ -2873,7 +2874,11 @@ export function connect(window) {
           window.skinkPaneHost?.closeTask(session);
         } finally {
           leaving = null;
-          addresses.delete(session);
+          // A close that isn't saved yet still has to be, or a task found again
+          // later would open that page. There's nobody to warn about it now.
+          const record = addresses.get(session);
+          if (record?.close) Object.assign(record, { opened: false }).close.told = true;
+          else addresses.delete(session);
         }
         return;
       }

@@ -497,7 +497,7 @@ while True:
                 with open(data + "/close-attempts", "a") as f: f.write("x")
                 if os.path.exists(data + "/fail-close") and os.stat(data + "/close-attempts").st_size <= int(open(data + "/fail-close").read()):
                     out(id=m["id"], error={"code": -32603, "message": "save failed",
-                        **({"data": {"reason": "items_unreadable"}} if os.path.exists(data + "/unreadable") else {})})
+                        **({"data": {"reason": open(data + "/unreadable").read()}} if os.path.exists(data + "/unreadable") else {})})
                     continue
             found[0].update({k: v for k, v in p.items() if k not in ("action", "id", "closedPage")})
         if "action" in p:
@@ -7406,11 +7406,11 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (saved() or "").endswith("?later"), "the next page to be saved", 5)
         self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
 
-    def close_during_a_turn(self, tries, unreadable=False):
+    def close_during_a_turn(self, tries, reason=None):
         """Closed while Skink works, and not saved. Then the turn ends with an offer."""
         m = self.start_close_page()
-        if unreadable:
-            (self.data_root / "unreadable").touch()
+        if reason:
+            (self.data_root / "unreadable").write_text(reason)
         self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page"), "its page to be saved")
         (self.data_root / "go").unlink()
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
@@ -7435,8 +7435,13 @@ class UINext(unittest.TestCase):
         self.assertEqual(attempts.stat().st_size, 1, "the old close was told as if it were about the newer offer")
 
     def test_close_page_never_taken_still_withdraws(self):
-        """With its list unreadable the agent withdrew nothing, so an offer can be the old one."""
-        m, attempts = self.close_during_a_turn(4, unreadable=True)
+        """Its list unreadable, or the disk full, the agent may have withdrawn nothing, so an offer can be the old one."""
+        for reason in ("items_unreadable", "no_space"):
+            with self.subTest(reason=reason):
+                self.never_taken(reason)
+
+    def never_taken(self, reason):
+        m, attempts = self.close_during_a_turn(4, reason)
         url = json.loads((self.data_root / "items.json").read_text())[0]["page"]
         told = attempts.stat().st_size
         (self.data_root / "offer").unlink()
@@ -7445,6 +7450,26 @@ class UINext(unittest.TestCase):
         self.wait(lambda: (json.loads((self.data_root / "items.json").read_text())[0].get("page") or "").endswith("?next"), "the next page to be saved", 20)
         self.assertGreater(attempts.stat().st_size, told, "the person's own close was never told")
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "the old offer is back")
+        self.quit_app(m)
+
+    def test_close_page_saved_late_after_completing(self):
+        """Its task left the list meanwhile. The close is still saved once it can be."""
+        m = self.close_with_save_errors(99)
+        attempts = self.data_root / "close-attempts"
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        told = attempts.stat().st_size
+        (self.data_root / "fail-close").write_text("0")
+        self.real_type(m, "[data-testid=add-input]", "draft.html")
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=found] [data-testid=item-open]').length") == 1, "the completed task to be found")
+        self.point_away(m)
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
+        self.assertGreater(attempts.stat().st_size, told)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 0, "the closed page is back")
 
     def test_close_page_saved_late_after_a_look(self):
         """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""
@@ -17577,6 +17602,29 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertEqual(owner(), "s2")
         self.open_row(m, "say Second.")
         self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "its sign-in again")
+
+    def test_a_sign_ins_bar_keeps_no_room_for_buttons(self):
+        """Back and Close page aren't there, so the site and the button that opens the bar start where it does."""
+        m = self.signs_in_here(agent=SCRIPTED_AGENT)
+        self.add_item(m, "say First.")
+        self.add_item(m, "say Second.")
+        self.wait(lambda: self.rows(m)[1]["status"] == "Waiting for its turn…", "a queued task")
+        self.open_row(m, "say Second.")
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: m.execute_script(self.KEYS)[0] == "/yes", "the sign-in page")
+        for zoom in (1, 2):
+            m.execute_script("window.browsingContext.textZoom = arguments[0]", [zoom])
+            self.look(m, 320, 800)
+            m.execute_script("document.querySelector('[data-bar=up] [data-testid=put-away]')?.click()")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-bar=away]')"), "the bar")
+            time.sleep(0.8)
+            self.screenshot(m, f"{self._testMethodName}-{zoom}x")
+            self.assertEqual(m.execute_script("""
+                const form = document.querySelector("[data-testid=composer]"), left = form.getBoundingClientRect().left;
+                return [form.querySelectorAll(".skink-page-back, .skink-close-page").length,
+                        ...[".skink-bar-open", ".skink-bar-site"].map(part => Math.round(form.querySelector(part).getBoundingClientRect().left - left))];
+            """), [0, 0, 12], zoom)
 
     def test_a_sign_in_page_never_becomes_a_tasks(self):
         """Nor does a window it opens, or the copy that takes its place after
