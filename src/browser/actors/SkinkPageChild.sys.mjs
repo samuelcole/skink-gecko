@@ -114,10 +114,180 @@ export function searchAddress(doc, words) {
   return found.size === 1 ? [...found][0] : null;
 }
 
+// A tool Skink wrote for a site: see #runTool().
+const TOOL_STRETCH_MS = 250; // each stretch in which the page can do nothing else
+const TOOL_MS = 20000;
+const TOOL_CHARS = 8000;
+// The tool's answer starts with one of these, so it's told from its own error.
+// Only strings cross from the page.
+const wrapped = code => `(function (input) {
+"use strict";
+return (async () => {
+  try {
+    const result = await (async input => {
+${code}
+    })(JSON.parse(input));
+    return "=" + (JSON.stringify(result) ?? "null");
+  } catch (error) {
+    return "!" + String(error?.message ?? error).slice(0, 300);
+  }
+})();
+})`;
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
+
+  #stopTools = new Map(); // id of a tool that is running -> what stops it
+  #keeper = null; // a debugger that only keeps the code of finished tools from going on
+
+  // Runs a tool Skink wrote in the page's own window, with what the page can do
+  // and no more. It starts the way a line typed in the browser's console does: by
+  // the debugger, with nothing added to the page. So a site's rule against added
+  // code doesn't stop it, and still holds for all the tool or the page then adds. The parent gives the code out once, and only when this document
+  // is ready to run it: a busy page can get to a request long after it's stopped.
+  //
+  // It's stopped after TOOL_MS, by the person, or when one stretch of it holds the
+  // page for TOOL_STRETCH_MS. Then its own code doesn't go on, not even after a
+  // wait. What it did stays done, and work it gave to the page's own code goes on.
+  async #runTool({ id }) {
+    const given = await this.sendQuery("Skink:TakeTool", { id });
+    if (!given) return { error: "Stopped" };
+    const win = this.contentWindow;
+    const principal = this.document.nodePrincipal;
+    if (this.browsingContext.parent || !this.manager.isCurrentGlobal || !principal.isContentPrincipal ||
+        principal.originNoSuffix !== given.origin || !given.origin.startsWith("https://")) {
+      return { error: "The page changed before this tool ran." };
+    }
+    if (!globalThis.Debugger) {
+      ChromeUtils.importESModule("moz-src:///devtools/platform/jsdebugger.sys.mjs").addDebuggerToGlobal(globalThis);
+    }
+    const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const dbg = new globalThis.Debugger();
+    const page = dbg.addDebuggee(win);
+    const windows = [win];
+    // The site's own functions can live in a frame of the same origin.
+    const contexts = [this.browsingContext];
+    for (const context of contexts) {
+      if (contexts.length + context.children.length > 64) break;
+      contexts.push(...context.children);
+      // Another site's frame is in another process, and can't be looked into.
+      const other = context.currentWindowContext?.isInProcess && context.window;
+      if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
+        dbg.addDebuggee(other);
+        windows.push(other);
+      }
+    }
+
+    const { promise: ended, resolve: end } = Promise.withResolvers();
+    const own = new Set(); // the tool's own calls, which can still be waiting for something
+    let source = null, first = null, until = 0, steps = 0, over = false, stretch = false, left = 0;
+    const called = new Set(); // what of the page's it called and can still be waiting
+    const late = () => {
+      if (ChromeUtils.now() < until) return undefined;
+      over = true;
+      end({ error: "The tool kept the page busy for too long, so it was stopped.", fault: true });
+      return null;
+    };
+    const check = () => (!first || ++steps % 100 ? undefined : late());
+    dbg.onNewScript = script => { source ??= script.source; };
+    dbg.onEnterFrame = frame => {
+      const mine = source && frame.script?.source === source;
+      if (over) return mine || first ? null : undefined;
+      if (mine) own.add(frame);
+      if (!first) {
+        if (!mine && !(stretch && called.has(frame))) return undefined; // the page's own work
+        // A wait for something that's ready already (await null) goes on in the
+        // same task, before a timer or Stop can come. So a stretch lasts until
+        // Firefox has finished the task, not until the tool waits. The page's
+        // work in between isn't counted.
+        if (!stretch) {
+          stretch = true;
+          left = TOOL_STRETCH_MS;
+          Services.tm.dispatchDirectTaskToCurrentThread(() => { stretch = false; });
+        }
+        until = ChromeUtils.now() + left;
+        if (left <= 0) return late();
+        first = frame;
+        steps = 0;
+        frame.onPop = () => {
+          first = null;
+          left = until - ChromeUtils.now();
+        };
+      } else if (!mine && (frame.script?.isAsyncFunction || frame.script?.isGeneratorFunction)) {
+        called.add(frame);
+      }
+      frame.onStep = check;
+      return undefined;
+    };
+
+    // A page that's left can be kept for Back, with the tool still waiting in it.
+    const gone = event => event.isTrusted && end({ error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
+    win.addEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
+    let timer;
+    try {
+      const made = page.executeInGlobal(wrapped(given.code), { url: "skink-saved-tool.js" });
+      dbg.onNewScript = undefined;
+      if (source) {
+        if (!this.#keeper) {
+          this.#keeper = new globalThis.Debugger();
+          this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
+        }
+        // It gets the windows before the tool starts: a frame can be another
+        // site's by the end. Code that can't be read leaves nothing to stop.
+        for (const one of windows) this.#keeper.addDebuggee(one);
+      }
+      if (!made?.return?.callable || !source) {
+        return { error: "The tool's code couldn't be read as JavaScript.", fault: true };
+      }
+      this.#stopTools.set(id, () => end({ error: "Stopped" }));
+      timer = setTimeout(() => end({ error: `The tool didn't finish in ${TOOL_MS / 1000} seconds, so it was stopped.`, fault: true }), TOOL_MS);
+      const started = made.return.call(undefined, given.input);
+      if (started?.return?.isPromise) {
+        Promise.resolve(started.return.unsafeDereference()).then(text => {
+          if (typeof text !== "string") end({ error: "The tool gave no answer.", fault: true });
+          else if (text.length > TOOL_CHARS) end({ error: "The tool's answer was too long.", fault: true });
+          else if (text[0] === "=") end({ text: text.slice(1) });
+          else end({ error: "The tool failed: " + text.slice(1), fault: true });
+        }, () => end({ error: "The tool failed.", fault: true }));
+      } else {
+        end({ error: "The tool gave no answer.", fault: true });
+      }
+      const result = await ended;
+      over = true;
+      return result;
+    } catch (error) {
+      console.error(error);
+      over = true;
+      return { error: "The tool couldn't be run on this page." };
+    } finally {
+      clearTimeout(timer);
+      win.removeEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
+      this.#stopTools.delete(id);
+      // The run is over, however it ended: what's left of the tool, a timer or
+      // something it didn't wait for, does nothing. The site's code that calls
+      // into it goes on. The debugger that watched the run goes away with it, since
+      // it slows all of the page. The one that stays has only breakpoints in the
+      // tool's own code.
+      try {
+        if (source) {
+          const keeper = this.#keeper;
+          const stop = { hit: () => ({ return: undefined }) };
+          for (const frame of own) {
+            if (!frame.terminated) keeper.adoptFrame(frame).onStep = stop.hit;
+          }
+          for (const script of keeper.findScripts({ source: keeper.adoptSource(source) })) {
+            for (const offset of script.getPossibleBreakpointOffsets()) script.setBreakpoint(offset, stop);
+          }
+        }
+        dbg.removeAllDebuggees();
+      } catch (error) {
+        // Slow is better than a tool that goes on: the debugger stays, and stops it.
+        console.error(error);
+      }
+    }
+  }
 
   // A submit doesn't mean the words were saved. Keep only the fact of an
   // edit, never the words. document.open() removes the listeners without
@@ -373,6 +543,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         }
         return;
       }
+      case "Skink:RunTool":
+        return this.#runTool(data);
+      case "Skink:StopTool":
+        this.#stopTools.get(data.id)?.();
+        return;
       case "Skink:Server": {
         const link = doc.querySelector('link[rel~="mcp-server"][href],link[rel~="mcp"][href]');
         if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;

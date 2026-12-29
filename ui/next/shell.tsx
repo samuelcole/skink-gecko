@@ -535,8 +535,9 @@ interface PermissionToolCall {
   title?: string;
   rawInput?: unknown;
   // Added by the host: which page the tool belongs to.
+  // Or, for one Skink wrote, whose site and what it says it does.
   // Or who an earlier task would go to, when that's what's asked.
-  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean }; lookedInCompletedTasks?: boolean } };
+  _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean }; saved?: { site: string; does: string; code: string }; lookedInCompletedTasks?: boolean } };
 }
 
 /** How long Allow takes to work, like Firefox's own permission dialogs: the
@@ -591,10 +592,48 @@ function siteValue(value: unknown) {
   return value;
 }
 
+const fieldsOf = (input: unknown) =>
+  input && typeof input === "object" && !Array.isArray(input) ? Object.entries(input) : null;
+
+function Input({ input, label }: { input: unknown; label: string }) {
+  const fields = fieldsOf(input);
+  return (
+    <>
+      {fields && fields.length > 0 && (
+        <dl className="skink-site-values" data-scrolls="" tabIndex={0} aria-label={label}>
+          {fields.map(([key, value]) => (
+            <Fragment key={key}>
+              <dt><bdi>{siteValue(key)}</bdi></dt>
+              <dd><bdi>{siteValue(value)}</bdi></dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      {!fields && input !== undefined && <pre className="skink-permission-input">{visible(JSON.stringify(input, null, 2))}</pre>}
+    </>
+  );
+}
+
+/** A tool Skink wrote. What it does is the AI's word for it. */
+function SavedToolQuestion({ site, does, code, input }: { site: string; does: string; code: string; input: unknown }) {
+  return (
+    <div className="skink-ask">
+      <div role="alert">
+        <p>Skink wants to use a tool it made on <strong>{site}</strong>: <bdi>{visible(does)}</bdi></p>
+      </div>
+      <Input input={input} label="Everything the tool gets" />
+      <details className="skink-tool-code" data-testid="tool-code">
+        <summary>Show the code</summary>
+        <pre data-scrolls="" tabIndex={0} aria-label="The tool’s code">{visible(code)}</pre>
+      </details>
+    </div>
+  );
+}
+
 /** Only the destination and arguments are known. Even the name of the
  * tool is the site's claim about what will happen. */
 function SiteQuestion({ site, input }: { site: string; input: unknown }) {
-  const fields = input && typeof input === "object" && !Array.isArray(input) ? Object.entries(input) : null;
+  const fields = fieldsOf(input);
   let question = "Let Skink send this to";
   if (input === undefined || fields?.length === 0) {
     question = "Let Skink use a tool on";
@@ -607,17 +646,7 @@ function SiteQuestion({ site, input }: { site: string; input: unknown }) {
         <p>{question} <strong>{site}</strong>?</p>
         <p className="skink-share-what">The site decides what happens next.</p>
       </div>
-      {fields && fields.length > 0 && (
-        <dl className="skink-site-values" data-scrolls="" tabIndex={0} aria-label="Everything Skink wants to send">
-          {fields.map(([key, value]) => (
-            <Fragment key={key}>
-              <dt><bdi>{siteValue(key)}</bdi></dt>
-              <dd><bdi>{siteValue(value)}</bdi></dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
-      {!fields && input !== undefined && <pre className="skink-permission-input">{visible(JSON.stringify(input, null, 2))}</pre>}
+      <Input input={input} label="Everything Skink wants to send" />
     </div>
   );
 }
@@ -643,6 +672,7 @@ function PermissionPrompt({
   const query = !page && title === "pages__web_search" && rawInput && typeof rawInput === "object" && "query" in rawInput
     ? rawInput.query : null;
   const share = _meta?.skink?.share;
+  const saved = _meta?.skink?.saved;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
   const search = page ? null : siteSearch(request.toolCall);
@@ -660,6 +690,8 @@ function PermissionPrompt({
           <PageQuestion ask={ask} />
         ) : level ? (
           <LevelQuestion ask={level} />
+        ) : saved ? (
+          <SavedToolQuestion {...saved} input={rawInput} />
         ) : share ? (
           <OldTasksQuestion {...share} />
         ) : search ? (

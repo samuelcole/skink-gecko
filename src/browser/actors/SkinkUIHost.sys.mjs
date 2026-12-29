@@ -1559,6 +1559,40 @@ export function connect(window) {
     }
   }
 
+  // Tools Skink wrote run only while both settings are on, in a window that
+  // isn't private, on an https page. Never beside several tasks: see
+  // learnsSites().
+  const authorsSites = () => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
+  const runsSavedTools = session => authorsSites() && !isPrivate() &&
+    visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
+
+  const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
+
+  // Runs a tool Skink wrote, if the person's last yes in this answer was for
+  // exactly this code and input, on this document. One yes is one run.
+  async function callSavedTool(session, saved, args, signal) {
+    const failed = (text, fault) => ({ text, isError: true, ...(fault && { structuredContent: { skink: "saved_tool_failed" } }) });
+    const turn = turns.get(session);
+    const allowed = turn?.savedTool;
+    if (turn) turn.savedTool = null;
+    if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
+    const browser = panes.get(session)?.browser;
+    const now = () => {
+      const shown = authorsSites() && !isPrivate() && visibleDocument(browser);
+      return shown && String(shown.global.innerWindowId) === allowed.documentId && shown.uri.prePath === saved.origin ? shown.global : null;
+    };
+    const global = now();
+    if (!global) return failed("The page changed before this tool ran.");
+    const busy = inUse(session, saved.origin);
+    if (busy) return busy;
+    if (signal.aborted) return failed("Stopped");
+    takePage(session);
+    SkinkAgent.localAddresses.acting(browser);
+    const { text, error, fault } = await global.getActor("SkinkPage")
+      .runTool({ origin: saved.origin, code: saved.code, input: args }, signal, () => now() === global);
+    return error ? failed(error, fault) : { text };
+  }
+
   // The page on show beside this chat, for tools/list's _meta, so that a
   // question about it is answered from it instead of from a search. The agent
   // tells whichever model the person chose, as the site's own words. The
@@ -1683,6 +1717,7 @@ export function connect(window) {
     if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);
     if (binding?.kind === "search") return searchOtari(asObject(args), signal);
+    if (binding?.kind === "saved") return callSavedTool(session, binding.saved, asObject(args), signal);
     if (binding?.kind === "page") return callPageTool(session, name, binding, asObject(args), signal);
     return { text: "The page tool is no longer available.", isError: true };
   }
@@ -1696,7 +1731,8 @@ export function connect(window) {
     if (!several) revokeRegistries(pendingRegistries, registries);
     const record = { sessionId: null, pageTools: new Map(), askedFor: new Map() };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
-      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null, (origin, path) => siteFile(record.sessionId, origin, path));
+      () => openPage(record.sessionId), () => inUse(record.sessionId) !== null, (origin, path) => siteFile(record.sessionId, origin, path),
+      () => runsSavedTools(record.sessionId));
     tokens.add(created.token);
     created.update(baseTools());
     pendingRegistries.set(requestId, Object.assign(record, { method, knownSessionId, token: created.token, update: created.update }));
@@ -1897,7 +1933,13 @@ export function connect(window) {
           const toolCall = parsed.method === "session/request_permission" && parsed.params?.toolCall;
           if (toolCall) {
             const record = registries.get(parsed.params.sessionId);
-            const page = record?.pageTools.get(toolCall.title);
+            const saved = toolCall._meta?.skink?.savedTool;
+            const page = saved ? undefined : record?.pageTools.get(toolCall.title);
+            if (saved) {
+              const shown = visibleDocument(panes.get(parsed.params.sessionId)?.browser);
+              pendingAgentRequests.get(parsed.id).saved = { call: savedCall(saved, toolCall.rawInput),
+                documentId: shown && String(shown.global.innerWindowId) };
+            }
             record?.askedFor.set(toolCall.title, page);
             const known = toolCall._meta?.skink?.known === true;
             toolCall._meta = questionMeta(toolCall, page);
@@ -2491,6 +2533,7 @@ export function connect(window) {
       pendingAgentRequests.delete(msg.id);
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (turn && asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow") {
+        turn.savedTool = asked.saved;
         // A yes hands the page back, unless they've clicked or typed there since
         // the question came: they may have done it themselves. inUse() then
         // leaves the step to them. Scrolling is only looking.

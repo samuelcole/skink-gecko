@@ -117,7 +117,7 @@ class Sites(BaseHTTPRequestHandler):
 
 
 class UISiteFiles(UIPages):
-    def start(self, on=True, several=False):
+    def start(self, on=True, several=False, authors=False):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plain.example",
                         "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
@@ -132,6 +132,7 @@ class UISiteFiles(UIPages):
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={
             "skink.ui.siteLearning": on,
             "skink.tasks.several": several,
+            "skink.ui.siteAuthoring": authors,
             "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES + MOVERS),
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,

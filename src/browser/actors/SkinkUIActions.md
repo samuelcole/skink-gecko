@@ -119,10 +119,18 @@ The result of opening, reading or outlining an `https` page then also carries th
 words in that page's own menus, at most 8,000 characters
 (`_meta.skink.navigation`, beside the result and never in its text). Menus in
 the page's header are left out, and all of them in a private window. The agent
-only compares them with the words in an address. With
-`skink.tasks.several` on, the host acts as if `skink.ui.siteLearning` were off:
-it does none of this, and fetches no site's guide. `skink.ui.siteGuides` still
-works there.
+only compares them with the words in an address.
+With `skink.ui.siteAuthoring` on as well, `tools/list` says `_meta.skink.savedTools: true` for an
+`https` page in a window that isn't private, and the agent then offers the tools
+it wrote for that site. Each comes with its code, in `_meta.skink.savedTool` on
+`session/request_permission` and again on `tools/call`. The host passes the
+question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
+if the last yes was for the same tool and input on the same document. The page
+actor's `runTool` does the running and needs no AI turn. A failure that was the
+tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
+With `skink.tasks.several` on, the host acts as if `skink.ui.siteLearning` were off:
+it does none of this, runs no saved tool, and fetches no site's guide.
+`skink.ui.siteGuides` still works there.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
