@@ -74,6 +74,10 @@ for line in lines():
                                       "result": {"content": [], "structuredContent": reply}}), flush=True)
                     continue
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
+            if "full disk" in params["arguments"]["content"]:
+                result = {"content": [], "structuredContent": {"stored": False, "reason": "The memory couldn't be saved."}}
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+                continue
             memories.append({"content": params["arguments"]["content"], "provenance": provenance})
             tmp = store.with_suffix(".tmp")
             tmp.write_text(json.dumps(memories))
