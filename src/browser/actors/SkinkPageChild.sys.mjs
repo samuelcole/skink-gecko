@@ -402,6 +402,9 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#installPermissions();
         return;
       case "Skink:Observe": {
+        // Read the control before its handler can rename it. The system
+        // group runs after page handlers. Remove from the same group on stop.
+        const episode = !!(data.episode || this.#episode);
         this.#episode = data.episode && !this.browsingContext.parent && this.browsingContext.usePrivateBrowsing === false
           ? {id: data.episode, typed: new WeakSet()} : null;
         const enabled = data.enabled && (!data.episode || !!this.#episode);
@@ -409,7 +412,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#observing = enabled;
         for (const type of ["click", "change", "submit"]) {
           const op = enabled ? "addEventListener" : "removeEventListener";
-          this.contentWindow[op](type, this, {capture:true, mozSystemGroup:true});
+          this.contentWindow[op](type, this, {capture: true, mozSystemGroup: !episode});
         }
         return;
       }
