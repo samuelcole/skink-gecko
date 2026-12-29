@@ -1079,6 +1079,7 @@ class UINext(unittest.TestCase):
             data.mkdir()
         self.data_root = data
         for name, value in files.items():
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
             (data / name).write_text(json.dumps(value))
         model_path = ""
         if model:
@@ -17486,6 +17487,113 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             const line = document.querySelector(`[data-testid=settings-${arguments[0]}]`), [words, note] = line.querySelectorAll("p");
             return [words.innerText, note.innerText, line.querySelector("button")?.innerText ?? null];
         """, script_args=[name])
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_what_skink_remembers(self):
+        """Only the current, visible memories. No action on a row, even on hover."""
+        facts = [{"id": str(n), "content": f"Errand number {n}", "checked": True,
+                  "provenance": {"source": "user_turn", "chat_id": "a", "at": f"2026-11-{n // 24 + 1:02}T{n % 24:02}:00:00Z"}}
+                 for n in range(61)]
+        facts[60]["forgotten"] = True
+        facts[59]["content"] = "Cedar shelves: " + "long " * 38 + "x" * 92 + " end"
+        facts[58]["content"] = "<b>Lamp</b> & <img src=x>"
+        path = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={path: facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "memories")[2] == "Show", "the memory count")
+        self.assertIn("60 things", self.setting(m, "memories")[0])
+        self.real_click(m, "[data-testid=settings-memories] button")
+        words = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=memory] p")].map(p => p.textContent)')
+        self.wait(lambda: len(words()) == 50, "the newest fifty")
+        self.assertEqual(words(), [f["content"] for f in facts[59:9:-1]])
+        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,button,input,img,b)")'))
+        self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
+        self.memory_list_pictures(m, "many")
+        m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
+        self.real_type(m, "[data-testid=memory-more]", Keys.ENTER)
+        self.wait(lambda: len(words()) == 60, "the rest")
+        self.assertEqual(words()[-1], "Errand number 0")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=memory-more]')"))
+        m.execute_script("document.querySelector('[data-testid=settings]').scrollTo(0, 0)")
+        self.real_type(m, "[data-testid=memory-find]", "LAMP")
+        self.wait(lambda: words() == [facts[58]["content"]], "one match")
+        self.screenshot(m, "search")
+        self.real_type(m, "[data-testid=memory-find]", "s")
+        self.wait(lambda: not words() and 'Nothing with those words.' in self.memory_list_text(m), "no match")
+        self.real_click(m, "[data-testid=settings-back]")
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'back in Settings')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_more_memories_fails(self):
+        facts = [{"id": str(n), "content": f"Errand {n}"} for n in range(51)]
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in",
+                         files={"service/native/memory/fixture-facts.json": facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'list ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Show more' in self.memory_list_text(m), 'more than a page')
+        next(self.data_root.rglob('python3.12')).with_name('refuse-list').touch()
+        m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
+        self.real_type(m, '[data-testid=memory-more]', Keys.ENTER)
+        self.wait(lambda: 'couldn’t read' in self.memory_list_text(m), 'failure on the next page')
+        self.screenshot(m, 'more-failed')
+        visible = m.execute_script("""
+            const status = [...document.querySelectorAll('.skink-memories [role=status]')].find(p => p.innerText);
+            const box = status.getBoundingClientRect();
+            return box.top >= 0 && box.bottom <= innerHeight;
+        """)
+        m.execute_script("document.querySelector('[data-testid=settings]').scrollTo(0, 0)")
+        self.real_click(m, '[data-testid=settings-back]')
+        self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
+        self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
+                         (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
+    def memory_list_text(self, m):
+        return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
+
+    def memory_list_pictures(self, m, name):
+        for width in (1280, 390):
+            for dark in (0, 1):
+                m.set_window_rect(width=width, height=820)
+                m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+                time.sleep(.5)
+                self.screenshot(m, f"{name}-{width}-{'dark' if dark else 'light'}")
+                self.assertTrue(m.execute_script("""
+                    const page = document.querySelector('[data-testid=settings]');
+                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,button,h2')].every(el => {
+                      const r = document.createRange(); r.selectNodeContents(el);
+                      const box = page.getBoundingClientRect(), text = r.getBoundingClientRect();
+                      return !text.width || (text.left >= box.left - 1 && text.right <= box.right + 1 && el.scrollHeight <= el.clientHeight + 1);
+                    });"""), f"no clipping at {width}")
+        m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
+        m.set_window_rect(width=1280, height=820)
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_empty_memories(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'an empty store is available')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Nothing yet' in self.memory_list_text(m), 'empty list')
+        self.memory_list_pictures(m, 'empty')
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_unreadable_memories(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.quit_app(m)
+        next(self.data_root.rglob('python3.12')).write_text('#!/bin/sh\nexit 3\n')
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, 'unreadable')
+        self.open_settings(m)
+        self.wait(lambda: 'couldn’t read' in self.setting(m, 'memories')[0], 'unreadable, not empty')
+        self.assertIsNone(self.setting(m, 'memories')[2])
+        self.memory_list_pictures(m, 'unreadable')
 
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
