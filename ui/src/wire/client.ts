@@ -214,8 +214,10 @@ export type ActOutcome =
   | { ok: true }
   | { ok: false; reason: "stale" | "changed" | "disabled" | "not_text" | "covered" | "unfocused" | "unfocusable" | "now_asks" | "failed" };
 
-export type PointTarget = { ref: string } | { text: string };
-export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" };
+// The old UI sends {ref} or {text}. The new one sends a passage kept with an
+// answer: its words, and the site and address it has.
+export type PointTarget = { ref: string } | { text: string; url?: string; site?: string };
+export type PointOutcome = { ok: true } | { ok: false; reason: "stale" | "notFound" | "many" | "cantOpen" };
 
 /** A pushed `pane.event` payload. `type` selects which optional fields are
  * present; unknown fields on a new type are still delivered. */
@@ -304,6 +306,18 @@ class EventBus {
 }
 
 export class SkinkWireError extends Error {}
+
+/** A question about sharing a conversation, by its own number. */
+export interface ShareAsked {
+  id: number;
+  session: string;
+  provider: string;
+  /** Not about sharing: what to say of an AI that may store what it's sent.
+   * The question is whether to use it anyway. */
+  instead?: string;
+  /** The question concerns a custom Otari server, not a model. */
+  custom?: boolean;
+}
 
 /**
  * The single implementation of the Skink UI wire. Everything else
@@ -398,8 +412,13 @@ export class SkinkWireClient {
 
   readonly providers = {
     hasOtari: (): Promise<boolean> => this.request("hasOtari"),
-    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number): Promise<ChooseProviderResult> =>
-      this.request("chooseProvider", provider, accountOrServer, number),
+    /** `anyway`: a yes to an Otari server that `unsureServer` asks about, or to an AI
+     * that may store what it's sent, after a result with `unmarked`. */
+    chooseProvider: (provider: "local" | "chatgpt" | "otari", accountOrServer?: string, number?: number, anyway?: true): Promise<ChooseProviderResult> =>
+      this.request("chooseProvider", provider, accountOrServer, number, ...(anyway ? [anyway] : [])),
+    /** What to ask about the server at this address, if Skink can't tell what
+     * it stores and has yet to ask, or null (new UI only). */
+    unsureServer: (address: string): Promise<string | null> => this.request("unsureServer", address),
     /** Reloads the window into setup, so a success may never be answered. */
     resetProvider: (): Promise<unknown> => this.request("resetProvider"),
     chatGPTAccounts: (): Promise<unknown[]> => this.request("chatGPTAccounts"),
@@ -426,9 +445,18 @@ export class SkinkWireClient {
     onModelProgress: (handler: (text: string) => void): Unsubscribe =>
       this.on("modelProgress", args => handler((args as [string])[0])),
     /** Pushed just before `open` is refused because the saved sign-in is
-     * missing or no longer works (new UI only). */
-    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null) => void): Unsubscribe =>
-      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null]))),
+     * missing or no longer works, or, with `yes`, because the provider was
+     * never chosen in this UI (new UI only). */
+    onSignInNeeded: (handler: (place: "otari" | "chatgpt", server: string | null, yes?: true) => void): Unsubscribe =>
+      this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null, true?]))),
+    /** Pushed when a message waits for a yes to share its conversation, and
+     * with null once that's answered or over (new UI only). */
+    onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
+      this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
+    answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
+    /** The current automatic pick or its storage warning changed (new UI only). */
+    onModelRenewed: (handler: (warning: string | null) => void): Unsubscribe =>
+      this.on("modelRenewed", args => handler((args as [string | null])[0])),
     /** Pushed just before `open` is refused because another copy of Skink
      * is open (new UI only). */
     onAlreadyOpen: (handler: () => void): Unsubscribe =>
@@ -592,7 +620,9 @@ export class SkinkWireClient {
   // --- memory ---------------------------------------------------------------
 
   readonly memory = {
-    getState: (): Promise<unknown> => this.request("memory.getState"),
+    onSaveFailed: (handler: () => void): Unsubscribe =>
+      this.on("memorySaveFailed", () => handler()),
+    getState: (again = false): Promise<unknown> => this.request("memory.getState", again),
     getSettings: (): Promise<unknown> => this.request("memory.getSettings"),
     retryInstall: (): Promise<unknown> => this.request("memory.retryInstall"),
     forget: (query: string): Promise<unknown> => this.request("memory.forget", query),

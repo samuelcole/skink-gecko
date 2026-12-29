@@ -8,6 +8,7 @@
 
 const MAX_NAME_CHARS = 200;
 const MAX_NESTING = 400;
+const FRAMES_MS = 250;
 const MAX_LINK_URL_CHARS = 400;
 // Wrappers that only group other things. Their children show in their place.
 const FLATTENED = new Set(["", "generic", "none", "presentation"]);
@@ -22,7 +23,7 @@ const TRACKING = new Set(["fbclid", "gclid", "gclsrc", "dclid", "msclkid", "ycli
 
 // Also the line breaks \s misses, and characters that hide or reorder text.
 // The joiners (U+200C, U+200D) stay: Persian and emoji need them.
-const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+export const plain = text => text.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
   .replace(/[\s\p{Cc}]+/gu, " ").trim();
 
 const quote = text => {
@@ -155,6 +156,9 @@ export function formatTree(root, { read, children, pageUrl = "", firstRef = 1, l
 // skink-agent cuts a tool result at 12,288 bytes (tool_context.h), so what one
 // call returns has to stay under that with its header, in any script.
 const MAX_SHOWN_BYTES = 9_500;
+// An online AI is given all of it. In parts, its first look at a long page had
+// no button in it, and every step on the page took two looks.
+export const MAX_ONLINE_BYTES = 60_000;
 const bytes = text => new TextEncoder().encode(text).length;
 const clip = (text, max) => {
   if (bytes(text) <= max) return text;
@@ -332,11 +336,15 @@ function masker(value) {
   return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
 }
 
+/** `text` without the private values: the long ones, or those in `values`. */
+export function conceal(text, hidden, values = hidden.values) {
+  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
+  return [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+}
+
 /** What formatTree needs to know of one nsIAccessible. */
 export function readNode(acc, document, R, S, hidden = { values: new Set(), all: new Set(), around: new Set() }) {
-  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  const shown = (text, values = hidden.values) =>
-    [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+  const shown = (text, values) => conceal(text, hidden, values);
   const kind = acc.role;
   if (kind === R.ROLE_LISTITEM_MARKER || kind === R.ROLE_WHITESPACE) return { skip: true };
   if (kind === R.ROLE_TEXT_LEAF || kind === R.ROLE_STATICTEXT) return { text: true, name: shown(acc.name || "") };
@@ -445,17 +453,24 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   const win = document.defaultView;
   const { nsIAccessibleRole: R, nsIAccessibleStates: S } = Ci;
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
-  let root = service.getAccessibleFor(document);
+  service.getAccessibleFor(document);
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
-  const all = documents(document);
   // Not the page's own timer, which stops if the page goes: a read that never
   // ends would keep letGo() waiting.
   const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
-  for (let i = 0; i < 100 && unbuilt(all, service); i++) {
+  // The tree hears of a change as the page is next drawn, after the page's own
+  // work for that frame. Read sooner, a press that worked seems to have done
+  // nothing. A page out of sight isn't drawn, so this doesn't wait for long.
+  await Promise.race([
+    new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))),
+    new Promise(resolve => setTimeout(resolve, FRAMES_MS)),
+  ]);
+  // Listed anew each time: a frame can go while this waits.
+  for (let i = 0; i < 100 && unbuilt(documents(document), service); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
-    root = service.getAccessibleFor(document);
   }
+  const root = service.getAccessibleFor(document);
   if (!root) return null;
   const hidden = privateFields(document);
   const read = acc => readNode(acc, document, R, S, hidden);

@@ -73,6 +73,8 @@ export interface LoadSessionParams {
 }
 
 export interface PromptParams {
+  /** Try again, never inferred from matching text. */
+  retry?: boolean;
   sessionId: string;
   prompt: TextContent[];
   /** True only if the person typed all of it here. Memory is looked up and
@@ -81,11 +83,16 @@ export interface PromptParams {
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;
+  /** The same button, with a page open and nothing to go on with. The host puts
+   * the page's text in place of the prompt. */
+  look?: boolean;
   /** The number of the model that was chosen when this was sent. */
   choice?: number;
 }
 export interface PromptResult {
   stopReason: string;
+  /** `notSent`: stopped before the browser passed it to the agent. */
+  _meta?: { skink?: { notSent?: boolean } };
 }
 
 export interface HandBack {
@@ -95,13 +102,22 @@ export interface HandBack {
 }
 
 /** The outcome a `tool_call_update`'s `_meta.skink.permission` can carry. */
-export type PermissionOutcome = "allowed" | "denied" | "expired" | "cancelled";
+export type PermissionOutcome = "allowed" | "denied" | "replied" | "expired" | "cancelled";
 
 /** One thing done within a call that does several, in the agent's words.
  * `status` is "completed", "failed" or "skipped". */
 export interface StepPart {
   text: string;
   status: string;
+}
+
+/** The words `webpane_point` marked, read from the live page, never from the
+ * model. `url` is absent for an address the agent doesn't keep, and `site` for
+ * one it can't name. */
+export interface Passage {
+  text: string;
+  site?: string;
+  url?: string;
 }
 
 /** One `session/update` push's `update` field. Fields this client doesn't
@@ -111,14 +127,20 @@ export interface StepPart {
  * a partial update may carry only `content` or `_meta`, leaving a tool
  * call's existing status alone (see ./task.ts). */
 export type SessionUpdate =
-  | { sessionUpdate: "user_message_chunk"; content: ChunkContent }
+  | {
+      sessionUpdate: "user_message_chunk";
+      content: ChunkContent;
+      /** `typed`: the person typed these words, as this window said when it sent them. */
+      _meta?: { skink?: { typed?: boolean } };
+    }
   | {
       sessionUpdate: "agent_message_chunk";
       content: ChunkContent;
       /** On the end of an answer that left a step because the person had the
        * page: there's something to go on with once it's handed back. `page` is
-       * the site it was on, as a tool's name has it, for a step that needs it. */
-      _meta?: { skink?: { handBack?: HandBack } };
+       * the site it was on, as a tool's name has it, for a step that needs it.
+       * `goOn`: the answer was cut short, with part of it above. */
+      _meta?: { skink?: { handBack?: HandBack; goOn?: boolean } };
     }
   | {
       sessionUpdate: "tool_call";
@@ -134,7 +156,7 @@ export type SessionUpdate =
       toolCallId: string;
       status?: string;
       content?: unknown;
-      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } };
+      _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } };
     };
 
 export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
@@ -207,6 +229,8 @@ export interface Item {
   updated_at: string;
   state: "open" | "done" | "archived";
   text?: string;
+  /** The person typed the text. Absent if that isn't known. */
+  typed?: boolean;
   url?: string;
   parent?: string;
   finished_at?: string;
@@ -242,9 +266,13 @@ export interface Suggestion {
 export class AcpError extends Error {
   /** The agent's own machine-readable `error.data.reason`, if it gave one. */
   reason: string | undefined;
-  constructor(message: string, reason?: string) {
+  readonly provider?: "ChatGPT" | "Otari";
+  readonly otariOrigin?: string;
+  constructor(message: string, reason?: string, provider?: unknown, otariOrigin?: unknown) {
     super(message);
     this.reason = reason;
+    if (provider === "ChatGPT" || provider === "Otari") this.provider = provider;
+    if (provider === "Otari" && reason === "key_refused" && typeof otariOrigin === "string") this.otariOrigin = otariOrigin;
   }
 }
 
@@ -282,6 +310,7 @@ const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running
 const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "allowed",
   "denied",
+  "replied",
   "expired",
   "cancelled",
 ]);
@@ -296,10 +325,18 @@ function isPermissionOutcome(value: unknown): value is PermissionOutcome {
   return typeof value === "string" && PERMISSION_OUTCOMES.has(value);
 }
 
+/** Only the shape: the host checks an address before it opens it. */
+function isPassage(value: unknown): value is Passage {
+  return isRecord(value) && typeof value.text === "string" &&
+    (value.site === undefined || typeof value.site === "string") &&
+    (value.url === undefined || typeof value.url === "string");
+}
+
 /** A tool call's own `_meta.skink`: `permission`, if present, must be one of
  * the outcomes the wire defines, `step` (what the call does, in plain words)
- * must be text, and `steps` a list of what it has done so far. An answer's own
- * may have `handBack`. Any may be absent. */
+ * must be text, `steps` a list of what it has done so far, and `passage` the
+ * words it marked. An answer's own may have `handBack` or `goOn`. Any may be
+ * absent. */
 function hasValidSkinkMeta(meta: unknown): boolean {
   if (meta === undefined) return true;
   if (!isRecord(meta)) return false;
@@ -309,8 +346,11 @@ function hasValidSkinkMeta(meta: unknown): boolean {
   return (
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
     (skink.step === undefined || typeof skink.step === "string") &&
+    (skink.typed === undefined || typeof skink.typed === "boolean") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
+    (skink.passage === undefined || isPassage(skink.passage)) &&
+    (skink.goOn === undefined || typeof skink.goOn === "boolean") &&
     (skink.handBack === undefined ||
       (isRecord(skink.handBack) &&
         (skink.handBack.page === undefined || typeof skink.handBack.page === "string") &&
@@ -328,7 +368,6 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   switch (value.sessionUpdate) {
     case "user_message_chunk":
-      return isContentLike(value.content);
     case "agent_message_chunk":
       return isContentLike(value.content) && hasValidSkinkMeta(value._meta);
     case "tool_call":
@@ -561,8 +600,12 @@ export class AcpClient {
    * already-answered id (the UI acted on a view that's since moved on), or
    * one left over from before the connection closed, is a silent no-op,
    * not an error — but the caller can still tell the two apart from the
-   * return value if it needs to. */
-  answerPermission(requestId: string, allow: boolean): boolean {
+   * return value if it needs to.
+   *
+   * "replied" is for a message written instead of an answer: nothing is
+   * done, and it isn't a no that lasts. It goes as a Deny with a mark, so an
+   * agent that doesn't know the mark does nothing either. */
+  answerPermission(requestId: string, answer: boolean | "replied"): boolean {
     for (const [key, id] of this.#pendingIncoming) {
       if (String(id) !== requestId) continue;
       this.#pendingIncoming.delete(key);
@@ -570,7 +613,10 @@ export class AcpClient {
         JSON.stringify({
           jsonrpc: "2.0",
           id,
-          result: { outcome: { outcome: "selected", optionId: allow ? "allow" : "deny" } },
+          result: {
+            outcome: { outcome: "selected", optionId: answer === true ? "allow" : "deny" },
+            ...(answer === "replied" ? { _meta: { skink: { replied: true } } } : {}),
+          },
         }),
       );
       return true;
@@ -625,7 +671,7 @@ export class AcpClient {
     return (await this.#request<{ items: Item[] }>("skink/items", { archived: true, query })).items;
   }
 
-  async addItem(item: { text?: string; url?: string; parent?: string }): Promise<Item> {
+  async addItem(item: { text?: string; typed?: true; url?: string; parent?: string }): Promise<Item> {
     return (await this.#request<{ item: Item }>("skink/items", { action: "add", ...item })).item;
   }
 
@@ -661,7 +707,11 @@ export class AcpClient {
       const pending = this.#pendingOutgoing.get(id);
       if (!pending) return;
       this.#pendingOutgoing.delete(id);
-      if ("error" in message) pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error)));
+      if ("error" in message) {
+        const data = isRecord(message.error) ? message.error.data : null;
+        const details = isRecord(data) ? data : {};
+        pending.reject(new AcpError(errorMessage(message.error), errorReason(message.error), details.provider, details.otariOrigin));
+      }
       else pending.resolve(message.result);
     }
   }

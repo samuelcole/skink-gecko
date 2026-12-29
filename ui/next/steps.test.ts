@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskView, ToolCallView, TurnView } from "../src/agent/task.ts";
-import { eachStep, sortSteps, summary, underWay } from "./steps.ts";
+import { eachStep, oneLook, sortSteps, summary, underWay } from "./steps.ts";
 
 let id = 0;
 const call = (title: string, over: Partial<ToolCallView> = {}): ToolCallView => ({ id: `tool-${id++}`, title: `pages__${title}`, kind: "other", status: "completed", ...over });
@@ -74,12 +74,59 @@ test("steps it has no words for are counted", () => {
   assert.equal(line("webpane_act", "webpane_act"), "2 steps");
 });
 
+test("looking in completed tasks is one line, and none while its question is open", () => {
+  const look = (over: Partial<ToolCallView> = {}) => call("", { title: "tasks__search", ...over });
+  const first = look(), open = call("webpane_open"), pending = look({ status: "pending" });
+  assert.deepEqual(oneLook([first, open, pending], pending.id), [first, open], "asking");
+  assert.deepEqual(oneLook([pending], pending.id), []);
+  assert.deepEqual(oneLook([first, open, pending]), [open, pending], "after a yes");
+  const refused = look({ permission: "denied" });
+  assert.deepEqual(oneLook([first, refused]), [refused]);
+  const failed = look({ status: "failed" });
+  assert.deepEqual(oneLook([first, failed]), [first, failed], "a failure is still said");
+  assert.deepEqual(oneLook([open, call("webpane_act", { status: "pending", id: "act" })], "act").length, 2, "other questions keep their step");
+});
+
 const act = (statuses: string[], over: Partial<ToolCallView> = {}) =>
   call("webpane_act", { step: "Clicking “Pay”", steps: statuses.map((status, index) => ({ text: `Step ${index + 1}`, status })), ...over });
 const lines = (one: ToolCallView) => eachStep([one]).map(({ step }) => step);
 
+test("a failed page action folds after a fresh snapshot and a successful retry", () => {
+  const first = failed("webpane_act", { step: "Couldn't use the page" });
+  const snapshot = call("webpane_snapshot");
+  const retry = act(["completed"], { permission: "allowed" });
+  const calls = [first, snapshot, retry];
+  const { folded, shown } = sortSteps(calls);
+  assert.deepEqual(shown, []);
+  assert.deepEqual(folded, eachStep(calls));
+  assert.equal(summary(folded), "Read the page and 1 more step");
+  const again = failed("webpane_act");
+  assert.deepEqual(sortSteps([first, snapshot, again, snapshot, retry]).shown, []);
+});
+
+test("a page action stays when the retry is uncertain or only partly worked", () => {
+  const first = failed("webpane_act");
+  const snapshot = call("webpane_snapshot");
+  const retry = act(["completed"]);
+  for (const later of [
+    [snapshot], [retry], [retry, snapshot], [failed("webpane_snapshot"), retry],
+    [call("webpane_open"), snapshot, retry], [snapshot, failed("webpane_open"), retry],
+    [snapshot, act(["completed", "failed"], { status: "failed" })],
+    [snapshot, act(["completed"], { status: "in_progress" })],
+    [snapshot, act(["completed"], { permission: "denied" })],
+    [snapshot, act(["skipped"])], [snapshot, call("webpane_act")],
+    [snapshot, failed("webpane_snapshot"), retry], [snapshot, failed("webpane_act"), retry],
+  ]) assert.ok(shown(first, ...later).includes(first));
+  for (const over of [{ permission: "denied" }, { permission: "expired" }, { left: true }] as Partial<ToolCallView>[]) {
+    const refused = failed("webpane_act", over);
+    assert.deepEqual(shown(refused, snapshot, retry), [refused]);
+  }
+  const partial = act(["completed", "failed"], { status: "failed" });
+  assert.deepEqual(shown(partial, snapshot, retry), [eachStep([partial])[1]]);
+});
+
 test("a call that did several things is a line for each", () => {
-  const { folded, shown } = sortSteps(eachStep([call("webpane_open"), act(["completed", "completed", "failed", "skipped"], { status: "failed" })]));
+  const { folded, shown } = sortSteps([call("webpane_open"), act(["completed", "completed", "failed", "skipped"], { status: "failed" })]);
   assert.equal(summary(folded), "Opened a page and 2 more steps");
   assert.deepEqual(shown.map(({ step }) => step), ["Step 3", "Step 4"]);
   const ids = [...folded, ...shown].map(each => each.id);

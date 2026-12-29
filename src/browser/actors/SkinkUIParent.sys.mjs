@@ -50,6 +50,7 @@ function check(ok) {
 const MAC = Services.appinfo.OS === "Darwin";
 const WINDOWS = Services.appinfo.OS === "WINNT";
 const DEVICE = MAC ? "this Mac" : "this device";
+export const CHATGPT_PORT_BUSY = "Skink couldn’t connect to ChatGPT. Quit Skink, open it again, then try again.";
 const LOCAL = LOCAL_ROUTE.destination;
 
 function serviceDir(home) {
@@ -98,9 +99,9 @@ export async function installModel(job, replace) {
   const path = modelPath();
   const folder = PathUtils.parent(path);
   if (!replace && await cachedModel()) {
-    job.progress("Checking Nemotron…");
+    job.progress("Checking Skink’s AI…");
     if (await IOUtils.computeHexDigest(path, "sha256") === sha256) return path;
-    return { error: "This copy of Nemotron is damaged. Download it again.", damaged: true };
+    return { error: "The download was damaged. Download it again.", damaged: true };
   }
   await IOUtils.makeDirectory(folder, { permissions: 0o700 });
   const directory = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
@@ -133,7 +134,7 @@ export async function installModel(job, replace) {
     // Firefox counts a connection that closes early as a finished download.
     if (size < bytes) throw new Error("The model download ended early");
     if (size !== bytes || download.saver.getSha256HashHex() !== sha256) {
-      return { error: "Nemotron failed verification. Please download it again." };
+      return { error: "The download was damaged. Download it again." };
     }
     if (job.cancelled) return false;
     await IOUtils.move(temp, path);
@@ -144,10 +145,9 @@ export async function installModel(job, replace) {
 }
 
 // The agent refuses when free memory is below its estimate, and reports both.
-export function memoryMessage({ required, available }, advice = "Close some apps and try again, or use Otari.") {
-  const gb = bytes => (bytes / 2 ** 30).toFixed(1);
-  return `There isn’t enough free memory on ${DEVICE} to run the local model. It needs about ` +
-    `${gb(required)} GB and ${gb(available)} GB is free. ${advice}`;
+export function memoryMessage({ localOnly = false } = {}) {
+  return `Skink’s AI needs more free memory on ${DEVICE}. Close some apps and try again` +
+    (localOnly ? "." : ", or choose an online AI in Settings.");
 }
 
 // The agent's structured refusal in a failed reply, or null for any other failure.
@@ -156,7 +156,7 @@ export function memoryRefusal(reply) {
   if (data?.reason !== "memory" || !Number.isSafeInteger(data.required) || !Number.isSafeInteger(data.available))
     return null;
   const { required, available } = data;
-  return Object.assign(new Error(memoryMessage(data)), { name: "SkinkNotEnoughMemory", required, available });
+  return Object.assign(new Error(memoryMessage()), { name: "SkinkNotEnoughMemory", required, available });
 }
 
 // Mirrors memoryMessage() above for the other reason a model load can fail:
@@ -178,7 +178,7 @@ export function agentEnvironment(testRoot, home) {
 export const runtimeFolder = sha256 => WINDOWS ? sha256.slice(0, 16) : sha256;
 
 export async function startAgent(model, gateway, options = {}) {
-  const { browserApprovals = true, memory = true, backgroundLoad = false, onSpawn, grant } = options;
+  const { browserApprovals = true, memory = true, onlineMemory = false, backgroundLoad = false, onSpawn, grant } = options;
   const { home, dir, testRoot, cwd } = paths();
   check(model === "--setup" || (model === "--gateway" && gateway) || PathUtils.isAbsolute(model));
   // An online model starts only with the person's yes, whoever calls this.
@@ -191,7 +191,7 @@ export async function startAgent(model, gateway, options = {}) {
       if (Services.env.exists(name)) environment[name] = Services.env.get(name);
     }
   }
-  if (memory && PathUtils.isAbsolute(model)) {
+  if (memory && model !== "--setup") {
     const manifest = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json");
     if (await IOUtils.exists(manifest)) {
       const {sha256} = await IOUtils.readJSON(manifest);
@@ -205,11 +205,15 @@ export async function startAgent(model, gateway, options = {}) {
     environment: {
       ...environment,
       ...(browserApprovals ? { SKINK_BROWSER_APPROVALS: "1" } : {}),
+      // Lets an online model have what Skink remembers. Only for a window whose
+      // questions say so: the old UI's memory stays with the local model.
+      ...(onlineMemory ? { SKINK_ONLINE_MEMORY: "1" } : {}),
       // Only the new UI opts in: it alone reads the model's own background
       // state through initialize's _meta.skink.model and the later
       // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own
       // startup and memory notice are untouched by this option.
       ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteGuides", false) ? { SKINK_SITE_GUIDES: "1" } : {}),
     },
   });
   onSpawn?.(proc);
@@ -1172,6 +1176,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     try {
       win.document.getElementById("model-file").textContent = "Default · ChatGPT · " + service.label + " · Manage providers…";
       const proc = await startAgent("--gateway", service.gateway, {
+        memory: false,
         grant: grantSavedChoice({ provider: "ChatGPT", account: service.account }) });
       this.chatGPT = service;
       proc.wait().finally(() => service.close()).catch(() => {});
@@ -1190,6 +1195,7 @@ export class SkinkUIParent extends JSWindowActorParent {
     await checkMovedSignIn(win, api);
     win.document.getElementById("model-file").textContent = "Default · Otari · " + api + " · Manage providers…";
     return startAgent("--gateway", { api, model, key }, {
+      memory: false,
       grant: grantSavedChoice({ provider: "Otari", destination: api, account: this.gateway.account }) });
   }
   historyLoads = new Map();
@@ -1234,7 +1240,7 @@ export class SkinkUIParent extends JSWindowActorParent {
         if (result?.trim()) resolve(result.trim());
         else if (refusal) {
           // Summaries only ever run on this device, so don't suggest Otari.
-          refusal.message = memoryMessage(refusal, "Close some apps and try again.");
+          refusal.message = memoryMessage({ localOnly: true });
           reject(refusal);
         } else reject(new Error("Meeting summary unavailable"));
       };
@@ -1750,7 +1756,7 @@ export class SkinkUIParent extends JSWindowActorParent {
             this.modelJob = null;
             return await win.skinkChooseProvider(result);
           } catch {
-            return job.cancelled ? false : { error: "Could not install Nemotron. Check your connection and available storage, then try again." };
+            return job.cancelled ? false : { error: "Could not install Skink’s AI. Check your connection and available storage, then try again." };
           } finally {
             this.modelJob = null;
           }
@@ -1772,16 +1778,16 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (source === "--setup" || this.starting !== pending) throw error;
           this.setup = true;
           this.stopWatchingGateway();
-          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage(error)
+          this.setupError = error.name === "SkinkNotEnoughMemory" ? memoryMessage({ localOnly: true })
             : error.name === "ChatGPTPortBusy"
-            ? "ChatGPT’s local port is busy. Close other Skink windows and try again to reopen your chats."
+            ? CHATGPT_PORT_BUSY
             : error.name === "SkinkSignInRefused"
             ? { error: error.message, signInAgain: error.api }
             : source === "--gateway"
             ? "Could not open Otari. Check your sign-in or choose another provider."
             : source === "--chatgpt"
             ? "Could not open ChatGPT. Try signing in again or choose another provider."
-            : "Could not open the saved model. Try Nemotron or use Otari.";
+            : "Could not open the saved model. Try Skink’s AI or use Otari.";
           return startAgent("--setup");
         });
         this.starting = pending;
@@ -1795,15 +1801,19 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (proc !== this.proc) return;
           this.window();
           if (type === "close" || type === "error") this.disconnectAgent(!!this.nativeVoice && !!this.window().skinkPaneHost.dictate);
-          if (type === "message" && this.localMemory) {
+          if (type === "message") {
             const reply = JSON.parse(text);
-            const request = this.memoryRequests.get(reply.id);
+            const request = this.localMemory && this.memoryRequests.get(reply.id);
             if (request && !reply.method) {
               this.memoryRequests.delete(reply.id);
               if (reply.error) request.reject(memoryRefusal(reply) ?? new Error("Memory unavailable"));
               else request.resolve(reply.result);
               return;
             }
+            // The new window says that a message is lost to memory.
+            if (reply.method === "_skink/memory") return;
+            // An online model's agent asks too, for a conversation in which
+            // something was recalled. Unanswered, every message there fails.
             if (reply.method === "_skink/recalled") {
               const {noteRecalled} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
               noteRecalled(reply.params.sessionId, reply.params.contents);
@@ -1929,7 +1939,7 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (load) params.mcpServers = [];
           if (!add && !this.allows(msg.method, params)) {
             if (msg.id != null) this.sendAsyncMessage("Event", { channel: key, type: "message",
-              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink Gecko" } }) });
+              text: JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unavailable in Skink" } }) });
             return;
           }
           if (msg.method.startsWith("_goose/unstable/")) {
@@ -2025,7 +2035,6 @@ export class SkinkUIParent extends JSWindowActorParent {
           if (msg.method === "session/cancel") {
             if (this.prompt?.session === params.sessionId) {
               this.prompt.cancelled = true;
-              this.chatGPT?.cancel();
               this.prompt.speech?.cancel();
             }
             pages?.cancelActions();

@@ -42,6 +42,17 @@ export class SkinkPageChild extends JSWindowActorChild {
   #acting = false;
   #observing = false;
 
+  // A submit doesn't mean the words were saved. Keep only the fact of an
+  // edit, never the words. document.open() removes the listeners without
+  // replacing this actor: only report clean while our listener is still there.
+  #changed = false;
+  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  get #edited() {
+    if (this.#changed) return true;
+    return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
+      listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
@@ -69,21 +80,40 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (action) this.sendAsyncMessage("Skink:Observed", action);
   }
 
+  #marked = false; // Don't reload a passage Skink pointed out.
+
   handleEvent(event) {
     if (["click", "change", "submit"].includes(event.type)) return this.#observe(event);
     if (event.type === "DOMWindowCreated") {
-      // PageActionsChild installs the page's WebMCP host; this actor no
-      // longer has anything to do at window creation.
+      for (const type of ["beforeinput", "input", "change", "paste", "compositionstart", "submit"]) {
+        this.contentWindow.addEventListener(type, this.#noteEdit, { capture: true, mozSystemGroup: true });
+      }
       return;
     }
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return;
+    // A custom editor can consume keydown without ever firing input.
+    if (event.type === "keydown" &&
+        (["Backspace", "Delete", "Enter", "Dead"].includes(event.key) ||
+         (event.key.length === 1 && !event.ctrlKey && !event.metaKey))) this.#noteEdit(event);
     // Pressed alone, as when switching apps, these do nothing in the page.
     if (event.type === "keydown" && ["Alt", "AltGraph", "CapsLock", "Control", "Fn", "Meta", "Shift"].includes(event.key)) return;
     if (event.isTrusted && !this.#acting) {
       this.#inputEpoch++;
       usedAt = Date.now();
+      this.#unshow?.();
+      this.#unshow = null;
       this.sendAsyncMessage("Skink:Input", { kind: event.pointerType === "touch" ? "touchstart" : event.type });
     }
+  }
+
+  async #painted() {
+    const status = this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+    if (status === 404 || status === 410) return false;
+    const win = this.contentWindow;
+    const frame = () => new Promise(resolve => win.requestAnimationFrame(resolve));
+    do await frame(); while (win.windowUtils.paintingSuppressed);
+    await frame();
+    return true;
   }
 
   #voiceTargets = new Map();
@@ -234,8 +264,21 @@ export class SkinkPageChild extends JSWindowActorChild {
     win.dispatchEvent(new win.CustomEvent("skink-permissions-ready"));
   }
 
+  /** Runs something that switches accessibility on, and lets go of it after. */
+  async #withAccessibility(run) {
+    const request = cleanUp(this.contentWindow.windowUtils);
+    const accessibility = letGoOfAccessibility();
+    accessibility.reading();
+    try {
+      return await run();
+    } finally {
+      accessibility.done(request);
+    }
+  }
+
   async receiveMessage({ name, data }) {
-    // Embedded documents report takeover only. Inspection and input stay
+    if (name === "Skink:Edited") return this.#edited;
+    // Embedded documents report takeover and the edit flag only. Inspection and input stay
     // on the top-level HTTP(S) page.
     if (this.browsingContext.parent && name !== "Skink:SimUser") return null;
     if (!this.browsingContext.parent && this.document.documentURIObject.scheme === "about") return null;
@@ -263,27 +306,69 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#voiceSnapshot(data.resultsOnly);
       case "Skink:Voice":
         return this.#voice(data);
+      case "Skink:IdlePosition": {
+        const channel = this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel);
+        if (this.#edited !== false || this.#marked || this.#acting || this.#unshow || !doc.hidden || doc.readyState !== "complete" ||
+            channel?.requestMethod !== "GET" || !channel.requestSucceeded || !doc.getSelection()?.isCollapsed ||
+            doc.querySelector('iframe,frame,object,embed,[contenteditable],textarea,input[type=password]') ||
+            [...doc.querySelectorAll('audio,video')].some(media => !media.paused)) return null;
+        // The tab indicator may lag behind a live track. Check this document
+        // directly too, including muted tracks. The parent excludes frames.
+        const manager = Cc["@mozilla.org/mediaManagerService;1"].getService(Ci.nsIMediaManagerService);
+        const camera = {}, mic = {}, screen = {}, windowShare = {}, tab = {};
+        manager.mediaCaptureWindowState(this.contentWindow, camera, mic, screen, windowShare, tab, {});
+        if ([camera, mic, screen, windowShare, tab].some(s => s.value !== manager.STATE_NOCAPTURE)) return null;
+        return [this.contentWindow.scrollX, this.contentWindow.scrollY];
+      }
+      case "Skink:ResumePosition":
+        if (!this.#inputEpoch && this.#edited === false && !this.#marked && doc.readyState === "complete") {
+          this.contentWindow.scrollTo({ left: data[0], top: data[1], behavior: "instant" });
+        }
+        return null;
       case "Skink:ResponseStatus":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+      // Whether there's a page here, once some of it has been drawn.
+      case "Skink:Painted":
+        return this.#painted();
       case "Skink:RequestSucceeded":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).requestSucceeded;
       case "Skink:Snapshot":
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const request = cleanUp(this.contentWindow.windowUtils);
-        const accessibility = letGoOfAccessibility();
-        accessibility.reading();
-        try {
-          const read = await readOutline(doc, { withRefs: false });
-          return read && { outline: read.outline, stopped: read.stopped };
-        } finally {
-          accessibility.done(request);
-        }
+        const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef }));
+        if (!read) return null;
+        // Never used again: a ref from an older read finds nothing, not something else.
+        this.#nextRef += read.refs.size;
+        this.#outlined = new Map([...read.refs].map(([ref, { el }]) => [ref, el]));
+        return { outline: read.outline, stopped: read.stopped };
       }
+      case "Skink:ActTargets": {
+        const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
+      }
+      case "Skink:ActStep": {
+        if (doc.hidden) return { ok: false, reason: "stale" };
+        const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        const epoch = this.#inputEpoch, stops = this.#stops;
+        return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { expect: data.expect, approved: data.approved,
+          taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
+      }
+      case "Skink:ActShow": {
+        const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
+        this.#unshow?.();
+        this.#unshow = null;
+        const els = (data.refs ?? []).map(ref => this.#outlined.get(ref)).filter(el => el?.isConnected);
+        if (els.length) this.#unshow = outline(els, data.mayScroll === true);
+        return null;
+      }
+      case "Skink:ActStop":
+        this.#stops++;
+        return null;
       case "Skink:Targets":
         return data.map(ref => this.#target(ref));
       case "Skink:Highlight":
+        this.#marked = true;
         return this.#highlight(data);
       case "Skink:Act":
         return this.#act(data);
@@ -293,7 +378,9 @@ export class SkinkPageChild extends JSWindowActorChild {
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
       }
       case "Skink:Point":
-        return this.#point(data.quote, data.near);
+        if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
+        this.#marked = true;
+        return this.#point(data.quote, data);
       case "Skink:Candidates":
         return this.#candidates(data.target);
       case "Skink:SimUser": {
@@ -331,6 +418,10 @@ export class SkinkPageChild extends JSWindowActorChild {
   }
 
   #refs = new Map();
+  #outlined = new Map(); // ref -> element, from the latest webpane_snapshot
+  #nextRef = 1;
+  #unshow = null; // takes the outlines of an open question away
+  #stops = 0; // steps begun before the last one are given up
   #inputEpoch = 0;
 
   #describe(el) {
@@ -450,7 +541,32 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
   }
 
-  #point(quote, near) {
+  // A saved passage must still be there in full. The ordinary find allows
+  // fragments, but a return to “$8” must not mark part of “$8.50”.
+  #whole(range, quote) {
+    if (!range) return null;
+    // A line break or a table cell separates words in innerText but not in
+    // the range's text. Require the same letters and the visible spelling.
+    const letters = s => s.replace(/\s+/g, "");
+    if (letters(range.toString()) !== letters(quote)) return null;
+    const shown = this.document.body.innerText.replace(/\s+/g, " ");
+    const at = shown.indexOf(quote);
+    if (at < 0) return null;
+    const before = shown.slice(0, at), after = shown.slice(at + quote.length);
+    const word = /[\p{N}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+    if ((word.test(quote[0]) && word.test(before.slice(-1))) ||
+        (word.test(quote.at(-1)) && word.test(after[0] ?? ""))) return null;
+    // The separator may itself be in the quotation (a sentence ending in
+    // “$8.”), or just outside it. Only a following digit continues the price.
+    if ((/^\p{N}/u.test(quote) && /(?:\p{N}[.,:/-]|[-−])$/u.test(before)) ||
+        (/^\p{Sc}\p{N}/u.test(quote) && /[-−]$/u.test(before)) ||
+        (/^[.,:/-]\p{N}/u.test(quote) && /\p{N}$/u.test(before)) ||
+        (/\p{N}$/u.test(quote) && /^[.,:/-]\p{N}/u.test(after)) ||
+        (/\p{N}[.,:/-]$/u.test(quote) && /^\p{N}/u.test(after))) return null;
+    return quote;
+  }
+
+  #point(quote, { near, checkOnly, requireWhole = false }) {
     const doc = this.document;
     const q = fold(String(quote).split(/…|\.\.\./)[0]).trim();
     const has = el => fold(el.innerText ?? "").includes(q);
@@ -463,6 +579,12 @@ export class SkinkPageChild extends JSWindowActorChild {
       return { ok: false, many: true, error: "Those words are on this page more than once, so nothing new was marked. " +
         "Quote a longer exact run of words that is there only once." };
     }
+    const whole = this.#whole(found.range, String(quote));
+    if (requireWhole && !whole) {
+      return { ok: false, error: "That passage is not on this page as it was." };
+    }
+    const passage = { whole, url: Services.io.createExposableURI(doc.documentURIObject).spec };
+    if (checkOnly) return { ok: true, ...passage };
     let el = found.range?.commonAncestorContainer ?? doc.body;
     if (el.nodeType !== 1) el = el.parentElement;
     let range = found.range;
@@ -487,7 +609,9 @@ export class SkinkPageChild extends JSWindowActorChild {
       Ci.nsISelectionController;
     this.#keepInView(range, () => controller.scrollSelectionIntoView(SELECTION_FIND, SELECTION_ANCHOR_REGION,
       SCROLL_SYNCHRONOUS | SCROLL_OVERFLOW_HIDDEN | SCROLL_VERTICAL_CENTER));
-    return { ok: true, lit: el.innerText.slice(0, 200) };
+    // The address is read with the words: the person may have moved on by the
+    // time the answer gets there.
+    return { ok: true, lit: el.innerText.slice(0, 200), ...passage };
   }
 
   /**
@@ -605,6 +729,10 @@ export class SkinkPageChild extends JSWindowActorChild {
     scroll();
     let was = place();
     this.#watch = win.setInterval(() => {
+      if (win.document.hidden) {
+        win.clearInterval(this.#watch);
+        return;
+      }
       const now = place();
       const moved = now && was && Math.abs(now.inPage - was.inPage) > 1;
       // Scrolled with the passage still in its place in the page: that's the person, on the scroll bar say.

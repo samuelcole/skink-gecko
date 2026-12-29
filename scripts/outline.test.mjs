@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardNumber, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -466,4 +466,17 @@ test("a clean-up that can't be asked for doesn't stop the page's process", () =>
   p.free.reading(); p.on = true; p.free.done(() => { throw new Error("gone"); });
   p.wait(600_000);
   assert.deepEqual(p.timers, []);
+});
+
+test("an online AI sees the buttons of a long page in one look", () => {
+  const day = i => [`  - heading "June ${i}" [ref=e${i}]`, ...["9:00", "11:30", "14:00"].map((at, n) => `  - button "Book the ${at} trip, 6 places left" [ref=e${i}${n}]`)];
+  const outline = ['- document "Boat trips"', ...Array.from({ length: 60 }, (_, i) => day(i + 1)).flat()].join("\n");
+  const look = size => {
+    const parts = outlineParts(outline, size);
+    return outlineReply({ url: "https://boats.example/", title: "Boat trips", outline, stopped: "", parts: parts.length > 1 ? parts : null });
+  };
+  assert.equal((look(MAX_ONLINE_BYTES).match(/- button /g) ?? []).length, 180);
+  assert.equal((look().match(/- button /g) ?? []).length, 0, "the small AI still gets the list of parts first");
+  const huge = Array.from({ length: 3000 }, (_, i) => day(i)).flat().join("\n");
+  assert.ok(outlineParts(huge, MAX_ONLINE_BYTES).every(part => new TextEncoder().encode(part.text).length <= MAX_ONLINE_BYTES));
 });
