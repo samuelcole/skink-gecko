@@ -370,7 +370,7 @@ Anything big gets a question of its own, with Allow once and Deny, and one line 
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 
-**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. The selected choice is marked by its fill alone, like the open task in the list. Until there is one, nothing is filled: the first only has the focus ring, for the keyboard. The heading stays in the same place from step to step.
+**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. A small, quiet note beside the name says “Using now” for the default AI or “Signed in” for another online AI you’re signed in to. The choice being set up is marked by its fill alone, like the open task in the list. Until there is one, nothing is filled: the first only has the focus ring, for the keyboard. The heading stays in the same place from step to step.
 
 Not now and Escape both leave, and everything comes back as it was, the page included. The keyboard stays inside while it's up, and screen readers hear a dialog. It fades in and out.
 

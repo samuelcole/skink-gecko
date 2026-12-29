@@ -2719,7 +2719,8 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           choice.change();
         }}
       />
-      <ChoiceScreen choice={choice} servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
+      <ChoiceScreen choice={choice} model={model} accounts={wire.page.accounts}
+        servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
 }

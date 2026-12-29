@@ -17717,6 +17717,77 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.assertIsNone(self.setting(m, 'memories')[2])
         self.memory_list_pictures(m, 'unreadable')
 
+    def test_choice_sign_ins(self):
+        """The choice names the default and other sign-ins, including after a restart."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+
+        def notes():
+            return m.execute_script("""
+                const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+                return [...document.querySelectorAll('[data-testid=choice][open] .skink-choice-place')].map(button => {
+                  const name = svc.getAccessibleFor(button)?.name ?? "";
+                  const notes = text => text.match(/Using now|Signed in/g) ?? [];
+                  return [notes(button.innerText), notes(name)];
+                });""")
+
+        def check(otari, chatgpt):
+            expected = [[[note], [note]] if note else [[], []] for note in (otari, "", chatgpt)]
+            self.wait(lambda: notes() == expected, f"visible and spoken notes {expected}")
+
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT in use")
+        self.real_click(m, "[data-testid=model-change]")
+        check("", "Using now")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari in use")
+        self.real_click(m, "[data-testid=model-change]")
+        check("Using now", "Signed in")
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 840, dark)
+                self.screenshot(m, f"choice-{width}-{'dark' if dark else 'light'}")
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.real_click(m, "[data-testid=model-change]")
+        check("Using now", "Signed in")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "otari")[2] == "Sign out", "the signed-in server")
+        self.real_click(m, "[data-testid=settings-otari] button")
+        check("", "Signed in")
+
+        # An answer from a closed dialog must not fill in for a failed read.
+        self.real_click(m, "[data-testid=choice-cancel]")
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const accounts = ChatGPT.accounts.bind(ChatGPT);
+            ChatGPT.accounts = async () => {
+              if (window.releaseAccounts) {
+                window.readFailed = true;
+                throw new Error("Unavailable");
+              }
+              await new Promise(resolve => { window.releaseAccounts = resolve; });
+              return accounts();
+            };
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!window.releaseAccounts"), "the pending read")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!window.readFailed"), "the failed read")
+        m.execute_script("window.releaseAccounts()")
+        time.sleep(0.5)
+        check("", "")
+
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
         tasks stay. A sign-out Otari doesn't answer changes nothing, and says so."""
