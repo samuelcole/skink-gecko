@@ -177,6 +177,8 @@ export interface TaskNotification {
   status: TaskStatus;
   stopReason?: string;
   waiting?: TaskWaiting;
+  /** Set by the browser on "queued": it waits for this computer's own AI. */
+  local?: boolean;
 }
 
 export interface PermissionOption {

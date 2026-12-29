@@ -72,6 +72,8 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries
 /** What's wrong when there's no agent and there won't be one, or "". */
 const Trouble = createContext("");
 
+const WAITS_FOR_LOCAL = `Waiting for ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI`;
+
 function taskStatusMessage(status: TaskView["status"]): string {
   switch (status) {
     case "idle":
@@ -1240,7 +1242,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   // Next in a line with nothing ahead of it: it's on its way.
   if (state.queued.includes(id)) return state.together || (state.running.length === 0 && state.queued[0] === id) ? "Starting…" : "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (item.status === "queued") return "Waiting for its turn…";
+  if (item.status === "queued") return item.sessionId && state.waitsForLocal.includes(item.sessionId) ? WAITS_FOR_LOCAL : "Waiting for its turn…";
   if (state.running.includes(id)) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   // Undo restores an oversized draft, so keep its warning but don't display
@@ -2024,7 +2026,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, waitsForLocal: [], removing: [], unseen: [], open: null, error: null,
   runErrors: {}, refusals: {}, asking: {},
 };
 

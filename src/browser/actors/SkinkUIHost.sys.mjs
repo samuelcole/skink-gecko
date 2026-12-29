@@ -1827,7 +1827,14 @@ export function connect(window) {
             const status = parsed.params?.task?.status;
             // Its AI may have the words once it runs, or, if it had to wait,
             // once maySend() says yes.
-            if (one?.sent && status === "queued") one.waited = true;
+            if (one?.sent && status === "queued") {
+              one.waited = true;
+              // Another AI can have been chosen since, so the window says which it waits for.
+              if (one.route?.provider === "Local") {
+                parsed.params.task.local = true;
+                text = JSON.stringify(parsed);
+              }
+            }
             if (one?.sent && status === "running" && !one.waited) one.began = true;
           }
           const turn = parsed.method === undefined && turns.values().find(one => one.sent && one.id === parsed.id);

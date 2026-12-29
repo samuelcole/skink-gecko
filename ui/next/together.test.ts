@@ -27,10 +27,10 @@ function agent(texts: string[]) {
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
-  const tell = (sessionId: string, status: string) => {
+  const tell = (sessionId: string, status: string, more = {}) => {
     const item = items.find(other => other.sessionId === sessionId);
     if (item) Object.assign(item, { status });
-    out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status } } });
+    out({ method: "_skink/task", params: { sessionId, task: { identifier: "t", status, ...more } } });
   };
   function end(sessionId: string, status = "idle") {
     const id = turns.get(sessionId);
@@ -215,6 +215,24 @@ test("replies that never reached the agent go back in the box in order", async (
   end("s1");
   await settle();
   assert.deepEqual([words(), box], [["a"], "one\n\ntwo"]);
+});
+
+test("a task that waits for this computer's AI is known by where it was sent, not by what's chosen now", async () => {
+  const { list, slow, tell, end } = agent(["a", "b"]);
+  slow.places = 1;
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  assert.deepEqual(list.getSnapshot().waitsForLocal, [], "waiting for an online AI");
+  tell("s2", "queued", { local: true });
+  list.settingUp("otari");
+  list.chose(1);
+  await list.refresh(); // the agent's own list doesn't say
+  assert.deepEqual(list.getSnapshot().waitsForLocal, ["s2"]);
+  tell("s2", "running");
+  assert.deepEqual(list.getSnapshot().waitsForLocal, []);
+  end("s1"), end("s2");
 });
 
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {
