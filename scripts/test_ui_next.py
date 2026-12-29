@@ -7574,6 +7574,40 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=found] [data-testid=item-open]")
         self.wait(lambda: at() == other, "the newer page", 10)
 
+    @unittest.skipUnless(MAC, "Mac memory watcher")
+    def test_close_page_then_a_retry_out_of_sight(self):
+        """A page its task opened again without being looked at can still be put away when memory is short."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        url = items()[0]["page"]
+        (self.data_root / "go").unlink()
+        self.real_type(m, "[data-testid=composer-input]", "later " + url + Keys.ENTER)
+        self.wait(lambda: (self.data_root / "held").exists(), "a message to stop", 20)
+        time.sleep(0.6)  # the button ignores a press right after it changes
+        self.real_click(m, "[data-testid=composer-stop], [data-testid=item-stop]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to stop")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        (self.data_root / "fail-close").write_text("0")
+        (self.data_root / "go").touch()
+        self.run_item(m, "say two")
+        self.find_completed(m, "item-reopen")
+        self.wait(lambda: items()[0]["state"] == "open" and items()[0]["page"] is None, "it back on the list, its close saved", 10)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=item-run]').length") == 1, "Try again", 10)
+        self.real_click(m, "[data-testid=item-run]")
+        pages = lambda: m.execute_script("return [...document.querySelectorAll('#panes browser')].map(b => b.currentURI.spec)")
+        self.wait(lambda: url in pages() and items()[0]["page"] == url and
+                  not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "its page, out of sight", 20)
+        time.sleep(0.5)  # the window has the answer too
+        m.execute_script("""
+            for (const b of document.querySelectorAll('#panes browser')) b.skinkIdleSince = Date.now() - 3600000;
+            Cc['@mozilla.org/xpcom/memory-watcher;1'].getService(Ci.nsIAvailableMemoryWatcherBase).onUnloadAttemptCompleted(Cr.NS_ERROR_NOT_AVAILABLE);
+        """)
+        self.wait(lambda: url not in pages(), "it to be put away", 5)
+        self.assertEqual(items()[0]["page"], url)
+
     def test_close_page_warns_only_over_its_own_task(self):
         """Put back on the list while you're at another task, it waits until you open it."""
         m = self.start_close_page()
