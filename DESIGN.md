@@ -230,7 +230,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
-**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Search above the list, newest first, with “Show more” after fifty. Each memory wraps in full with one quiet line underneath: where it's from, or “Not brought up with an online AI” when the online AI in use isn't given it. The rows are for reading, with no buttons or hover effect.
+**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Search above the list, newest first, with “Show more” after fifty. Each memory wraps in full with one quiet line underneath: where it's from, or “Not brought up with an online AI” when the online AI in use isn't given it. Forget sits on that line. It asks in the row before marking just that memory. Cancel or Escape leaves it alone. Only once Skink confirms does “Marked as forgotten” take the memory’s place.
 
 **A conversation with no page** leaves the list a third of the window. "What's next?", the conversation and the reply are one column in the middle of the rest, up to 800 px wide, with 48 px or more on each side. Their edges line up, and so do their words. The type is larger, and no wider than is comfortable to read. It's all one surface, with no line or tint between the parts. When a page opens, the list, the address box and the conversation go to their places around it, and when the page closes they come back.
 

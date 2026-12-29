@@ -76,6 +76,7 @@ the old UI doesn't have:
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.forgetMemory` | `id` of the selected memory | `boolean` | Only the person's window calls `memory_forget`. True confirms the mark, false means it failed. A lost reply is uncertain; never retry automatically. |
 | `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |

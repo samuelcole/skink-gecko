@@ -78,6 +78,55 @@ test("failed pagination keeps the first page and can be retried", async () => {
   assert.equal(list.getSnapshot().failed, false);
 });
 
+test("only the selected ID is forgotten, once and only after confirmation", async () => {
+  const calls: string[] = [];
+  let finish!: (ok: boolean) => void;
+  const list = new Memories({
+    list: async () => ({ ...page("other"), total: 2, memories: [{ id: "a", content: "same" }, { id: "b", content: "same" }] }),
+    forget: id => new Promise(resolve => { calls.push(id); finish = resolve; }),
+  });
+  await list.open();
+  await list.forget("missing");
+  const pending = list.forget("b");
+  await list.forget("b");
+  assert.deepEqual(calls, ["b"]);
+  assert.equal(list.getSnapshot().rows.length, 2);
+  assert.equal(list.getSnapshot().notice, null);
+  finish(true);
+  await pending;
+  assert.deepEqual(list.getSnapshot().rows.map(row => row.id), ["a"]);
+  assert.equal(list.getSnapshot().count, 1);
+  assert.equal(list.getSnapshot().notice?.text, "Marked as forgotten");
+});
+
+test("a refusal and a lost reply never confirm or retry", async () => {
+  let calls = 0;
+  const list = new Memories({ list: async () => page("a"), forget: async () => {
+    if (++calls === 1) return false;
+    throw Error("stopped");
+  }});
+  await list.open();
+  await list.forget("a");
+  assert.match(list.getSnapshot().notice!.text, /couldn’t forget/);
+  await list.forget("a");
+  assert.match(list.getSnapshot().notice!.text, /couldn’t confirm/);
+  assert.equal(calls, 2);
+  assert.equal(list.getSnapshot().rows.length, 1);
+});
+
+test("a late reply cannot change a reopened list", async () => {
+  let finish!: (ok: boolean) => void;
+  const list = new Memories({list: async () => page("a"), forget: () => new Promise(resolve => { finish = resolve; })});
+  await list.open();
+  const first = list.forget("a");
+  list.close();
+  await list.open();
+  finish(true);
+  await first;
+  assert.equal(list.getSnapshot().notice, null);
+  assert.deepEqual(list.getSnapshot().rows, page("a").memories);
+});
+
 test("unchecked records are not described as private everywhere", () => {
   const memory = page("x").memories[0];
   assert.equal(memoryLine(memory, "ChatGPT"), "Not brought up with an online AI");

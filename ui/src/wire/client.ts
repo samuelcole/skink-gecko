@@ -524,6 +524,7 @@ export class SkinkWireClient {
       this.request("settings.signOut", provider, id),
     /** null while Skink's AI isn't running. */
     memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
+    forgetMemory: (id: string): Promise<boolean> => this.request("settings.forgetMemory", id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),

@@ -1561,7 +1561,10 @@ export function connect(window) {
             const call = memoryLists.get(parsed.id);
             memoryLists.delete(parsed.id);
             const page = asObject(parsed.result);
-            if (parsed.error || !Array.isArray(page.memories) || !Number.isInteger(page.total) || typeof page.more !== "boolean") {
+            if (call.forget) {
+              if (parsed.error || typeof page.forgotten !== "boolean") call.reject(new Error("No confirmation"));
+              else call.resolve(page.forgotten);
+            } else if (parsed.error || !Array.isArray(page.memories) || !Number.isInteger(page.total) || typeof page.more !== "boolean") {
               call.reject(new Error("Skink couldn't read the list"));
             } else {
               call.resolve(page);
@@ -2144,7 +2147,7 @@ export function connect(window) {
   let memoryWorks = null;
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
-  const memoryLists = new Map(); // Settings reads, not chat requests
+  const memoryLists = new Map(); // Settings requests, separate from chat
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2667,16 +2670,20 @@ export function connect(window) {
 
       if (action === "settings.signOut") return signOut(...args);
 
-      if (action === "settings.memories") {
-        const [query, after] = args;
-        check(typeof query === "string" && query.length <= 1000 && (after === null || typeof after === "string"));
-        if (!proc || memoryWorks === null) return null;
+      if (action === "settings.memories" || action === "settings.forgetMemory") {
+        const forget = action === "settings.forgetMemory";
+        const [value, after] = args;
+        check(typeof value === "string" && (forget ? value.length > 0 && args.length === 1 :
+          value.length <= 1000 && (after === null || typeof after === "string")));
+        if (!proc || memoryWorks === null) return forget ? false : null;
         check(memoryWorks);
+        const command = forget ? { name: "memory_forget", arguments: { id: value } } :
+          { name: "memory_list", arguments: { query: value, ...(after !== null && { after }) } };
         const id = "skink-memory-list-" + Services.uuid.generateUUID();
         const call = Promise.withResolvers();
-        memoryLists.set(id, call);
+        memoryLists.set(id, { ...call, forget });
         proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory",
-          params: { action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} } }) + "\n").catch(error => {
+          params: { action: "call", ...command, _meta: {} } }) + "\n").catch(error => {
           memoryLists.delete(id);
           call.reject(error);
         });

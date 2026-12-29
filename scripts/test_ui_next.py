@@ -17578,7 +17578,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
     def test_settings_what_skink_remembers(self):
-        """Only the current, visible memories. No action on a row, even on hover."""
+        """Only current memories, shown as plain text with one Forget button each."""
         facts = [{"id": str(n), "content": f"Errand number {n}", "checked": True,
                   "provenance": {"source": "user_turn", "chat_id": "a", "at": f"2026-11-{n // 24 + 1:02}T{n % 24:02}:00:00Z"}}
                  for n in range(61)]
@@ -17595,7 +17595,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         words = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=memory] p")].map(p => p.textContent)')
         self.wait(lambda: len(words()) == 50, "the newest fifty")
         self.assertEqual(words(), [f["content"] for f in facts[59:9:-1]])
-        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,button,input,img,b)")'))
+        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,input,img,b)")'))
+        self.assertEqual(m.execute_script('return document.querySelectorAll("[data-testid=memory] button").length'), 50)
         self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
         self.memory_list_pictures(m, "many")
         m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
@@ -17638,6 +17639,39 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
         self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
                          (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_forget_one_memory(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'My favorite fruit is pineapple.'},
+                 {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+
+        def show(m, count):
+            self.wait_agent_ready(m)
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'memory list ready')
+            self.assertIn(count, self.setting(m, 'memories')[0])
+            self.real_click(m, '[data-testid=settings-memories] button')
+            self.wait(lambda: 'pineapple' in self.memory_list_text(m), 'the other memory')
+
+        show(m, '2 things')
+        forget, confirm = '[data-testid=memory-forget]', '[data-testid=memory-confirm]'
+        self.assertTrue(m.execute_script('return !!document.querySelector(arguments[0])', script_args=[forget]), 'Forget button')
+        self.real_click(m, forget)
+        self.real_type(m, confirm, Keys.ESCAPE)
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m) and 'Cancel' not in self.memory_list_text(m), 'cancelled')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
+        self.memory_list_pictures(m, 'forget')
+        self.real_type(m, confirm, Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'the service confirmed')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True, scripted_model=True)
+        show(m, '1 thing')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
 
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
