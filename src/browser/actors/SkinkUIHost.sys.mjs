@@ -2529,6 +2529,25 @@ export function connect(window) {
     await proc.stdin.write(JSON.stringify(rebuilt) + "\n");
   }
 
+  // Only the browser command-line handler queues a file URI and its original
+  // triggering principal. Never promote an address from a page, chat or tool.
+  function openSystemFile({ fileURI, principal }) {
+    try {
+      check(fileURI.schemeIs("file") && !fileURI.host && principal.isSystemPrincipal);
+      const file = fileURI.QueryInterface(Ci.nsIFileURL).file;
+      if (!file.exists()) return "File not found.";
+      if (file.isDirectory()) return "That’s a folder.";
+      if (!file.isFile()) return "Can’t open file.";
+      const { browser } = ensurePane(null);
+      SkinkAgent.localAddresses.release(browser);
+      browser.loadURI(fileURI, { triggeringPrincipal: principal });
+      window.skinkPaneHost.reveal(browser);
+      return file.leafName;
+    } catch {
+      return "Can’t open file.";
+    }
+  }
+
   let links = null;
   function deliverLink() {
     if (links?.ready !== deliverLink) return;
@@ -2539,6 +2558,10 @@ export function connect(window) {
     if (!links.pending.length) return;
     links.ready = null;
     const raw = links.pending.shift();
+    if (typeof raw !== "string") {
+      emit({ pane: "incomingLink", args: openSystemFile(raw) });
+      return;
+    }
     const url = parseWebUrl(raw);
     if (url) {
       try {
