@@ -1630,7 +1630,8 @@ function Row({
             <div aria-live={found || countsUp(id, state, notStarted) ? "off" : "polite"}>
               {status && (
                 <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
-                  {status}{ai && <> · <span className="skink-task-ai" data-testid="item-ai">{ai}</span></>}
+                  <span>{status}</span>
+                  {ai && <span className="skink-task-ai" data-testid="item-ai">{ai}</span>}
                 </p>
               )}
             </div>
@@ -1988,7 +1989,7 @@ function Conversation({
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={countsUp(id, state, notStarted) ? "off" : "polite"}>
               {/* The last step already says it, and a question speaks for itself. */}
               <span className={status && busy && !waitsForModel && !queued && !ai ? "skink-visually-hidden" : undefined}>{status}</span>
-              {ai && <>{status && " · "}<span className="skink-task-ai" data-testid="task-ai">{ai}</span></>}
+              {ai && <span className="skink-task-ai" data-testid="task-ai">{ai}</span>}
             </p>
             {!disabled && !busy && (canGoOn ? (
               <button type="button" data-testid="item-go-on" onClick={goOn}>

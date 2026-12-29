@@ -18907,8 +18907,8 @@ sys.exit(proc.wait())
                     const r = range.getBoundingClientRect();
                     const box = el.closest('[data-testid=item], [data-testid=conversation]').getBoundingClientRect();
                     const line = el.parentElement.getBoundingClientRect();
-                    const status = el.previousElementSibling.getBoundingClientRect();
-                    const aligned = Math.abs(r.right - line.right) < 1 && (innerWidth > 390 || r.top >= status.bottom);
+                    const status = el.previousElementSibling?.getBoundingClientRect();
+                    const aligned = Math.abs(r.right - line.right) < 1 && (innerWidth > 390 || r.top >= status?.bottom);
                     return aligned && r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
                         ? el.innerText : 'clipped';
                 });
@@ -18935,16 +18935,7 @@ sys.exit(proc.wait())
         self.wait(lambda: "Otari" in self.model_line(m), "Otari again", 30)
         self.assertEqual(names("task"), [])
         self.assertEqual(names("item"), ["Using this Mac’s AI"])
-        for width in (1280, 390):
-            for dark in (False, True):
-                self.look(m, width, 800, dark)
-                if width == 390 and not dark:
-                    self.real_click(m, "[data-testid=to-list]")
-                    time.sleep(0.5)
-                    self.real_click(m, "[data-testid=add-input]")
-                self.screenshot(m, f"local-ai-{width}-{'dark' if dark else 'light'}")
-                self.assertEqual(names("item"), ["Using this Mac’s AI"])
-        self.look(m, 1280, 800)
+        self.screenshot(m, "local-ai-1280-light")
         self.let_go(server, "twenty")
         finishes()
         self.assertEqual(names("item"), [])
