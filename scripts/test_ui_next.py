@@ -8455,24 +8455,30 @@ class UINext(unittest.TestCase):
         # In one go: the check gives up on a frame after 1.5 seconds.
         took = m.execute_async_script("""
             const [plain, done] = arguments, began = Date.now();
+            const host = window.skinkPaneHost;
             const press = () => document.querySelector("[data-testid=close-page]").click();
-            press();
-            document.querySelector("[data-testid=item] [data-testid=item-open]").click();
-            const wait = setInterval(() => {
-              if (window.skinkPaneHost.selected()?.currentURI.spec !== plain && Date.now() - began < 5000) return;
-              clearInterval(wait);
+            const open = at => document.querySelectorAll("[data-testid=item] [data-testid=item-open]")[at].click();
+            const until = async test => { while (!test() && Date.now() - began < 5000) await new Promise(r => setTimeout(r, 5)); };
+            (async () => {
               press();
+              open(0);
+              await until(() => host.selected()?.currentURI.spec === plain);
+              press();
+              await until(() => host.list().length === 1);
+              open(1);
+              await until(() => host.selected() && host.selected().currentURI.spec !== plain);
               done(Date.now() - began);
-            }, 5);
+            })();
         """, script_args=[f"{base}/plain.html"])
-        self.assertLess(took, 1200, "too slow: the first check may have ended by itself")
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(p => p.url)") == [f"{base}/busy.html"],
-                  "the plain page to close, and only that", 5)
-        time.sleep(2)  # the first check has ended too
-        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), [f"{base}/busy.html"])
-        self.open_row(m, f"open {base}/busy.html")
-        self.wait(lambda: shown() == f"{base}/busy.html", "the slow page again")
-        time.sleep(3)  # its frame is no longer busy
+        self.assertLess(took, 1400, "too slow: the first check may have ended by itself")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), [f"{base}/busy.html"], "the plain page closed, and only that")
+        self.assertEqual(shown(), f"{base}/busy.html")
+        # The first check gave way for good, though its page is on show again.
+        until = time.monotonic() + 2.5
+        while time.monotonic() < until:
+            self.assertEqual(m.execute_script("return [!!document.querySelector('#close-warning'), window.skinkPaneHost.list().length]"), [False, 1])
+            time.sleep(0.05)
+        time.sleep(2)  # its frame is no longer busy
         self.real_click(m, "[data-testid=close-page]")
         self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "it to close as well", 5)
 

@@ -315,7 +315,10 @@ export class TaskList {
   /** Runs what another agent's list was holding. */
   take({ id, followUp, choice, resolve, next, item }: HeldEntry): void {
     if (item) this.#kept.set(id, item);
-    void this.run(id, followUp, choice).then(resolve);
+    void this.run(id, followUp, choice).then(sent => {
+      if (!sent && this.#state.runErrors[id]) this.takeBack(id); // before these words, as in #giveBack
+      resolve(sent);
+    });
     if (next) for (const { text, choice } of [next, ...next.later]) this.sendNext(id, text, { choice });
   }
 
@@ -843,6 +846,7 @@ export class TaskList {
       // Those written for another AI follow these, as in #sendWaiting.
       const [then, ...later] = next.later;
       if (then) this.#follow(id, { ...then, closes: false, later });
+      void this.#findModel(); // they may be for the next AI, which the hand-back wasn't
     } else {
       if (at !== -1 || withdrawn(this.#tickets.get(id)?.text)) this.stop(id);
       if (next) this.#next.set(id, next);
@@ -978,13 +982,12 @@ export class TaskList {
     follow();
   }
 
-  /** Gives words back that weren't answered, before any that waited to follow them. */
+  /** Gives words back that weren't answered. Any that waited to follow them go
+   * first, as each goes before what's in the box. */
   #giveBack(id: string, text: string, sent: Sent): void {
-    const next = this.#next.get(id);
-    if (sent === null && next && this.#state.runErrors[id]) {
-      next.text = `${text}\n\n${next.text}`;
-      this.takeBack(id);
-    } else if (!sent) this.returned?.(id, text, sent === false);
+    if (sent) return;
+    if (this.#state.runErrors[id]) this.takeBack(id);
+    this.returned?.(id, text, sent === false);
   }
 
   /** Takes them out of the line, and gives them back. */

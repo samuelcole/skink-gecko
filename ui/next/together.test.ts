@@ -13,7 +13,7 @@ import { TaskList } from "./list.ts";
 
 type Message = { id?: number; method: string; params: Record<string, any> };
 
-function agent(texts: string[]) {
+function agent(texts: string[], askForModel?: () => Promise<boolean | string>) {
   let deliver: (line: string) => void = () => {};
   const items = texts.map((text, i) => ({ identifier: `i${i + 1}`, created_at: "", updated_at: "", state: "open", text }) as Item);
   const turns = new Map<string, number>(); // chat -> the id of its prompt
@@ -23,7 +23,7 @@ function agent(texts: string[]) {
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
   // refuses: words the browser keeps from the agent.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "" };
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refused: 0 };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -38,6 +38,12 @@ function agent(texts: string[]) {
     tell(sessionId, status);
     out({ id, result: { stopReason: status === "idle" ? "end_turn" : "cancelled" } });
   }
+  function fail(sessionId: string) {
+    const id = turns.get(sessionId);
+    turns.delete(sessionId);
+    tell(sessionId, "failed");
+    out({ id, error: { code: -32603, message: "It broke." } });
+  }
   function answer({ id, method, params }: Message): object | undefined {
     if (method === "session/new") return { sessionId: `s${++sessions}` };
     if (method === "session/load") {
@@ -48,6 +54,7 @@ function agent(texts: string[]) {
     if (method === "session/prompt") {
       assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
       if (params.prompt[0].text === slow.refuses) {
+        slow.refused++;
         out({ id, error: { code: -32603, message: "Not sent.", data: { reason: "not_sent" } } });
         return undefined;
       }
@@ -96,10 +103,10 @@ function agent(texts: string[]) {
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", "ready");
+  const list = new TaskList(new AcpClient(transport), "/work", "ready", askForModel);
   // Set from what the agent says at `initialize`.
   list.severalTasks = true;
-  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, words: () => prompts.map(params => params.prompt[0].text) };
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, fail, words: () => prompts.map(params => params.prompt[0].text) };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
@@ -413,8 +420,8 @@ test("a hand-back that hasn't gone out yet isn't sent once its page is closed, a
 });
 
 /** A hand-back that waits for the model, with a reply for this AI and one for the next. */
-async function twoReplies() {
-  const it = agent(["a"]);
+async function twoReplies(askForModel?: () => Promise<boolean | string>) {
+  const it = agent(["a"], askForModel);
   Object.assign(it.items[0]!, { sessionId: "p1" });
   await it.list.start();
   let box = ""; // as shell.tsx does: before anything newer there
@@ -491,6 +498,55 @@ test("replies that never reached the agent go back in the box in order", async (
     await settle();
     if (!closed) end("p1");
     await settle();
-    assert.deepEqual([box(), prompts.length, turns.size], ["one\n\ntwo", closed ? 0 : 1, 0], closed ? "page closed" : "in the line");
+    assert.deepEqual([box(), prompts.length, turns.size, slow.refused], ["one\n\ntwo", closed ? 0 : 1, 0, 1], closed ? "page closed" : "in the line");
   }
+});
+
+test("a reply written while another AI is set up goes back in the box if that's cancelled, also once the page is closed", async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const { list, prompts, box } = await twoReplies(() => answer.promise);
+  void list.handBack("i1");
+  list.settingUp("otari");
+  list.sendNext("i1", "one");
+  list.closedPage("i1");
+  await settle();
+  // Cancelled: the shell says so, and then the question is answered with a no.
+  list.stayed();
+  answer.resolve(false);
+  await settle();
+  list.setModelState("ready");
+  await settle();
+  list.chose(1);
+  await settle();
+  const { modelWaiting, next } = list.getSnapshot();
+  assert.deepEqual([sentTo(prompts), box(), modelWaiting, next], [[], "one", [], {}]);
+});
+
+test("a reply the conversation has isn't put in the box with the one after it", async () => {
+  const { list, prompts, fail, box, reply } = await twoReplies();
+  void list.handBack("i1");
+  reply();
+  list.closedPage("i1");
+  list.chose(1);
+  list.setModelState("ready");
+  await settle();
+  fail("p1");
+  await settle();
+  assert.deepEqual([sentTo(prompts), box()], [[["one", 0]], "two"]);
+});
+
+test("unsent replies go back in the box in order from the list of a new agent too", async () => {
+  const old = await twoReplies();
+  void old.list.handBack("i1");
+  old.reply();
+  old.list.closedPage("i1");
+  old.list.chose(1);
+  const now = await twoReplies();
+  now.list.returned = old.list.returned; // the same boxes
+  now.slow.refuses = "one";
+  for (const entry of old.list.release()) now.list.take(entry);
+  now.list.setModelState("ready");
+  await settle();
+  await settle();
+  assert.deepEqual([old.box(), now.prompts.length, now.slow.refused], ["one\n\ntwo", 0, 1]);
 });
