@@ -51,7 +51,15 @@ export class SkinkPageChild extends JSWindowActorChild {
     this.#changed = true;
     if (event.type === "input" && this.#episode) {
       if (this.#acting) this.#episode.typed.delete(event.target);
-      else this.#episode.typed.add(event.target);
+      else {
+        this.#episode.typed.add(event.target);
+        // Even a field we never describe can be echoed on the next page.
+        // Signal the first edit, not its value, before blur or navigation.
+        if (!this.#episode.edited) {
+          this.#episode.edited = true;
+          this.sendAsyncMessage("Skink:EpisodeEdited", {episode: this.#episode.id});
+        }
+      }
     }
   };
   get #edited() {
@@ -339,14 +347,12 @@ export class SkinkPageChild extends JSWindowActorChild {
         return;
       case "Skink:Observe": {
         this.#episode = null;
-        if (data.episode) {
-          this.#beginEpisode(data.episode);
-          if (!this.#episode) return;
-        }
-        if (this.#observing === data.enabled) return;
-        this.#observing = data.enabled;
+        if (data.episode) this.#beginEpisode(data.episode);
+        const enabled = data.enabled && (!data.episode || !!this.#episode);
+        if (this.#observing === enabled) return;
+        this.#observing = enabled;
         for (const type of ["click", "change", "submit"]) {
-          const op = data.enabled ? "addEventListener" : "removeEventListener";
+          const op = enabled ? "addEventListener" : "removeEventListener";
           this.contentWindow[op](type, this, {capture:true, mozSystemGroup:true});
         }
         return;

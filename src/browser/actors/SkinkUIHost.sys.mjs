@@ -813,6 +813,12 @@ export function connect(window) {
           selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
         }
       },
+      episodeEdited(id) {
+        // Keep the current run's frozen names and starting path. Never take
+        // another snapshot in this pane: even a new document can echo input.
+        pane.editedForLearning = true;
+        if (episode?.pane === pane && episode.id !== id) endEpisode(false);
+      },
       observeStep(global, data) {
         observed(pane, global, data);
       },
@@ -2674,11 +2680,13 @@ export function connect(window) {
     if (episode?.global === page?.global) return;
     endEpisode(true);
     if (!page) return;
+    const pane = window.skinkPaneHost.selected().skinkChat;
+    if (pane.editedForLearning) return;
     const {global, uri} = page;
     const path = uri.filePath;
     if (!/^\/[a-zA-Z._/-]{0,127}$/.test(path) || path.includes("//")) return;
     const id = GUIDE + Services.uuid.generateUUID();
-    episode = {global, id, origin: uri.prePath, steps: [{do: "open", path}]};
+    episode = {pane, global, id, origin: uri.prePath, steps: [{do: "open", path}]};
     episodeRequest(id, {action: "start"});
   }
 
