@@ -17,6 +17,7 @@ const lazy = {};
 if (globalThis.ChromeUtils) {
   ChromeUtils.defineESModuleGetters(lazy, {
     ActorManagerParent: "resource://gre/modules/ActorManagerParent.sys.mjs",
+    PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
     clearTimeout: "resource://gre/modules/Timer.sys.mjs",
     setTimeout: "resource://gre/modules/Timer.sys.mjs",
   });
@@ -52,14 +53,14 @@ export function browsingVisits(save, clock = lazy) {
   function leave(page) {
     if (!current) return;
     if (page && page.generation !== current.generation) discard();
-    else if (page?.pane !== current.pane || page.origin !== current.origin) finish();
+    else if (page?.pane !== current.pane || page.origin !== current.origin || page.pane.task !== current.chatId) finish();
   }
 
   function record(page, action) {
     leave(page);
     const { origin, generation, pane } = page;
     const search = clean(action.search), opened = clean(action.opened), title = clean(action.title);
-    if (!pane.task || !generation || (!search && !opened) || search.length > 200 || opened.length > 120) return;
+    if (!pane.task || typeof generation !== "string" || (!search && !opened) || search.length > 200 || opened.length > 120) return;
     if (search) finish();
     if (!current) {
       current = { origin, generation, pane, chatId: pane.task, at: new Date().toISOString(),
@@ -143,6 +144,69 @@ export function learnSearches(window, learn) {
       enablePreference: "skink.ui.siteGuides",
       safeForUntrustedWebProcess: true,
     },
+  });
+}
+
+// What Skink learned about a site goes when the person clears that site's data
+// or the last of its history, and all of it when they clear everything. A site
+// that clears its own data, as some do at sign-out, doesn't do this.
+//
+// Firefox can clear data as it quits, or while the agent is away. The names of
+// the sites wait in memory only, since they're what the person cleared. A
+// preference says that something was still waiting, and then everything goes
+// once an agent is there. A window gives remove(what), which says whether it's
+// done. what is {host}, {host, under: true} for the addresses under it too, or
+// {} for everything.
+const CLEARED = "skink.ui.siteGuides.cleared";
+const PURGED = "browser:purge-sessionStorage";
+const removers = new Set();
+let toClear = null;
+
+export async function removeCleared() {
+  for (const what of [...toClear ?? []]) {
+    for (const remove of removers) {
+      if (!await remove(what).catch(() => false)) continue;
+      toClear = toClear.filter(other => other !== what);
+      break;
+    }
+  }
+  if (toClear && !toClear.length) Services.prefs.clearUserPref(CLEARED);
+}
+
+function clear(what) {
+  toClear = what.host ? [...toClear, what] : [what];
+  Services.prefs.setBoolPref(CLEARED, true);
+  removeCleared().catch(() => {});
+}
+
+async function historyRemoved(events) {
+  if (events.some(event => event.type === "history-cleared")) return clear({});
+  const hosts = new Set(events.filter(event => event.reason === PlacesVisitRemoved.REASON_DELETED)
+    .map(event => URL.parse(event.url)).filter(url => url?.protocol === "https:").map(url => url.host));
+  if (!hosts.size) return;
+  const db = await lazy.PlacesUtils.promiseDBConnection();
+  for (const host of hosts) {
+    const left = await db.executeCached(`SELECT 1 FROM moz_origins o JOIN moz_places h ON h.origin_id = o.id
+      WHERE o.host = :host AND h.last_visit_date NOT NULL LIMIT 1`, { host });
+    if (!left.length) clear({ host });
+  }
+}
+
+function dataCleared(subject, topic, data) {
+  if (!subject) return clear(data ? { host: data, under: true } : {});
+  const entry = subject.QueryInterface(Ci.nsIClearBySiteEntry);
+  // Firefox's own tidying names a container or a partition; a person's doesn't.
+  if (entry.patternJSON === "{}") clear({ host: entry.schemelessSite, under: true });
+}
+
+export function forgetWhenCleared(window, remove) {
+  removers.add(remove);
+  window.addEventListener("unload", () => removers.delete(remove), { once: true });
+  if (toClear) return;
+  toClear = Services.prefs.getBoolPref(CLEARED, false) ? [{}] : [];
+  Services.obs.addObserver(dataCleared, PURGED);
+  lazy.PlacesUtils.observers.addListener(["history-cleared", "page-removed"], events => {
+    historyRemoved(events).catch(error => console.error("Skink: clearing", error?.name));
   });
 }
 

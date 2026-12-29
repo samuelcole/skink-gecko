@@ -48,7 +48,7 @@ class Episodes(UISearches):
             const resolves = local.resolvesHere.bind(local);
             local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
 
-    def shop(self, memory='installed', enabled=True):
+    def shop(self, memory='installed', enabled=True, visits=False):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
             <label>Private <input type=password id=secret name=p></label>
@@ -63,7 +63,7 @@ class Episodes(UISearches):
         self.words = 'quillfeather'
         m = self.run_app(True, agent=AGENT, memory='stand-in', files={memory: True}, extra_prefs={
             **self.shop_prefs(), 'skink.ui.siteEpisodes': enabled, 'skink.ui.siteGuides': True,
-            'skink.ui.siteLearning': True,
+            'skink.ui.siteLearning': True, 'skink.ui.browsingMemory': visits,
             'skink.test.episodeIdleMs': 300,
         })
         self.public_shop(m)
@@ -285,6 +285,19 @@ class Episodes(UISearches):
         self.wait(lambda: self.value(m, '#box') == self.words, 'typed in the search box')
         self.click_page(m, '#go')
         self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle') == 'Results', 'trusted submit')
+
+    def test_search_remembered_separately(self):
+        m = self.shop(visits=True)
+        self.submit(m)
+        self.wait(lambda: any(e['action'] == 'observe' for e in self.episodes()), 'the visit', timeout=25)
+        visit, = [e for e in self.episodes() if e['action'] == 'observe']
+        self.assertEqual(visit['origin'], self.origin)
+        self.assertEqual(visit['generation'], '')
+        self.assertTrue(visit['observation']['chatId'])
+        self.assertIn(self.words, visit['observation']['text'])
+        self.assertNotIn('?', visit['observation']['text'])
+        guide, = [e for e in self.episodes() if e['action'] == 'learn']
+        self.assertNotIn(self.words, str(guide))
 
     def test_search_by_hand(self):
         m = self.shop()

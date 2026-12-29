@@ -132,8 +132,11 @@ export class SkinkPageChild extends JSWindowActorChild {
     if (!event.isTrusted) return;
     this.#changed = true;
     if (event.type !== "input" || !this.#episode) return;
-    if (this.#acting || masked(event.target)) this.#episode.typed.delete(event.target);
-    else this.#episode.typed.add(event.target);
+    for (const fields of [this.#episode.typed, this.#episode.searches]) {
+      if (!fields) continue;
+      if (this.#acting || masked(event.target)) fields.delete(event.target);
+      else fields.add(event.target);
+    }
   };
   get #edited() {
     if (this.#changed) return true;
@@ -149,6 +152,19 @@ export class SkinkPageChild extends JSWindowActorChild {
     const {clickTarget, resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     const type = event.type === "change";
     const el = type ? event.target : event.type === "submit" ? event.submitter : clickTarget(event.target);
+    if (event.type === "submit" && this.#episode.searches && this.contentWindow.windowUtils.isHandlingUserInput) {
+      const form = event.target;
+      const field = [...form.elements].find(input => input.localName === "input" &&
+        (input.type === "search" || (input.type === "text" && form.getAttribute("role") === "search")) &&
+        !masked(input) && this.#episode.searches.delete(input) && input.checkVisibility({opacityProperty: true, visibilityProperty: true}));
+      if (field && ![...form.elements].some(masked)) {
+        const {searchWords} = ChromeUtils.importESModule("resource:///actors/SkinkSearchChild.sys.mjs");
+        const search = searchWords(form);
+        if (search && search === field.value.replace(/\s+/g, " ").trim()) {
+          this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id, search});
+        }
+      }
+    }
     if (!el || masked(el)) return;
     const role = elementRole(el);
     if (type) {
@@ -406,7 +422,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         // group runs after page handlers. Remove from the same group on stop.
         const episode = !!(data.episode || this.#episode);
         this.#episode = data.episode && !this.browsingContext.parent && this.browsingContext.usePrivateBrowsing === false
-          ? {id: data.episode, typed: new WeakSet()} : null;
+          ? {id: data.episode, typed: new WeakSet(), searches: data.visits ? new WeakSet() : null} : null;
         const enabled = data.enabled && (!data.episode || !!this.#episode);
         if (this.#observing === enabled) return;
         this.#observing = enabled;

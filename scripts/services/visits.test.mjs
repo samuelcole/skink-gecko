@@ -47,3 +47,17 @@ visits.record({ ...page, generation: "new" }, { opened: "Other" });
 timer();
 assert.equal(saved.length, 5);
 assert.doesNotMatch(saved[4].text, /clay/);
+
+// The first generation is the empty string. A pane can move to another
+// task without changing identity; never attach the new task's link to it.
+const first = { ...page, generation: "", pane: { task: "old" } };
+visits.record(first, search);
+first.pane.task = "new";
+visits.record(first, { opened: "New task" });
+timer();
+assert.equal(saved[5].chatId, "old");
+assert.doesNotMatch(saved[5].text, /New task/);
+assert.equal(saved[6].chatId, "new");
+assert.doesNotMatch(saved[6].text, /clay/);
+visits.record({ ...page, pane: { task: null } }, search);
+assert.equal(timer, null);

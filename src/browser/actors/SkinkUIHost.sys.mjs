@@ -53,7 +53,7 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -1704,6 +1704,7 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
+    visits.discard();
     endEpisode(false);
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
@@ -1755,6 +1756,7 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            if (memoryWorks) removeCleared().catch(() => {});
             watchPage();
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
@@ -2739,6 +2741,17 @@ export function connect(window) {
   // Only the selected document contributes. Obtain the generation before
   // listening so Forget invalidates even a run still buffered in the window.
   let episode = null;
+  const usedVisits = "skink.ui.browsingMemory.used";
+  const clearing = "skink.ui.siteGuides.cleared";
+  const rememberVisits = () => mayObserve() && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) &&
+    !Services.prefs.getBoolPref(clearing, false);
+  const visits = browsingVisits(({origin, generation, ...observation}) => {
+    if (!rememberVisits()) return;
+    Services.prefs.setBoolPref(usedVisits, true);
+    episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+      action: "observe", origin, generation, observation,
+    });
+  });
   function mayObserve() {
     return proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
       learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
@@ -2757,7 +2770,7 @@ export function connect(window) {
   function observePage(current, enabled) {
     try {
       current.global.getActor("SkinkPage").sendQuery("Skink:Observe", {
-        enabled, episode: enabled ? current.id : null,
+        enabled, episode: enabled ? current.id : null, visits: enabled && rememberVisits(),
       }).catch(() => {});
     } catch { /* Document already gone. */ }
   }
@@ -2781,6 +2794,8 @@ export function connect(window) {
 
   function watchPage() {
     const page = episodePage();
+    if (!rememberVisits()) visits.discard();
+    else if (!page || episode && episode.origin !== page.uri.prePath) visits.leave(null);
     if (episode?.global === page?.global) return;
     endEpisode(true);
     if (!page) return;
@@ -2797,6 +2812,11 @@ export function connect(window) {
     if (!current || current.global !== global || current.id !== data?.episode || current.generation === undefined ||
         pane.browser !== window.skinkPaneHost?.selected() || episodePage()?.global !== global || current.steps.length >= 32) return;
     const step = data.step;
+    if (rememberVisits() && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
+      const title = pane.browser.contentTitle;
+      visits.record({pane, origin: current.origin, generation: current.generation},
+        {title, search: data.search, opened: step?.name});
+    }
     if (!step || !(step.do === "type" ? ["textbox", "searchbox"].includes(step.role) :
         step.do === "click" && ["link", "button"].includes(step.role)) ||
         typeof step.name !== "string" || !step.name || step.name.length > 80 || /[\d@\r\n]/.test(step.name)) return;
@@ -2810,10 +2830,43 @@ export function connect(window) {
     }, current.steps.length >= 32 ? 0 : idle);
   }
 
-  for (const pref of ["skink.ui.siteEpisodes", "skink.ui.siteLearning"]) {
+  for (const pref of ["skink.ui.siteEpisodes", "skink.ui.siteLearning", "skink.ui.browsingMemory"]) {
     Services.prefs.addObserver(pref, watchPage);
     window.addEventListener("unload", () => Services.prefs.removeObserver(pref, watchPage), {once: true});
   }
+  function pendingChanged() {
+    visits.discard();
+    endEpisode(false);
+    const pending = Services.prefs.getBoolPref(clearing, false);
+    if (proc && Services.prefs.getBoolPref(usedVisits, false)) {
+      settingsCall({action: "browsing_pending", pending}).catch(() => {});
+    }
+    if (!pending) watchPage();
+  }
+  Services.prefs.addObserver(clearing, pendingChanged);
+  window.addEventListener("unload", () => Services.prefs.removeObserver(clearing, pendingChanged), {once: true});
+  forgetWhenCleared(window, async what => {
+    if (!proc) return false;
+    const {host, under} = what;
+    if (Services.prefs.getBoolPref(usedVisits, false)) {
+      if (!memoryWorks) return false;
+      const erased = await settingsCall({action: "call", name: "memory_clear_browsing", arguments: what});
+      if (!Number.isInteger(erased?.removed)) return false;
+    }
+    if (!host) return !!await settingsCall({action: "site_search_clear"});
+    let page, after = "";
+    do {
+      page = await settingsCall({action: "site_search_list", after});
+      if (!Array.isArray(page?.sites)) return false;
+      for (const {origin} of page.sites) {
+        after = origin;
+        const url = new URL(origin);
+        const matches = under ? url.hostname === host || url.hostname.endsWith("." + host) : url.host === host;
+        if (matches) await settingsCall({action: "site_search_remove", origin});
+      }
+    } while (page.more && page.sites.length);
+    return true;
+  });
   learnSearches(window, search => {
     proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
       params: { action: "search", ...search } }) + "\n").catch(() => {});
@@ -2926,6 +2979,7 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        removeCleared().catch(() => {});
         showPick();
         if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;
