@@ -869,15 +869,19 @@ export class TaskList {
 
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
-  chose(choice: number): void {
+  chose(choice: number, place?: Place): void {
     this.#choice = choice;
     for (const entry of this.#inLine()) if (entry.choice === NEXT_AI) entry.choice = choice;
-    // What the last one said no to is worth another try.
-    const refused = Object.keys(this.#state.refusals);
+    // What the last one said no to is worth another try. With several tasks,
+    // one that ended with its sign-in goes on saying so until that AI is chosen
+    // again: Try again would send its words to this one.
+    const stays = (refusal: Refusal) => this.#state.together && typeof refusal === "object" && refusal.place !== place;
+    const refused = Object.keys(this.#state.refusals).filter(id => !stays(this.#state.refusals[id]!));
     if (refused.length) {
       const runErrors = { ...this.#state.runErrors };
-      for (const id of refused) delete runErrors[id];
-      this.#set({ runErrors, refusals: {} });
+      const refusals = { ...this.#state.refusals };
+      for (const id of refused) delete runErrors[id], delete refusals[id];
+      this.#set({ runErrors, refusals });
     }
     if (!this.#modelMissing) return;
     for (const entry of this.#modelWaitingEntries) {

@@ -23,7 +23,7 @@ function agent(texts: string[]) {
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
   // refuses: words that are answered with an error, before any turn.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "" };
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "", refusal: { reason: "not_sent" } as Record<string, string> };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -48,7 +48,7 @@ function agent(texts: string[]) {
     if (method === "session/prompt") {
       assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
       if (slow.refuses && params.prompt[0].text === slow.refuses) {
-        out({ id, error: { code: -32000, message: "No", data: { reason: "not_sent" } } });
+        out({ id, error: { code: -32000, message: "No", data: slow.refusal } });
         return undefined;
       }
       turns.set(params.sessionId, id!);
@@ -233,6 +233,23 @@ test("a task that waits for this computer's AI is known by where it was sent, no
   tell("s2", "running");
   assert.deepEqual(list.getSnapshot().waitsForLocal, []);
   end("s1"), end("s2");
+});
+
+test("a task whose account was signed out of says so until that one is chosen again", async () => {
+  const { list, slow } = agent(["a"]);
+  slow.refuses = "a";
+  slow.refusal = { reason: "key_refused", provider: "ChatGPT" };
+  await list.start();
+  await list.run("i1");
+  const says = () => [list.getSnapshot().runErrors.i1, list.getSnapshot().refusals.i1];
+  const signIn = ["ChatGPT needs you to sign in again.", { place: "chatgpt", server: null }];
+  assert.deepEqual(says(), signIn);
+  list.chose(1, "local");
+  assert.deepEqual(says(), signIn, "this computer's AI was chosen");
+  list.chose(2, "otari");
+  assert.deepEqual(says(), signIn, "another company was chosen");
+  list.chose(3, "chatgpt");
+  assert.deepEqual(says(), [undefined, undefined]);
 });
 
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {

@@ -18876,14 +18876,30 @@ sys.exit(proc.wait())
         self.assertEqual(status(), says)
         self.screenshot(m, f"{self._testMethodName}-both")
         gate.set()
-        self.wait(lambda: status() in ("", "Ready"), "it to run once this Mac's AI is free", 60)
+        self.wait(lambda: (status() or "") in ("", "Ready"), "it to run once this Mac's AI is free", 60)
         self.assertFalse(any("Name a walk" in r["body"] for r in server.requests), "it moved to the online AI")
 
     def only_ann_ends(self, m, server, finishes, before):
         self.wait(lambda: not self.at_work(m, "hold ann"), "ann to end", 15)
         finishes()
         self.assertIn("Otari", self.row(m, "ann")["status"], "ann doesn't say why")
+        self.still_says_why(m)
         self.assertEqual(len(self.chats(server)), before, "more went to the account that was left")
+
+    def still_says_why(self, m):
+        """This computer's AI is chosen after ann ended with her account. She goes
+        on saying why, and offers what she did before."""
+        offers = lambda: m.execute_script("""
+            const row = [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent.endsWith(" ann"));
+            return [row.querySelector("[data-testid=item-status]")?.innerText, row.querySelector("[data-testid=item-choose-ai], [data-testid=item-run]")?.innerText];
+        """)
+        said = offers()
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to be made", 30)
+        time.sleep(3)
+        self.screenshot(m, f"{self._testMethodName}-chosen")
+        self.assertEqual(offers(), said)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_ends_only_that_accounts_tasks(self):
@@ -18941,6 +18957,8 @@ sys.exit(proc.wait())
         sent = m.execute_script("return window.sent")
         finishes()
         self.assertIn("ChatGPT", self.row(m, "ann")["status"], "ann doesn't say why")
+        m.execute_script("document.querySelector('[data-testid=settings-done]')?.click()")
+        self.still_says_why(m)
         self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")

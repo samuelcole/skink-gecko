@@ -97,7 +97,7 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number, place: Place) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
     async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
@@ -206,16 +206,16 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     nameModel();
   };
   const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
-  const [choice] = useState(() => modelChoice(wire, number => {
+  const [choice] = useState(() => modelChoice(wire, (number, place) => {
     leftRef.current = null;
     chosenRef.current = true;
-    listRef.current?.chose(number);
+    listRef.current?.chose(number, place);
     setMissing(false);
     setStorageWarning(null);
     nameModel();
     if (listRef.current) listRef.current.setModelState("ready");
     else {
-      closedRef.current?.chose(number);
+      closedRef.current?.chose(number, place);
       heldRef.current.push(...(closedRef.current?.release() ?? []));
       closedRef.current = undefined;
       setTries(0);

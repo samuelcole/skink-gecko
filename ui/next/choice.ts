@@ -27,7 +27,7 @@ export interface ChoiceHost {
   /** What to ask before anything goes to this Otari server, if anything. */
   unsure?(address: string): Promise<string | null>;
   /** There's a model to use from here on: the choice with this number. */
-  ready?(number: number): void;
+  ready?(number: number, place: Place): void;
   /** There won't be another model after all. */
   stayed?(): void;
 }
@@ -165,7 +165,7 @@ export class ModelChoice {
     // A failed sign-in asks again. Closing its last page counts as Cancel.
     const ready = result === true;
     this.#set({ asking: result === false && place !== "local", working: null, progress: null, error });
-    if (ready) this.#host.ready?.(attempt);
+    if (ready) this.#host.ready?.(attempt, place);
     if (!this.#state.asking) this.#settle(ready);
   }
 
