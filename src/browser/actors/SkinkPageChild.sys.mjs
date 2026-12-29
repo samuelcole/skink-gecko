@@ -114,6 +114,11 @@ export function searchAddress(doc, words) {
   return found.size === 1 ? [...found][0] : null;
 }
 
+// Firefox remembers that an input was masked even after “Show password”.
+function masked(el) {
+  return el?.localName === "input" && (el.type === "password" || el.hasBeenTypePassword);
+}
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
@@ -123,23 +128,12 @@ export class SkinkPageChild extends JSWindowActorChild {
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
-  #personEdited = false;
   #noteEdit = event => {
     if (!event.isTrusted) return;
     this.#changed = true;
-    if (this.#acting) {
-      this.#episode?.typed.delete(event.target);
-      return;
-    }
-    if (this.browsingContext.usePrivateBrowsing !== false) return;
-    // An edit in a frame or before observation starts can surface on a
-    // later page. Invalidate future runs once per document, without any
-    // field data. Only an already armed run can keep its frozen names.
-    if (!this.#personEdited && event.type !== "submit") {
-      this.#personEdited = true;
-      this.sendAsyncMessage("Skink:EpisodeEdited", {episode: this.#episode?.id ?? null});
-    }
-    if (event.type === "input") this.#episode?.typed.add(event.target);
+    if (event.type !== "input" || !this.#episode) return;
+    if (this.#acting || masked(event.target)) this.#episode.typed.delete(event.target);
+    else this.#episode.typed.add(event.target);
   };
   get #edited() {
     if (this.#changed) return true;
@@ -147,46 +141,29 @@ export class SkinkPageChild extends JSWindowActorChild {
       listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
   }
 
-  // Freeze names before any editing. In particular, a live label or a
-  // button rebuilt from search results must not echo what was entered.
   #episode = null;
-  #names = new WeakMap();
-  #beginEpisode(id) {
-    if (this.#personEdited || this.browsingContext.usePrivateBrowsing !== false || this.browsingContext.parent) return;
-    const {resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
-    if (!this.#changed) {
-      for (const el of this.document.querySelectorAll("input,button,a[href]")) {
-        const role = elementRole(el);
-        if (el.localName === "input" && !["text", "search"].includes(el.type)) continue;
-        const name = el.localName === "input" ? resolveLabel(el) : clickLabel(el);
-        if (role && name && name.length <= 80 && !/[\d@\r\n]/.test(name)) this.#names.set(el, {role, name});
-      }
-    }
-    this.#episode = {id, typed: new WeakSet()};
-  }
 
   #observeStep(event) {
     if (this.document.hidden || this.browsingContext.usePrivateBrowsing !== false) return;
-    const {clickTarget, fieldFromElement, isSecretField} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    if (masked(this.document.activeElement)) return;
+    const {clickTarget, resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     const type = event.type === "change";
     const el = type ? event.target : event.type === "submit" ? event.submitter : clickTarget(event.target);
-    const control = this.#names.get(el);
-    if (!control) return;
+    if (!el || masked(el)) return;
+    const role = elementRole(el);
     if (type) {
-      if (!this.#episode.typed.delete(el) || !["text", "search"].includes(el.type)) return;
+      if (!this.#episode.typed.delete(el) || el.localName !== "input" || !["text", "search"].includes(el.type)) return;
     } else {
-      if (!["button", "link"].includes(control.role)) return;
+      if (!["button", "link"].includes(role)) return;
       // The submit event covers keyboard submission as well as a click.
       if (event.type === "click" && el.form && el.type === "submit") return;
       if (event.type === "submit" && !this.contentWindow.windowUtils.isHandlingUserInput) return;
     }
-    for (const field of el.form?.elements ?? [el]) {
-      const input = fieldFromElement(field);
-      if (input && (isSecretField(input) || /password|passcode|one.time|\botp\b|\bpin\b|cc-/i.test(
-          [input.name, input.id, input.autocomplete, input.label].join(" ")))) return;
-    }
+    // clickLabel uses an input's value, even for an input acting as a button.
+    const name = el.localName === "input" ? resolveLabel(el) : clickLabel(el);
+    if (!name || name.length > 80 || /[\d@\r\n]/.test(name)) return;
     this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id,
-      step: {do: type ? "type" : "click", ...control}});
+      step: {do: type ? "type" : "click", role, name}});
   }
 
   #observe(event) {
@@ -425,8 +402,8 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#installPermissions();
         return;
       case "Skink:Observe": {
-        this.#episode = null;
-        if (data.episode) this.#beginEpisode(data.episode);
+        this.#episode = data.episode && !this.browsingContext.parent && this.browsingContext.usePrivateBrowsing === false
+          ? {id: data.episode, typed: new WeakSet()} : null;
         const enabled = data.enabled && (!data.episode || !!this.#episode);
         if (this.#observing === enabled) return;
         this.#observing = enabled;

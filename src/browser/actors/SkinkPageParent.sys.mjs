@@ -87,12 +87,6 @@ export class SkinkPageParent extends JSWindowActorParent {
       const permissions = chat.permissions ??= new PagePermissions();
       return permissions.answer(browser, uri.prePath, data, () => current() && chat.permissions === permissions);
     }
-    if (name === "Skink:EpisodeEdited") {
-      // Navigation can already have replaced the sender. A late edit may
-      // disable observation in this pane, never add a step to the new page.
-      if (browser.browsingContext?.usePrivateBrowsing === false) browser.skinkChat?.episodeEdited?.(data?.episode);
-      return;
-    }
     if (name === "Skink:Observed") {
       const chat = browser.skinkChat;
       if (chat?.observeStep) {
