@@ -2872,7 +2872,6 @@ export function connect(window) {
     const leaving = { account: id };
     try {
       if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
-      if (several && provider === "ChatGPT") endAccount({ provider, account: id }, "gone");
       return await endSignIn(provider, id);
     } finally {
       ChatGPT.leaving.delete(leaving);
