@@ -1668,9 +1668,17 @@ export function connect(window) {
           }
           // What's left now took the place of anything left before that close,
           // so once it's saved it's only about the address.
-          if (parsed.params?.update?._meta?.skink?.handBack && parsed.params.sessionId === turn?.session && turn.unsaved &&
-              addresses.get(turn.session)?.close === turn.unsaved) {
+          const said = parsed.params?.update?._meta?.skink, about = parsed.params?.sessionId;
+          if (said?.handBack && about === turn?.session && turn.unsaved && addresses.get(about)?.close === turn.unsaved) {
             turn.unsaved.own = turn.unsaved.byPerson = false;
+          }
+          // A look, or the conversation opening, only repeats one from before
+          // it. The agent may not know yet that they closed the page.
+          if (said?.handBack && addresses.get(about)?.close?.byPerson &&
+              ((turn?.looks && turn.session === about) ||
+               (pendingRegistry?.method === "session/load" && pendingRegistry.knownSessionId === about))) {
+            delete said.handBack;
+            text = JSON.stringify(parsed);
           }
           if (parsed.method !== undefined) {
             if (parsed.id != null) {
@@ -1981,7 +1989,7 @@ export function connect(window) {
     const mine = turn = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true, closeVersion: params.closeVersion,
       // A close from before it. A look leaves no offer of its own: it repeats the last.
-      unsaved: params._meta.skinkLook ? null : addresses.get(params.sessionId)?.close };
+      looks: params._meta.skinkLook === true, unsaved: params._meta.skinkLook ? null : addresses.get(params.sessionId)?.close };
     delete params.closeVersion; // local to this window, not an agent field
     tellHolder();
     const { choice } = params;

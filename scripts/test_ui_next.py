@@ -2484,16 +2484,18 @@ class UINext(unittest.TestCase):
     def test_an_old_task_opens_while_another_needs_an_answer(self):
         self.check_old_task_opening("ask me")
 
-    def check_old_task_opening(self, other):
-        # Keep the first session's updates and don't reuse its item id on restart.
-        agent = SCRIPTED_AGENT.replace('item_seq = 0', 'item_seq = len(items)').replace(
+    def remembering_agent(self):
+        """Keeps the first session's updates and doesn't reuse its item id on restart."""
+        return SCRIPTED_AGENT.replace('item_seq = 0', 'item_seq = len(items)').replace(
             'said = {}', 'said = json.load(open(data + "/said.json")) if items else {}',
         ).replace(
             '    said.setdefault(sid, []).append(u)',
             '    said.setdefault(sid, []).append(u)\n'
             '    with open(data + "/said.json", "w") as f: json.dump(said, f)',
         )
-        m = self.run_app(ui_next=True, agent=agent)
+
+    def check_old_task_opening(self, other):
+        m = self.run_app(ui_next=True, agent=self.remembering_agent())
         self.wait_agent_ready(m)
         said_text = lambda: m.execute_script(
             "return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
@@ -7265,7 +7267,7 @@ class UINext(unittest.TestCase):
         self.assertEqual(attempts.stat().st_size, told, "the old close was told as if it were about the newer offer")
 
     def test_close_page_saved_late_after_a_look(self):
-        """A look only repeats the offer from before the close, so the close still withdraws it."""
+        """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""
         m = self.close_with_save_errors(99)
         url = json.loads((self.data_root / "items.json").read_text())[0]["page"]
         self.real_type(m, "[data-testid=composer-input]", f"say [that page]({url})" + Keys.ENTER)
@@ -7279,7 +7281,11 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         time.sleep(1)  # a press just after a turn ends isn't taken
         self.real_click(m, "[data-testid=look]")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')"), "the offer again", 20)
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == "Looked.", "what it says about the page", 20)
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the look to end")
+        offered = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+        self.screenshot(m, f"{self._testMethodName}-looked")
+        self.assertFalse(offered(), "the offer from before the close is back")
         attempts = self.data_root / "close-attempts"
         told = attempts.stat().st_size
         (self.data_root / "fail-close").write_text("0")
@@ -7287,6 +7293,58 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, "history.pushState(null, '', '?later')")
         self.wait(lambda: (json.loads((self.data_root / "items.json").read_text())[0].get("page") or "").endswith("?later"), "the page to be saved", 5)
         self.assertGreater(attempts.stat().st_size, told, "the person's own close was never told")
+        self.assertFalse(offered(), "the offer is back once the close is saved")
+
+    def test_close_page_before_its_conversation_opens(self):
+        """After a restart the page can be there first. The offer that comes
+        with the conversation is then from before the close."""
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                self.replay_an_offer(closed)
+
+    def replay_an_offer(self, closed):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=self.remembering_agent())
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        self.run_item(m, "open " + url)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url and
+                  not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the page to open")
+        (self.data_root / "offer").touch()
+        self.real_type(m, "[data-testid=composer-input]", f"say [that page]({url})" + Keys.ENTER)
+        offered = lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back]')")
+        self.wait(offered, "the offer")
+        self.wait(lambda: json.loads((self.data_root / "items.json").read_text())[0].get("page") == url, "its page to be saved")
+        self.quit_app(m)
+        (self.data_root / "go").unlink()
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.run_item(m, "say two")
+        self.wait((self.data_root / "held").exists, "the second task to hold the turn")
+        self.columns_settled(m)
+        m.execute_script("[...document.querySelectorAll('[data-testid=item-open]')].find(b => b.textContent.startsWith('open ')).click()")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, "its page")
+        self.columns_settled(m)
+        if closed:
+            (self.data_root / "fail-close").write_text("99")
+            self.real_click(m, "[data-testid=close-page]")
+            self.wait(lambda: (self.data_root / "close-attempts").exists(), "the close to be told")
+        (self.data_root / "go").touch()
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text] .skink-link')"), "its conversation", 20)
+        if closed:  # there's no button without a page
+            self.columns_settled(m)
+            self.real_click(m, "[data-testid=turn-text] .skink-link")
+            self.wait(lambda: m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                return b?.currentURI.spec === arguments[0] && !b.webProgress.isLoadingDocument;
+            """, [url]), "the page again", 20)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=hand-back], [data-testid=look]')"), "a button about the page", 20)
+        time.sleep(1)
+        self.screenshot(m, f"{self._testMethodName}-{closed}")
+        self.assertEqual(offered(), not closed)
+        self.quit_app(m)
 
     def test_close_page_key(self):
         m = self.start_close_page()
