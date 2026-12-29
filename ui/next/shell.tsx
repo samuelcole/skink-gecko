@@ -72,6 +72,8 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries
 /** What's wrong when there's no agent and there won't be one, or "". */
 const Trouble = createContext("");
 
+const WAITS_FOR_LOCAL = `Waiting for ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI`;
+
 function taskStatusMessage(status: TaskView["status"]): string {
   switch (status) {
     case "idle":
@@ -95,7 +97,7 @@ interface Agent {
   list: TaskList;
 }
 
-function modelChoice(wire: SkinkWireClient, ready: (number: number) => void, stayed: () => void): ModelChoice {
+function modelChoice(wire: SkinkWireClient, ready: (number: number, place: Place) => void, stayed: () => void): ModelChoice {
   return new ModelChoice({
     async choose(place, onProgress, address, number, anyway) {
       const stop = wire.providers.onModelProgress(onProgress);
@@ -140,6 +142,8 @@ const NotStartedNote = createContext(NO_MODEL);
 function countsUp(id: string, state: ListState, notStarted: string): boolean {
   return state.modelWaiting.includes(id) || (state.runErrors[id] === NO_MODEL && notStarted !== NO_MODEL);
 }
+/** The name of the AI that new messages go to. */
+const ModelName = createContext("");
 /** Asks which AI to use, or for the sign-in to one again. */
 const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
@@ -204,16 +208,16 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     nameModel();
   };
   const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
-  const [choice] = useState(() => modelChoice(wire, number => {
+  const [choice] = useState(() => modelChoice(wire, (number, place) => {
     leftRef.current = null;
     chosenRef.current = true;
-    listRef.current?.chose(number);
+    listRef.current?.chose(number, place);
     setMissing(false);
     setStorageWarning(null);
     nameModel();
     if (listRef.current) listRef.current.setModelState("ready");
     else {
-      closedRef.current?.chose(number);
+      closedRef.current?.chose(number, place);
       heldRef.current.push(...(closedRef.current?.release() ?? []));
       closedRef.current = undefined;
       setTries(0);
@@ -1256,7 +1260,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   // Next in a line with nothing ahead of it: it's on its way.
   if (state.queued.includes(id)) return state.together || (state.running.length === 0 && state.queued[0] === id) ? "Starting…" : "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (item.status === "queued") return "Waiting for its turn…";
+  if (item.status === "queued") return item.sessionId && state.waitsForLocal.includes(item.sessionId) ? WAITS_FOR_LOCAL : "Waiting for its turn…";
   if (state.running.includes(id)) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   // Undo restores an oversized draft, so keep its warning but don't display
@@ -1280,6 +1284,7 @@ function itemName(item: Item): string {
  * ones that didn't finish, or were still waiting when Skink closed. */
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const chooseAI = useContext(ChooseAI);
+  const model = useContext(ModelName).split(" · ")[0]!;
   const id = item.identifier;
   const name = itemName(item);
   if (state.running.includes(id) || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
@@ -1294,7 +1299,7 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   if (state.runErrors[id] === TOO_LONG) return null;
   // Its service said no, so the same thing again won't do.
   const refusal = state.refusals[id];
-  if (refusal) {
+  if (refusal && refusal !== "changed") {
     const signIn = typeof refusal === "object" ? refusal : null;
     const label = signIn ? "Sign in again" : "Choose another AI";
     return (
@@ -1307,7 +1312,9 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   if (!item.sessionId && typedAddress(name) !== null) return null;
   // Try again resends the last message. Let the person see it first.
   if (item.sessionId && list.opening(item.sessionId)) return null;
-  const label = item.sessionId ? "Try again" : "Start";
+  // Its sign-in was replaced, so it can go to another AI now: say which.
+  const where = refusal === "changed" && model ? (model.startsWith("On ") ? ` on ${model.slice(3)}` : ` with ${model}`) : "";
+  const label = item.sessionId ? `Try again${where}` : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
       {label}
@@ -2048,7 +2055,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, waitsForLocal: [], removing: [], unseen: [], open: null, error: null,
   runErrors: {}, refusals: {}, asking: {},
 };
 
@@ -2729,6 +2736,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
+      <ModelName value={model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
@@ -2750,6 +2758,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           />
         </Trouble>
       </NotStartedNote>
+      </ModelName>
       </WaitingNote>
       </ChooseAI>
       <SettingsScreen

@@ -5541,7 +5541,7 @@ class UINext(unittest.TestCase):
         # status line carries the class a fixed status actually gets.
         self.real_type(m, "[data-testid=add-input]", "search" + Keys.ENTER)
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
-        cases = ["Starts when Skink’s AI is ready.", "Waiting for its turn…", "Needs your answer", "Starting…",
+        cases = ["Starts when Skink’s AI is ready.", "Waiting for its turn…", "Waiting for this Mac’s AI", "Needs your answer", "Starting…",
                  "Will be deleted once Skink stops.", "This didn't work.", "Stopped.", "Ready"]
         for width in (1280, 1000, 800, 640):
             m.set_window_rect(width=width, height=800)
@@ -20334,11 +20334,70 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
         self.wait(lambda: "Otari" not in self.model_line(m), "this computer's AI to be chosen", 30)
         return m, server, self.local_beside(m)
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_task_says_that_it_waits_for_this_macs_ai(self):
+        """This Mac's AI works on one task and another waits for it. Its row and
+        its conversation say so, also once an online AI is chosen. A fifth online
+        task only waits for its turn."""
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.tasks.several": True})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        url, gate = self.held_page()
+        self.addCleanup(gate.set)
+        self.run_item(m, "Open bob CALL " + json.dumps([{"name": "pages__webpane_open", "arguments": {"url": url}}]))
+        self.wait(lambda: self.asked_for.is_set(), "bob to open its page", 30)
+        self.add_item(m, "Name a walk")
+        says = "Waiting for this Mac’s AI"
+        status = lambda: self.row(m, "walk")["status"]
+        self.wait(lambda: status() == says, "the second to say what it waits for", 30)
+        self.open_row(m, "Name a walk")
+        in_chat = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText")
+        self.wait(lambda: in_chat() == says, "its conversation to say so too")
+        self.screenshot(m, f"{self._testMethodName}-waiting")
+        server = self.stand_in(Errands)
+        server.issues, server.gates, server.thinking = "first-key", {}, set()
+        self.addCleanup(lambda: [gate.set() for gate in list(server.gates.values())])
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari to be chosen", 30)
+        for name in self.KEEPS:
+            self.add_item(m, f"hold {name}")
+            self.wait(lambda: name in server.thinking, f"{name} online", 30)
+        self.add_item(m, "say eve")
+        self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth online task to wait", 30)
+        self.assertEqual(status(), says)
+        self.screenshot(m, f"{self._testMethodName}-both")
+        gate.set()
+        self.wait(lambda: (status() or "") in ("", "Ready"), "it to run once this Mac's AI is free", 60)
+        self.assertFalse(any("Name a walk" in r["body"] for r in server.requests), "it moved to the online AI")
+
     def only_ann_ends(self, m, server, finishes, before):
         self.wait(lambda: not self.at_work(m, "hold ann"), "ann to end", 15)
         finishes()
         self.assertIn("Otari", self.row(m, "ann")["status"], "ann doesn't say why")
+        self.still_says_why(m)
         self.assertEqual(len(self.chats(server)), before, "more went to the account that was left")
+
+    def still_says_why(self, m):
+        """This computer's AI is chosen after ann ended with her account. She goes
+        on saying why, and offers what she did before."""
+        offers = lambda: m.execute_script("""
+            const row = [...document.querySelectorAll("[data-testid=item]")].find(row => row.querySelector("[data-testid=item-open]")?.textContent.endsWith(" ann"));
+            return [row.querySelector("[data-testid=item-status]")?.innerText, row.querySelector("[data-testid=item-choose-ai], [data-testid=item-run]")?.innerText];
+        """)
+        said = offers()
+        # After a sign-out from Settings, Skink can be asking already.
+        if not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"):
+            self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to be made", 30)
+        time.sleep(3)
+        self.screenshot(m, f"{self._testMethodName}-chosen")
+        self.assertEqual(offers(), said)
+        if "sign-in changed" in said[0]:  # sent again, it goes to the AI chosen now
+            self.assertEqual(said[1], "Try again on this Mac")
+        else:
+            self.assertEqual(said[1], "Sign in again")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_ends_only_that_accounts_tasks(self):
@@ -20396,6 +20455,8 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
         sent = m.execute_script("return window.sent")
         finishes()
         self.assertIn("ChatGPT", self.row(m, "ann")["status"], "ann doesn't say why")
+        m.execute_script("document.querySelector('[data-testid=settings-done]')?.click()")
+        self.still_says_why(m)
         self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")

@@ -38,6 +38,8 @@ export interface ListState {
    * has a place in the line like any other. `first`: nothing else is before
    * it but what Skink is on now. */
   next: Record<string, { text: string; first: boolean }>;
+  /** Chats whose turn waits for this computer's AI, which does one at a time. */
+  waitsForLocal: string[];
   removing: string[];
   /** Finished since this window opened, and not looked at yet. */
   unseen: string[];
@@ -57,10 +59,10 @@ export interface ListState {
 }
 
 /** What the service wouldn't take: the request, the key it came with, or the
- * plan's own limit. */
-export type Refusal = "request" | "limit" | { place: "otari" | "chatgpt"; server: string | null };
-const REFUSALS = new Map<string, "request" | "key" | "limit">([
-  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"],
+ * plan's own limit. "changed": the sign-in was replaced as it worked. */
+export type Refusal = "request" | "limit" | "changed" | { place: "otari" | "chatgpt"; server: string | null };
+const REFUSALS = new Map<string, "request" | "key" | "limit" | "changed">([
+  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"], ["signed_out", "changed"],
 ]);
 
 /** Pressed, not written: "Hand back", by the page. */
@@ -132,7 +134,7 @@ function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): 
     const refusal = REFUSALS.get(error.reason ?? "");
     if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
     if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
+    if (refusal && refusal !== "changed") return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "no_space") {
       return action === "remove" ? `Skink couldn’t remove that. Free up some space on ${device}, then try again.` : NO_SPACE;
     }
@@ -161,7 +163,7 @@ export class TaskList {
   #client: AcpClient;
   #cwd: string;
   #state: ListState = {
-    items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, removing: [], unseen: [], open: null, error: null,
+    items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, waitsForLocal: [], removing: [], unseen: [], open: null, error: null,
     runErrors: {}, refusals: {}, asking: {},
   };
   #listeners = new Set<() => void>();
@@ -249,6 +251,11 @@ export class TaskList {
       if (task.status === "running" || task.status === "queued") {
         const sent = [...this.#sending.keys()].find(id => this.#item(id)?.sessionId === sessionId);
         if (sent !== undefined) this.#sent(sent);
+      }
+      const local = task.status === "queued" && task.local === true;
+      if (local !== this.#state.waitsForLocal.includes(sessionId)) {
+        const others = this.#state.waitsForLocal.filter(other => other !== sessionId);
+        this.#set({ waitsForLocal: local ? [...others, sessionId] : others });
       }
       if (!items?.some(item => item.sessionId === sessionId && item.status !== task.status)) return;
       this.#set({ items: this.#asked(items.map(item => (item.sessionId === sessionId ? { ...item, status: task.status } : item))) });
@@ -386,7 +393,7 @@ export class TaskList {
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
     // Behind something that waits for the next AI too, they go when that does: see #findModel.
-    const waits = (id: string) => this.#modelWaitingEntries.some(entry => entry.id === id && entry.choice === NEXT_AI);
+    const waits = (id: string) => !this.#state.together || this.#modelWaitingEntries.some(entry => entry.id === id && entry.choice === NEXT_AI);
     for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !(held && waits(id))) this.takeBack(id);
     for (const [id, entry] of this.#next) {
       const words = entry.later.filter(other => other.choice === NEXT_AI);
@@ -891,15 +898,19 @@ export class TaskList {
 
   /** Another model was chosen. What was sent with none to use was waiting for
    * this one. */
-  chose(choice: number): void {
+  chose(choice: number, place?: Place): void {
     this.#choice = choice;
     for (const entry of this.#inLine()) if (entry.choice === NEXT_AI) entry.choice = choice;
-    // What the last one said no to is worth another try.
-    const refused = Object.keys(this.#state.refusals);
+    // What the last one said no to is worth another try. With several tasks,
+    // one that ended with its sign-in goes on saying so until that AI is chosen
+    // again, or it's sent again: Try again would send its words to this one.
+    const stays = (refusal: Refusal) => this.#state.together && (refusal === "changed" || (typeof refusal === "object" && refusal.place !== place));
+    const refused = Object.keys(this.#state.refusals).filter(id => !stays(this.#state.refusals[id]!));
     if (refused.length) {
       const runErrors = { ...this.#state.runErrors };
-      for (const id of refused) delete runErrors[id];
-      this.#set({ runErrors, refusals: {} });
+      const refusals = { ...this.#state.refusals };
+      for (const id of refused) delete runErrors[id], delete refusals[id];
+      this.#set({ runErrors, refusals });
     }
     if (!this.#modelMissing) return;
     for (const entry of this.#modelWaitingEntries) {
@@ -1098,7 +1109,7 @@ export class TaskList {
     this.#set({ running: this.#state.running.filter(other => other !== id), asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     const sent = prompted ? ran : null;
     // What was to follow goes back first: each goes before what's in the box.
-    if (!sent && this.#state.runErrors[id]) this.takeBack(id);
+    if (!sent && this.#state.together && this.#state.runErrors[id]) this.takeBack(id);
     if (unopened && !sent) this.returned?.(id, unopened, true);
     return sent;
   }
