@@ -108,6 +108,23 @@ test("choosing the same Otari sign-in again keeps Quick and a failed catalog loo
   } finally { saved = before; }
 });
 
+test("returning to Otari can take checked Quick if the last Deep is gone, but not on an inconclusive check", async () => {
+  const before = saved;
+  try {
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, version: 2, stop: "Deep" });
+    const quick = { [QUICK]: [offering("a:flash", true)] };
+    for (const models of [quick, { ...quick, [DEEP]: [offering("b:kimi", false)] }]) {
+      server(models);
+      const pick = await pickModel(globalThis, API);
+      assert.deepEqual([pick.name, pick.model, pick.checked], [QUICK, "a:flash", true]);
+    }
+    server({ ...quick, [DEEP]: [] });
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).endsWith(DEEP) ? Promise.reject(new Error()) : fetch(url, init);
+    await assert.rejects(pickModel(globalThis, API), /couldn’t check/);
+  } finally { saved = before; }
+});
+
 test("when neither new model is listed, the old order still uses the provider's exact name", async () => {
   server({ [FIRST]: [offering("a:first", true)], [GLM]: [offering("nebius:zai-org/GLM-5.3", true)], [LARGE]: large });
   const pick = await choose(FIRST, GLM, LARGE);

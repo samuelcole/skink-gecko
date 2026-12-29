@@ -272,8 +272,9 @@ export async function pickModel(win, api, anyway) {
     const entry = models.some(m => m.id === name) && await catalogEntry(win, api, name);
     if (entry === null) throw told(CANT_CHECK);
     const model = entry && (pickOffering(entry, previous.model) || pickOffering(entry));
-    if (!model) throw told("That choice is no longer available. Choose another.");
-    return { api, name, model, stop: previous.stop, version: PICK_VERSION, checked: true };
+    if (model) return { api, name, model, stop: previous.stop, version: PICK_VERSION, checked: true };
+    // The person chose Otari again. Its picker isn't reachable until setup
+    // succeeds, so a vanished stop mustn't prevent a fresh checked pick.
   }
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
     throw told(CANT_CHECK);
