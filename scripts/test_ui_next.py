@@ -7227,6 +7227,43 @@ class UINext(unittest.TestCase):
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
 
+    def test_page_save_after_a_failed_write(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'page.html').write_text('<!doctype html><title>Page</title>Page')
+        site = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/page.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / 'go').touch()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, f'open {site}')
+        def saved():
+            return json.loads((self.data_root / 'items.json').read_text())[0].get('page')
+        self.wait(lambda: saved() == site, 'the first address')
+        tab = m.execute_script('return String(window.skinkPaneHost.selected().browserId)')
+        # Get the shared stdin prototype without exposing the agent in the window.
+        # Fail just one write, before the agent sees it, without disconnecting.
+        m.execute_async_script('''
+            const { Subprocess } = ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs');
+            const done = arguments[1];
+            Subprocess.call({ command: arguments[0], arguments: ['-c', 'pass'] }).then(async p => {
+              const pipe = Object.getPrototypeOf(p.stdin), write = pipe.write;
+              await p.wait();
+              pipe.write = function(data) {
+                if (typeof data === 'string' && data.includes('skink-page-') && data.includes('#lost')) {
+                  pipe.write = write;
+                  window.failedWrite = true;
+                  return Promise.reject(new Error('write failed'));
+                }
+                return write.call(this, data);
+              };
+              done();
+            });
+        ''', script_args=[sys.executable])
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#lost')")
+        self.wait(lambda: m.execute_script('return window.failedWrite'), 'one failed write')
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#latest')")
+        self.wait(lambda: saved() == site + '#latest', 'the latest address after a failed write', timeout=3)
+
     def test_an_items_page_comes_back(self):
         asked = []
         finish = threading.Event()  # until then, /missing answers 404 but never ends

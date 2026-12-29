@@ -27,9 +27,9 @@ type Client = Pick<AcpClient, "readUnsent" | "saveUnsent">;
 
 export class Unsent {
   #words: UnsentWords = { new: "", items: {} };
-  // What this agent has been told, once it has said what it had. Until then
-  // nothing is saved: it could be written over.
-  #told: UnsentWords | null = null;
+  // Last saved or in flight per box (undefined key for a new task).
+  // Until we've read the agent's copy, don't risk writing over it.
+  #told: Map<string | undefined, { text: string | null }> | null = null;
   #client: Client | null = null;
   #restored = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -46,7 +46,8 @@ export class Unsent {
     this.#told = null;
     const saved = await client.readUnsent().catch(() => null);
     if (!saved || this.#client !== client) return;
-    this.#told = { new: saved.new, items: { ...saved.items } };
+    this.#told = new Map([[undefined, { text: saved.new }]]);
+    for (const [id, text] of Object.entries(saved.items)) this.#told.set(id, { text });
     if (!this.#restored) {
       this.#restored = true;
       this.#words = { new: putBack(saved.new, this.#words.new), items: together(saved.items, this.#words.items) };
@@ -72,18 +73,16 @@ export class Unsent {
     const told = this.#told;
     if (!told || !this.#client) return;
     const { new: words, items } = this.#words;
-    if (words !== told.new) this.#tell(words);
-    told.new = words;
-    for (const id of new Set([...Object.keys(told.items), ...Object.keys(items)])) {
-      const text = items[id] ?? "";
-      if (text !== (told.items[id] ?? "")) this.#tell(text, id);
-      told.items[id] = text;
+    for (const id of new Set([...told.keys(), ...Object.keys(items)])) {
+      const text = id === undefined ? words : items[id] ?? "";
+      const last = told.get(id);
+      if (text === (last ? last.text : "")) continue;
+      // Don't wait for an earlier reply: pagehide may be our last chance.
+      // A refusal invalidates only its own attempt, even after a reconnect.
+      const attempt: { text: string | null } = { text };
+      told.set(id, attempt);
+      this.#client.saveUnsent(text, id).catch(() => { attempt.text = null; });
     }
-  }
-
-  // Refused, it would only be refused again: the task is gone, or it's too long.
-  #tell(text: string, id?: string): void {
-    this.#client!.saveUnsent(text, id).catch(() => {});
   }
 }
 

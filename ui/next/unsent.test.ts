@@ -9,14 +9,14 @@ import { putBack, together, Unsent } from "./unsent.ts";
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
-function fakeAgent(saved: UnsentWords | Promise<UnsentWords> = { new: "", items: {} }) {
+function fakeAgent(saved: UnsentWords | Promise<UnsentWords> = { new: "", items: {} }, refuse = false) {
   const told: [string, string | undefined][] = [];
   return {
     told,
     readUnsent: async () => await saved,
     saveUnsent: async (text: string, id?: string) => {
       told.push([text, id]);
-      throw new Error("refused"); // never the window's problem
+      if (refuse) throw new Error("refused");
     },
   };
 }
@@ -42,6 +42,34 @@ test("only what changed is saved, once, after a pause that typing doesn't put of
   unsent.save();
   unsent.save();
   assert.deepEqual(agent.told.slice(1), [["", undefined], ["", "i1"], ["more", "i2"]]);
+});
+
+test("closing after a refusal saves the same words again in both boxes", async () => {
+  const unsent = new Unsent();
+  const agent = fakeAgent(undefined, true);
+  await unsent.use(agent, () => {});
+  unsent.keep({ new: "task", items: { i1: "reply" } });
+  unsent.save();
+  await settle();
+  unsent.save(); // pagehide, without more typing
+  assert.deepEqual(agent.told, [["task", undefined], ["reply", "i1"], ["task", undefined], ["reply", "i1"]]);
+});
+
+test("closing sends the latest words even before the first save answers", async () => {
+  const unsent = new Unsent();
+  const agent = fakeAgent();
+  let fail!: () => void;
+  const first = new Promise<void>((_, reject) => { fail = () => reject(new Error("late refusal")); });
+  await unsent.use({ ...agent, saveUnsent: text => text === "first" ? first : agent.saveUnsent(text) }, () => {});
+  unsent.keep({ new: "first", items: {} });
+  unsent.save();
+  unsent.keep({ new: "latest", items: {} });
+  unsent.save();
+  assert.deepEqual(agent.told, [["latest", undefined]]);
+  fail();
+  await settle();
+  unsent.save();
+  assert.equal(agent.told.length, 1);
 });
 
 test("what was saved comes back, before what's typed while it's read", async () => {
