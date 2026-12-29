@@ -17863,11 +17863,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
         self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT in use")
-        self.real_click(m, "[data-testid=model-change]")
+
+        def change_ai():
+            self.open_settings(m)
+            self.real_click(m, "[data-testid=settings-ai] button")
+
+        change_ai()
         check("", "Using now")
         self.pick_otari(m, server)
         self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari in use")
-        self.real_click(m, "[data-testid=model-change]")
+        change_ai()
         check("Using now", "Signed in")
         for width in (1280, 390):
             for dark in (False, True):
@@ -17875,7 +17880,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.screenshot(m, f"choice-{width}-{'dark' if dark else 'light'}")
         m = self.restart(m)
         self.wait_agent_ready(m)
-        self.real_click(m, "[data-testid=model-change]")
+        change_ai()
         check("Using now", "Signed in")
         self.real_click(m, "[data-testid=choice-cancel]")
         self.open_settings(m)
