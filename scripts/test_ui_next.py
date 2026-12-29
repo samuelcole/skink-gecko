@@ -17693,8 +17693,16 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         forget, confirm = '[data-testid=memory-forget]', '[data-testid=memory-confirm]'
         self.assertTrue(m.execute_script('return !!document.querySelector(arguments[0])', script_args=[forget]), 'Forget button')
         self.real_click(m, forget)
+        keep = '[data-testid=memory-keep]'
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0])?.getAttribute("aria-label")',
+                                          script_args=[keep]), 'Keep: I live on Harbor Street.')
+        self.assertIn('Keep', self.memory_list_text(m))
+        self.real_click(m, keep)
+        self.wait(lambda: 'Keep' not in self.memory_list_text(m), 'kept')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
         self.real_type(m, confirm, Keys.ESCAPE)
-        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m) and 'Cancel' not in self.memory_list_text(m), 'cancelled')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m) and 'Keep' not in self.memory_list_text(m), 'kept with Escape')
         self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
         self.real_click(m, forget)
         self.memory_list_pictures(m, 'forget')

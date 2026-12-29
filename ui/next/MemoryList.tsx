@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { memoryLine, type Memories, type MemoriesState } from "./memories.ts";
 
 export function MemoryList({ memories, state, online }: { memories: Memories; state: MemoriesState; online: string }) {
+  const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this computer";
   const list = useRef<HTMLUListElement>(null);
   const { query, rows, reading, failed, away, more, pending, notice } = state;
   const [asking, ask] = useState<string | null>(null);
@@ -42,8 +43,9 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
             if (event.detail > 1) return;
             ask(null);
             void memories.forget(memory.id);
-          }}>Forget</button>
-          <button type="button" className="skink-plain" onClick={cancel}>Cancel</button>
+          }} aria-label={`Forget: ${memory.content}`}>Forget</button>
+          <button type="button" className="skink-plain" data-testid="memory-keep"
+            aria-label={`Keep: ${memory.content}`} onClick={cancel}>Keep</button>
         </> : <>
           <span>{pending === memory.id ? "Forgetting…" : memoryLine(memory, online)}</span>
           <button type="button" className="skink-plain" data-testid="memory-forget" disabled={!!pending || reading}
@@ -57,8 +59,8 @@ export function MemoryList({ memories, state, online }: { memories: Memories; st
   return (
     <div className="skink-memories">
       <p>
-        What Skink remembers is stored on {navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}. When it’s relevant, Skink can send it to the online AI you choose.
-        {" "}Forgetting marks one memory. It doesn’t erase it or change past chats.
+        What Skink remembers is stored on {device}. When it’s relevant, Skink can send it to the online AI you choose.
+        {" "}When you forget something, Skink won’t bring it up on its own. It stays stored on {device}, and past chats don’t change.
       </p>
       <input type="text" placeholder="Find a memory" aria-label="Find a memory" data-testid="memory-find" maxLength={1000} value={query} disabled={!!pending} onChange={event => {
         ask(null);
