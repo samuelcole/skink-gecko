@@ -107,6 +107,27 @@ class UISavedTools(site_files.UISiteFiles):
     def shown(self, m, name="plain"):
         return self.run_tool(m, "return {ticks, late, stock: stock.lamp}", origin=f"https://{name}.example")
 
+    def page_script(self, m, code):
+        """As the page's own script, with no tool or debugger near it."""
+        m.execute_async_script("""
+            const [code, done] = arguments;
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            const b = window.skinkPaneHost.selected();
+            b.messageManager.loadFrameScript("data:,(" + encodeURIComponent(`function () {
+              content.document.head.append(Object.assign(content.document.createElement("script"), {textContent: ${JSON.stringify(code)}}));
+              sendAsyncMessage("check:ran", null); }`) + ")()", false);
+            b.messageManager.addMessageListener("check:ran", function ran() { b.messageManager.removeMessageListener("check:ran", ran); done(); });
+        """, [code], script_timeout=20000)
+
+    def wait_took(self, m):
+        took = lambda: m.execute_async_script("""
+            const done = arguments[0], b = window.skinkPaneHost.selected();
+            b.messageManager.addMessageListener("check:took", function took({data}) { b.messageManager.removeMessageListener("check:took", took); done(data); });
+            b.messageManager.loadFrameScript("data:,sendAsyncMessage('check:took', content.wrappedJSObject.took || 0)", false);
+        """, script_timeout=20000)
+        self.wait(took, "the page's work", timeout=60)
+        return took()
+
     def test_it_asks_then_runs_in_the_page(self):
         m = self.start()
         self.plant()
@@ -349,6 +370,30 @@ class UISavedTools(site_files.UISiteFiles):
         self.assertEqual(run("window.mine = () => { late = 5; return 1; }; return 1")["text"], "1")
         self.assertEqual(run("const f = new Function('mine(); return 7'); return f()")["text"], "7")
         self.assertEqual(now()["late"], 0)
+
+        # Nor does it leave the page slower than it was.
+        with self.subTest("the page's speed after a run"):
+            self.open_site(m, "plain")
+            speed = """window.work ??= new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); let n = 0; for (let i = 0; i < 3e7; i++) n = (n * 31 + i) | 0;
+                best = Math.min(best, performance.now() - began); } return best`);
+              window.speed ??= new Function(`setTimeout(() => { window.took = work(); }, 50)`);"""
+            self.page_script(m, speed + "window.speed()")
+            fresh = self.wait_took(m)
+            self.assertEqual(run("return 1")["text"], "1")
+            self.page_script(m, "window.took = 0; window.speed()")
+            after = self.wait_took(m)
+            print("the page's work, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 3 * fresh + 5)
+        with self.subTest("the page's own function it started"):
+            self.page_script(m, """window.slow = new Function(`return (async () => { await new Promise(r => setTimeout(r, 600));
+                const began = performance.now(); let n = 0; for (let i = 0; i < 2e6; i++) n = (n * 31 + i) | 0; window.took = performance.now() - began; })()`); window.took = 0; window.slow()""")
+            alone = self.wait_took(m)
+            self.page_script(m, "window.took = 0")
+            self.assertEqual(run("slow(); return 1")["text"], "1")
+            started = self.wait_took(m)
+            print("a function of the page's, ms: alone", alone, "started by a tool", started)
+            self.assertLess(started, 5 * alone + 20)
 
         for name, code in {
             "bad code": "return (", "an error": "null.x", "too long an answer": "return 'x'.repeat(9000)", "no JSON": "return 1n",

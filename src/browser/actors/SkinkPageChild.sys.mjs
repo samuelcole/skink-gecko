@@ -63,7 +63,7 @@ export class SkinkPageChild extends JSWindowActorChild {
   #observing = false;
 
   #stopTools = new Map(); // id of a tool that is running -> what stops it
-  #stopped = []; // debuggers that keep the code of stopped tools from going on
+  #keeper = null; // a debugger that only keeps the code of finished tools from going on
 
   // Runs a tool Skink wrote in the page's own window, with what the page can do
   // and no more. It starts the way a line typed in the browser's console does: by
@@ -89,13 +89,17 @@ export class SkinkPageChild extends JSWindowActorChild {
     const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
     const dbg = new globalThis.Debugger();
     const page = dbg.addDebuggee(win);
+    const windows = [win];
     // The site's own functions can live in a frame of the same origin.
     const contexts = [this.browsingContext];
     for (const context of contexts) {
       if (contexts.length + context.children.length > 64) break;
       contexts.push(...context.children);
       const other = context.window;
-      if (other && other !== win && principal.equals(other.document.nodePrincipal)) dbg.addDebuggee(other);
+      if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
+        dbg.addDebuggee(other);
+        windows.push(other);
+      }
     }
 
     const { promise: ended, resolve: end } = Promise.withResolvers();
@@ -174,21 +178,29 @@ export class SkinkPageChild extends JSWindowActorChild {
       clearTimeout(timer);
       win.removeEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
       this.#stopTools.delete(id);
-      dbg.onEnterFrame = undefined;
       // The run is over, however it ended: what's left of the tool, a timer or
       // something it didn't wait for, does nothing. The site's code that calls
-      // into it goes on.
-      if (source) {
-        const stop = { hit: () => ({ return: undefined }) };
-        for (const frame of own) {
-          if (!frame.terminated) frame.onStep = stop.hit;
+      // into it goes on. The debugger that watched the run goes away with it, since
+      // it slows all of the page. The one that stays has only breakpoints in the
+      // tool's own code.
+      try {
+        if (source) {
+          const keeper = (this.#keeper ??= new globalThis.Debugger());
+          for (const one of windows) {
+            if (!Cu.isDeadWrapper(one)) keeper.addDebuggee(one);
+          }
+          const stop = { hit: () => ({ return: undefined }) };
+          for (const frame of own) {
+            if (!frame.terminated) keeper.adoptFrame(frame).onStep = stop.hit;
+          }
+          for (const script of keeper.findScripts({ source: keeper.adoptSource(source) })) {
+            for (const offset of script.getPossibleBreakpointOffsets()) script.setBreakpoint(offset, stop);
+          }
         }
-        for (const script of dbg.findScripts({ source })) {
-          for (const offset of script.getPossibleBreakpointOffsets()) script.setBreakpoint(offset, stop);
-        }
-        this.#stopped.push(dbg);
-      } else {
         dbg.removeAllDebuggees();
+      } catch (error) {
+        // Slow is better than a tool that goes on: the debugger stays, and stops it.
+        console.error(error);
       }
     }
   }
