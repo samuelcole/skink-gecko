@@ -8434,7 +8434,7 @@ class UINext(unittest.TestCase):
             onmessage = () => { parent.postMessage(1, '*'); const end = Date.now() + 4000; while (Date.now() < end); }</script>""")
         base = self.pages_server(folder).rstrip("/")
         other = base.replace("127.0.0.1", "localhost")  # another site, so a process of its own
-        (folder / "slow.html").write_text(f"<!doctype html><title>Slow</title><iframe src='{other}/inner.html'></iframe>")
+        (folder / "busy.html").write_text(f"<!doctype html><title>Before</title><iframe src='{other}/inner.html'></iframe>")
         (folder / "plain.html").write_text("<!doctype html><title>Plain</title>")
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -8442,11 +8442,11 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
         idle = lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')")
-        for name in ("plain", "slow"):
+        for name in ("plain", "busy"):
             self.run_item(m, f"open {base}/{name}.html")
             self.wait(lambda: shown() == f"{base}/{name}.html" and idle(), f"the {name} page")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().browsingContext.getAllBrowsingContextsInSubtree().map(c => c.currentWindowGlobal?.documentURI.spec).join()") ==
-                  f"{base}/slow.html,{other}/inner.html", "both frames")
+                  f"{base}/busy.html,{other}/inner.html", "both frames")
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         self.ui_in_pane(m, tab, """
             window.wrappedJSObject.eval("onmessage = () => { document.title = 'Busy'; }; frames[0].postMessage(1, '*')");
@@ -8466,12 +8466,12 @@ class UINext(unittest.TestCase):
             }, 5);
         """, script_args=[f"{base}/plain.html"])
         self.assertLess(took, 1200, "too slow: the first check may have ended by itself")
-        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(p => p.url)") == [f"{base}/slow.html"],
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(p => p.url)") == [f"{base}/busy.html"],
                   "the plain page to close, and only that", 5)
         time.sleep(2)  # the first check has ended too
-        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), [f"{base}/slow.html"])
-        self.open_row(m, f"open {base}/slow.html")
-        self.wait(lambda: shown() == f"{base}/slow.html", "the slow page again")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), [f"{base}/busy.html"])
+        self.open_row(m, f"open {base}/busy.html")
+        self.wait(lambda: shown() == f"{base}/busy.html", "the slow page again")
         time.sleep(3)  # its frame is no longer busy
         self.real_click(m, "[data-testid=close-page]")
         self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "it to close as well", 5)
