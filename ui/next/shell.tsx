@@ -2119,14 +2119,17 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
       if (previous || back.item.state === "archived") void list.show(back.item.identifier, back.item);
       else setBack(null);
     }
-    function onKeyDown(event: globalThis.KeyboardEvent) {
-      const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.repeat || document.querySelector("dialog:modal")) return;
+    function newTask() {
+      if (document.querySelector("dialog:modal")) return;
       if (back) goBack();
       else onNew();
+    }
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!accel || event.isComposing || event.shiftKey || event.altKey || !["n", "t"].includes(event.key.toLowerCase())) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) newTask();
     }
     // A row being edited gets Escape first.
     function onEscape(event: globalThis.KeyboardEvent) {
@@ -2136,7 +2139,9 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
     }
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keydown", onEscape);
+    window.addEventListener("skink-new-task", newTask);
     return () => {
+      window.removeEventListener("skink-new-task", newTask);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keydown", onEscape);
     };
@@ -2419,7 +2424,7 @@ function ListScreen({
             type="button"
             data-testid="new-task"
             className="skink-new"
-            title={`New task (${navigator.platform.startsWith("Mac") ? "⌘T" : "Ctrl+T"})`}
+            title={`New task (${navigator.platform.startsWith("Mac") ? "⌘N or ⌘T" : "Ctrl+N or Ctrl+T"})`}
             // The box closes when the keyboard leaves it, and this would open it again.
             onMouseDown={event => event.preventDefault()}
             onClick={onNew}
