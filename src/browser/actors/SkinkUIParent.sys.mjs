@@ -215,6 +215,7 @@ export async function startAgent(model, gateway, options = {}) {
       ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
       ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteGuides", false) ? { SKINK_SITE_GUIDES: "1" } : {}),
       ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteLearning", false) ? { SKINK_SITE_LEARNING: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false) ? { SKINK_SITE_EPISODES: "1" } : {}),
       // Lets the AI write about a site too. Nothing without the one above.
       ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) ? { SKINK_SITE_AUTHORING: "1" } : {}),
     },

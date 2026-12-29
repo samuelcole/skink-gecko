@@ -46,15 +46,65 @@ export class SkinkPageChild extends JSWindowActorChild {
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
-  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  #noteEdit = event => {
+    if (!event.isTrusted) return;
+    this.#changed = true;
+    if (event.type === "input" && this.#episode) {
+      if (this.#acting) this.#episode.typed.delete(event.target);
+      else this.#episode.typed.add(event.target);
+    }
+  };
   get #edited() {
     if (this.#changed) return true;
     return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
       listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
   }
 
+  // Freeze names before any editing. In particular, a live label or a
+  // button rebuilt from search results must not echo what was entered.
+  #episode = null;
+  #names = new WeakMap();
+  #beginEpisode(id) {
+    if (this.browsingContext.usePrivateBrowsing !== false || this.browsingContext.parent) return;
+    const {resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    if (!this.#changed) {
+      for (const el of this.document.querySelectorAll("input,button,a[href]")) {
+        const role = elementRole(el);
+        if (el.localName === "input" && !["text", "search"].includes(el.type)) continue;
+        const name = el.localName === "input" ? resolveLabel(el) : clickLabel(el);
+        if (role && name && name.length <= 80 && !/[\d@\r\n]/.test(name)) this.#names.set(el, {role, name});
+      }
+    }
+    this.#episode = {id, typed: new WeakSet()};
+  }
+
+  #observeStep(event) {
+    if (this.document.hidden || this.browsingContext.usePrivateBrowsing !== false) return;
+    const {clickTarget, fieldFromElement, isSecretField} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    const type = event.type === "change";
+    const el = type ? event.target : event.type === "submit" ? event.submitter : clickTarget(event.target);
+    const control = this.#names.get(el);
+    if (!control) return;
+    if (type) {
+      if (!this.#episode.typed.delete(el) || !["text", "search"].includes(el.type)) return;
+    } else {
+      if (!["button", "link"].includes(control.role)) return;
+      // The submit event covers keyboard submission as well as a click.
+      if (event.type === "click" && el.form && el.type === "submit") return;
+      if (event.type === "submit" && !this.contentWindow.windowUtils.isHandlingUserInput) return;
+    }
+    for (const field of el.form?.elements ?? [el]) {
+      const input = fieldFromElement(field);
+      if (input && (isSecretField(input) || /password|passcode|one.time|\botp\b|\bpin\b|cc-/i.test(
+          [input.name, input.id, input.autocomplete, input.label].join(" ")))) return;
+    }
+    this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id,
+      step: {do: type ? "type" : "click", ...control}});
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
+    if (this.#episode) return this.#observeStep(event);
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
       collectFormFields} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     const target = event.target;
@@ -288,6 +338,11 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#installPermissions();
         return;
       case "Skink:Observe": {
+        this.#episode = null;
+        if (data.episode) {
+          this.#beginEpisode(data.episode);
+          if (!this.#episode) return;
+        }
         if (this.#observing === data.enabled) return;
         this.#observing = data.enabled;
         for (const type of ["click", "change", "submit"]) {

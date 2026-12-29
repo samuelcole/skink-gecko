@@ -813,7 +813,11 @@ export function connect(window) {
           selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
         }
       },
+      observeStep(global, data) {
+        observed(pane, global, data);
+      },
       report() {
+        watchPage();
         // Only the live session's own page has tools to offer it.
         if (registry && registry.sessionId === pane.task) registry.update(computeTools(pane));
       },
@@ -1608,6 +1612,7 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
+    endEpisode(false);
     for (const call of memoryLists.values()) call.reject(new Error("Skink's AI stopped"));
     memoryLists.clear();
     const pending = starting;
@@ -1658,6 +1663,7 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            watchPage();
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
@@ -1674,7 +1680,14 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
-            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
+              if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
+                  episodePage()?.global === episode.global) {
+                episode.generation = parsed.result.generation;
+                observePage(episode, true);
+              }
+              return;
+            }
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -2613,6 +2626,84 @@ export function connect(window) {
 
   // Don't queue a search note while the agent is away.
   const GUIDE = "skink-guide-";
+  // Only the selected document contributes. Obtain the generation before
+  // listening so Forget invalidates even a run still buffered in the window.
+  let episode = null;
+  function mayObserve() {
+    return proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
+      learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
+  }
+
+  function episodePage() {
+    if (!mayObserve()) return null;
+    const browser = window.skinkPaneHost?.selected();
+    if (!browser?.skinkChat?.observeStep || browser.skinkCovered || !browser.docShellIsActive ||
+        browser.browsingContext?.usePrivateBrowsing !== false) return null;
+    const page = webDocument(browser);
+    if (page?.uri.scheme !== "https" || page.uri.userPass || SkinkAgent.localAddresses.onlyLocal(page.uri)) return null;
+    return page;
+  }
+
+  function observePage(current, enabled) {
+    try {
+      current.global.getActor("SkinkPage").sendQuery("Skink:Observe", {
+        enabled, episode: enabled ? current.id : null,
+      }).catch(() => {});
+    } catch { /* Document already gone. */ }
+  }
+
+  function episodeRequest(id, params) {
+    proc.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method: "skink/site-episode", params}) + "\n").catch(() => {});
+  }
+
+  function endEpisode(save) {
+    const old = episode;
+    if (!old) return;
+    episode = null;
+    clearTimeout(old.timer);
+    observePage(old, false);
+    if (save && mayObserve() && old.steps.some(step => step.do === "click")) {
+      episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+        action: "learn", generation: old.generation, origin: old.origin, steps: old.steps,
+      });
+    }
+  }
+
+  function watchPage() {
+    const page = episodePage();
+    if (episode?.global === page?.global) return;
+    endEpisode(true);
+    if (!page) return;
+    const {global, uri} = page;
+    const path = uri.filePath;
+    if (!/^\/[a-zA-Z._/-]{0,127}$/.test(path) || path.includes("//")) return;
+    const id = GUIDE + Services.uuid.generateUUID();
+    episode = {global, id, origin: uri.prePath, steps: [{do: "open", path}]};
+    episodeRequest(id, {action: "start"});
+  }
+
+  function observed(pane, global, data) {
+    const current = episode;
+    if (!current || current.global !== global || current.id !== data?.episode || current.generation === undefined ||
+        pane.browser !== window.skinkPaneHost?.selected() || episodePage()?.global !== global || current.steps.length >= 32) return;
+    const step = data.step;
+    if (!step || !(step.do === "type" ? ["textbox", "searchbox"].includes(step.role) :
+        step.do === "click" && ["link", "button"].includes(step.role)) ||
+        typeof step.name !== "string" || !step.name || step.name.length > 80 || /[\d@\r\n]/.test(step.name)) return;
+    current.steps.push({do: step.do, role: step.role, name: step.name});
+    clearTimeout(current.timer);
+    const idle = Services.prefs.getIntPref("skink.test.episodeIdleMs", 300000);
+    current.timer = setTimeout(() => {
+      if (current !== episode) return;
+      endEpisode(true);
+      watchPage();
+    }, current.steps.length >= 32 ? 0 : idle);
+  }
+
+  for (const pref of ["skink.ui.siteEpisodes", "skink.ui.siteLearning"]) {
+    Services.prefs.addObserver(pref, watchPage);
+    window.addEventListener("unload", () => Services.prefs.removeObserver(pref, watchPage), {once: true});
+  }
   learnSearches(window, search => {
     proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
       params: { action: "search", ...search } }) + "\n").catch(() => {});
