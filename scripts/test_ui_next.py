@@ -14035,9 +14035,19 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
             <script>fetch('next.txt').then(r => r.text()).then(
               () => document.title = 'Read another file', () => document.title = 'Garden notes');</script>''')
         url = page.as_uri()
-        m = self.run_app(ui_next=True, url=None if running else url)
+        # Marionette's RecommendedPreferences changes the default file policy.
+        # Keep Firefox's normal isolation from the start: a launch URL can load
+        # before the test connects. A profile value wins over that default.
+        policy = 'security.fileuri.strict_origin_policy'
+        m = self.run_app(ui_next=True, url=None if running else url, extra_prefs={policy: True})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        prefs = m.execute_script('''
+            const key = arguments[0];
+            return [Services.prefs.getDefaultBranch('').getBoolPref(key), Services.prefs.getBoolPref(key)];
+        ''', script_args=[policy])
+        print('File isolation (automation default, effective):', prefs)
+        self.assertTrue(prefs[1])
         if running:
             self.system_open(m, url)
         firefox = lambda: m.execute_script("return !!Services.wm.getMostRecentWindow('navigator:browser')")
