@@ -15,6 +15,8 @@ under made-up names:
 - test_only_the_agent_gets_a_pages_own_menus: beside an opened, read or outlined
   page, signed in or not. Not a menu in its header, or any of it in a private
   window or with learning off.
+- test_nothing_is_learned_with_several_tasks_on: no menus are sent, and no
+  site is asked for its guide.
 - test_signed_in_or_not_it_learns_the_same: a word the person only said stays in
   the first part of an address, and one in the site's menus in a later part too.
 - test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links
@@ -118,7 +120,7 @@ class Sites(BaseHTTPRequestHandler):
 
 
 class UISiteFiles(UIPages):
-    def start(self, on=True, shot=True):
+    def start(self, on=True, several=False, authors=False, shot=True):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plain.example",
                         "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
@@ -132,6 +134,8 @@ class UISiteFiles(UIPages):
         Sites.asked = []
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={
             "skink.ui.siteLearning": on,
+            "skink.tasks.several": several,
+            "skink.ui.siteAuthoring": authors,
             "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES + MOVERS),
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
@@ -267,8 +271,11 @@ class UISiteFiles(UIPages):
 
         ask("tools/list")
         # The app answers on its main thread, which Marionette isn't holding here.
-        return [ask("tools/call", name=tool, arguments=args) for tool, args in (
+        told = [ask("tools/call", name=tool, arguments=args) for tool, args in (
             ("webpane_open", dict(url=f"https://{name}.example/openings")), ("webpane_read", {}), ("webpane_snapshot", {}))]
+        # And what it answers the agent that asks for the open site's guide.
+        self.guide = ask("skink/site_file", origin=f"https://{name}.example", path="/llms.txt").get("text")
+        return told
 
     def menus(self, results):
         for result in results:
@@ -280,9 +287,20 @@ class UISiteFiles(UIPages):
         for name in ("menus", "member"): # signed out, and signed in
             with self.subTest(name):
                 self.assertEqual(self.menus(self.results(m, name)), ["Home Openings Marlowe\nCatalogue"] * 3)
+                self.assertEqual(self.guide, GUIDE)
         with self.subTest("turned off"):
             m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
             self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
+
+    def test_nothing_is_learned_with_several_tasks_on(self):
+        """Beside several tasks Skink doesn't learn from sites yet."""
+        m = self.start(several=True)
+        results = self.results(m, "menus")
+        with self.subTest("menus"):
+            self.assertEqual(self.menus(results), [None] * 3)
+        with self.subTest("guide"):
+            self.assertIsNone(self.guide)
+            self.assertNotIn("/llms.txt", [path for _, path, _ in Sites.asked])
 
     def test_no_menus_when_learning_was_never_on(self):
         self.assertEqual(self.menus(self.results(self.start(on=False), "menus")), [None] * 3)

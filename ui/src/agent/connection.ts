@@ -83,6 +83,9 @@ export interface PromptParams {
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;
+  /** Written instead of answering the task's question, so it goes ahead of
+   * tasks that wait for the AI. */
+  reply?: boolean;
   /** The same button, with a page open and nothing to go on with. The host puts
    * the page's text in place of the prompt. */
   look?: boolean;
@@ -159,7 +162,8 @@ export type SessionUpdate =
       _meta?: { skink?: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } };
     };
 
-export type TaskStatus = "idle" | "running" | "waiting" | "cancelled" | "failed";
+/** "queued": it has a turn, which waits for the AI while others use it. */
+export type TaskStatus = "idle" | "queued" | "running" | "waiting" | "cancelled" | "failed";
 
 export interface TaskWaiting {
   requestId: string;
@@ -173,6 +177,8 @@ export interface TaskNotification {
   status: TaskStatus;
   stopReason?: string;
   waiting?: TaskWaiting;
+  /** Set by the browser on "queued": it waits for this computer's own AI. */
+  local?: boolean;
 }
 
 export interface PermissionOption {
@@ -306,7 +312,7 @@ function isPermissionOption(value: unknown): value is PermissionOption {
   return isRecord(value) && typeof value.optionId === "string";
 }
 
-const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "running", "waiting", "cancelled", "failed"]);
+const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>(["idle", "queued", "running", "waiting", "cancelled", "failed"]);
 const PERMISSION_OUTCOMES: ReadonlySet<string> = new Set<PermissionOutcome>([
   "allowed",
   "denied",
@@ -411,6 +417,11 @@ export function readModelState(initializeResult: unknown): ModelState {
   const skink = isRecord(meta) ? (meta as { skink?: unknown }).skink : undefined;
   const model = isRecord(skink) ? (skink as { model?: unknown }).model : undefined;
   return isModelState(model) ? model : { state: "ready" };
+}
+
+/** Whether the agent takes several tasks at once, from the same result. */
+export function readSeveralTasks(initializeResult: unknown): boolean {
+  return (initializeResult as { _meta?: { skink?: { severalTasks?: unknown } } } | null)?._meta?.skink?.severalTasks === true;
 }
 
 /** The shape check a `_skink/task` push's own `task` field must pass. */
