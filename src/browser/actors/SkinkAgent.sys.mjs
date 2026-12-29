@@ -279,7 +279,7 @@ export const SkinkAgent = {
   views: new Set(),
   pages: new WeakMap(),
   lastInput: 0,
-  uses: new Map(), // task in the new UI -> the person's last input in its pages: {at, input, url}
+  uses: new Map(), // task in the new UI -> the person's last input in its pages: {at, input, url, pressed}, `pressed` being when they last did more than scroll
   pressedAt: new WeakMap(), // the person's last input in each page that wasn't a scroll
   agentActingUntil: 0,
   lastChoices: null,
@@ -317,11 +317,14 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
-    if (input && browser.skinkTask !== undefined) {
+    // What the person does to sign in is nothing to a task.
+    if (input && browser.skinkTask !== undefined && !browser.skinkHeld?.signIn) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.
       const { scheme, prePath, filePath } = browser.currentURI;
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
-      this.uses.set(browser.skinkTask, { at: Date.now(), input, url: url.slice(0, 200) });
+      const at = Date.now();
+      const pressed = input === "scroll" ? this.uses.get(browser.skinkTask)?.pressed : at;
+      this.uses.set(browser.skinkTask, { at, input, url: url.slice(0, 200), pressed });
       browser.documentGlobal.skinkPaneHost?.tellHolder?.();
     }
     if (input && browser.skinkChat) {

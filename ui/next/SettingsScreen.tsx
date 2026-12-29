@@ -62,7 +62,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
     ref.current?.scrollTo(0, 0);
     (list.open ? back : show).current?.focus();
   }, [list.open, state.open]);
-  const online = state.accounts?.find(account => account.inUse)?.provider ?? "";
+  const online = ai === "Otari" || ai === "ChatGPT" ? ai : "";
 
   const accounts = (["Otari", "ChatGPT"] as const).flatMap(provider => {
     const signedIn = state.accounts?.filter(account => account.provider === provider) ?? [];
@@ -137,7 +137,7 @@ export function SettingsScreen({ settings, memories, ai, busy, change }: { setti
           )
         }
       >
-        {list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}${online ? "" : ", the same for every AI you use"}`}
+        {list.failed ? "Skink couldn’t read this." : list.count === null ? "You can see this once Skink’s AI and memory are ready." : !list.count ? "Nothing yet" : `${list.count.toLocaleString()} ${list.count === 1 ? "thing" : "things"}`}
       </Line>
       <Line
         id="browser"

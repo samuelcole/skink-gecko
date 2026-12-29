@@ -128,7 +128,8 @@
 
 .skink-pane-root :is(.skink-main, .skink-plain) {
   flex: none;
-  height: 32px;
+  /* 32px, and more with larger text. */
+  height: max(32px, 2.2em);
   padding: 0 12px;
   border-radius: 8px;
   font-weight: 500;
@@ -171,10 +172,15 @@
   overflow-wrap: anywhere;
 }
 
-.skink-link {
-  display: inline;
+.skink-link,
+.skink-quote > span:first-child,
+.skink-steps button span {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.skink-link {
+  display: inline;
   overflow-wrap: anywhere;
 }
 
@@ -779,9 +785,12 @@
   appearance: none;
   position: absolute;
   left: 10px;
-  top: 7px;
+  /* 7px. In the middle of the first line, with larger text too, here and for
+     the circles, dots and crosses below. */
+  top: calc(9em / 13 - 2px);
   width: 14px;
   height: 14px;
+  font-size: inherit;
   margin: 0;
   border: 1.3px solid var(--tick);
   border-radius: 50%;
@@ -877,6 +886,12 @@
   color: var(--ink);
 }
 
+/* The next line can hold the pressed Edit button. Keep the focus ring
+   inside the field rather than under that button. */
+.skink-pane-root .skink-item-edit textarea:focus-visible {
+  outline-offset: -1px;
+}
+
 .skink-item-second {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -903,7 +918,7 @@
 }
 
 /* What a row can do takes its status line's place while you point at it. */
-/* Three of them fit on one line in the narrowest list by starting a little
+/* They fit on one line in the narrowest list by starting a little
    further left, under the circle, only as far as they need. With larger text
    they take another line. */
 .skink-item-actions {
@@ -924,9 +939,7 @@
   margin-inline-end: calc(-1 * var(--between));
 }
 
-/* Remove's question takes the place of what was there: each word is held to the
-   width of the one before it, so Keep is under a pointer that pressed Remove.
-   Delete is wider than Edit, and grows to the left. */
+/* Keep stays under the pointer that pressed Remove. */
 .skink-in-place {
   position: relative;
   font-weight: 500;
@@ -988,7 +1001,39 @@
   white-space: nowrap;
 }
 
-.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover {
+/* Leave room for Start or Try again so Edit stays under the pointer.
+   Stop, when present instead, is still needed. */
+.skink-item-body:has(.skink-item-edit) [data-testid="item-run"] {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed] {
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed="true"] {
+  position: relative;
+  text-decoration: underline 2px;
+  text-underline-offset: 2px;
+}
+
+.skink-item-actions [aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0 0;
+  z-index: -1;
+  background: var(--press);
+  border-radius: 4px;
+}
+
+@media (forced-colors: active) {
+  .skink-item-actions [aria-pressed="true"]::before {
+    border: 1px solid ButtonText;
+  }
+}
+
+.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover:not([aria-pressed="true"]) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -1089,7 +1134,7 @@
   content: "";
   position: absolute;
   left: 10px;
-  top: 7px;
+  top: calc(9em / 13 - 2px);
   box-sizing: border-box;
   width: 14px;
   height: 14px;
@@ -1118,7 +1163,7 @@
   display: grid;
   place-items: start center;
   width: 32px;
-  padding: 9px 0 0;
+  padding: calc(9em / 13) 0 0;
   border-radius: 7px;
   color: inherit;
 }
@@ -1178,7 +1223,7 @@
 }
 
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
-:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
+:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) :is(.skink-item-name, .skink-item-edit) {
   font-weight: 500;
 }
 
@@ -1192,14 +1237,14 @@
 
     & .skink-item input[type="checkbox"] {
       left: 24px;
-      top: 16px;
+      top: calc(12em / 17 + 4px);
       width: 15px;
       height: 15px;
     }
 
     & .skink-item-mark {
       right: 22px;
-      top: 20px;
+      top: calc(12em / 17 + 8px);
       bottom: auto;
     }
 
@@ -1249,6 +1294,10 @@
       font-size: 13px;
     }
 
+    & .skink-may-store {
+      padding-inline: 52px;
+    }
+
     & .skink-row-memory {
       padding: 8px 54px 8px 52px;
       font-size: 14px;
@@ -1266,7 +1315,7 @@
 
     & .skink-suggestion::before {
       left: 24px;
-      top: 16px;
+      top: calc(12em / 17 + 4px);
       width: 15px;
       height: 15px;
     }
@@ -1283,7 +1332,7 @@
 
   :root .skink-pane-root .skink-list[data-home] [data-testid="suggestion-dismiss"] {
     width: 50px;
-    padding-block-start: 19px;
+    padding-block-start: calc(12em / 17 + 7px);
   }
 }
 
@@ -1422,6 +1471,10 @@
 .skink-transcript {
   flex: 1;
   min-height: 0;
+  /* Room for the keyboard's ring round a button in it, which would be cut off
+     at the sides. The words stay in line with everything else. */
+  margin-inline: -4px;
+  padding-inline: 4px;
   overflow-y: auto;
   scrollbar-width: thin;
   /* The scrollbar's room is always held. Otherwise it appears when the words
@@ -1531,54 +1584,42 @@
   border-inline-start: 1px solid var(--field-line);
 }
 
-/* The page's own words, and the site they came from: a button that goes back
-   to them. With data-gone, they aren't on the page any more. It keeps its
-   size, so nothing moves when that turns out. */
+/* The page's own words, and the site they came from: a button that goes back to
+   them. The second line says so if they can't be shown. Two lines and the room
+   around them are 44px, enough for a finger. */
 .skink-pane-root .skink-quote {
   display: block;
   width: 100%;
-  margin: 10px 0 0;
-  padding: 2px 0 2px 12px;
+  height: auto;
+  margin: 3px 0 -4px;
+  padding: 4px 0;
   border: 0;
-  border-inline-start: 1px solid var(--field-line);
-  border-radius: 0;
+  border-radius: 4px;
   background: none;
   font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
   text-align: start;
-  color: var(--ink);
+  white-space: normal;
+  color: var(--quiet);
   overflow-wrap: anywhere;
 }
 
-.skink-pane-root .skink-quote:hover:not(:disabled, [data-gone]) {
-  border-inline-start-color: var(--ink);
-  background: var(--press);
+.skink-pane-root .skink-quote + .skink-visually-hidden + .skink-quote {
+  margin-top: 7px;
 }
 
-.skink-pane-root .skink-quote:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.skink-pane-root .skink-quote:hover {
+  color: var(--ink);
 }
 
-.skink-quote-words {
+.skink-quote span {
   display: block;
-  font-family: var(--serif);
 }
 
-/* The site, or that the words are gone. One line, held even when
-   it's empty, so nothing below moves if the words turn out to be gone. */
+/* Held when it's empty, so nothing below moves once it says something. */
 .skink-quote-site {
-  display: block;
-  min-height: 18px;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--quiet);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.skink-quote[data-gone] .skink-quote-words {
-  color: var(--quiet);
+  min-height: 1.5em;
 }
 
 /* What it did, in small print under the answer. */
@@ -1672,13 +1713,11 @@
 
 .skink-task-status {
   min-width: 0;
-  /* 24px, and more with larger text. */
-  height: 2em;
+  /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
+  min-height: 2em;
   margin: 0;
   font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* With nothing to say it leaves no gap before the button. */
@@ -1687,9 +1726,6 @@
 }
 
 .skink-task-status[data-status="failed"] {
-  height: auto;
-  min-height: 2em;
-  white-space: normal;
   color: var(--ink);
 }
 
@@ -1716,6 +1752,11 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+/* Room for a warning's two lines, however little there is. */
+.skink-permission-scroll:has(.skink-ask-warning) {
+  min-height: 3em;
 }
 
 .skink-permission-scroll > *,
@@ -1752,12 +1793,32 @@
   font: 13px / 18px var(--sans);
 }
 
+/* A site's own labels sit apart from Skink's question and the values. */
+.skink-site-values {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 3px 14px;
+  margin: 10px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-site-values dt {
+  color: var(--quiet);
+}
+
+.skink-site-values dd {
+  margin: 0;
+}
+
 /* What Skink wants to do on a page. */
 .skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
   font-weight: 600;
 }
 
-.skink-ask :is(.skink-ask-warning, .skink-ask-says) {
+.skink-ask :is(p + .skink-ask-warning, .skink-ask-warning + p, .skink-ask-says) {
   margin-block-start: 4px;
 }
 
@@ -1922,6 +1983,10 @@
   padding-inline: 24px;
 }
 
+:root[open]:not([beside]) .skink-transcript {
+  margin-inline: 0;
+}
+
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {
   max-width: 620px;
   margin-block-end: 34px;
@@ -1982,9 +2047,18 @@
 
 /* --- Where Skink's AI runs --------------------------------------------- */
 
+@property --unzoom {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
 /* It has to be settled first, so it takes the whole window: the same mat,
    not a box over a dimmed one. */
 .skink-choice {
+  /* 1, or a half with double-size text, which makes every font size larger,
+     the window's width in one too. */
+  --unzoom: tan(atan2(13px, 1em));
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -2022,8 +2096,10 @@
 
 .skink-pane-root .skink-choice h2 {
   margin: 0 auto 28px;
-  font-size: 36px;
-  line-height: 44px;
+  /* Larger text makes it larger, but not past two lines in the narrowest
+     window: the answers are what the screen is for. */
+  font-size: min(36px, 12vw * var(--unzoom));
+  line-height: calc(44em / 36);
   letter-spacing: -0.03em;
 }
 
@@ -2116,6 +2192,28 @@
   font-weight: 500;
 }
 
+/* A message is held until this is answered. */
+.skink-rows > .skink-may-store,
+.skink-permission .skink-may-store {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+/* In line with the rows' words, with as much room on the right. */
+.skink-rows > .skink-may-store {
+  padding-inline: 32px;
+}
+#skink-choice-unmarked {
+  margin: 0;
+  font: 17px / 24px var(--serif);
+  color: var(--needs-you);
+}
+#skink-choice-unsure {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--needs-you);
+  overflow-wrap: anywhere;
+}
 .skink-choice-server label {
   display: block;
   font-size: 14px;
@@ -2156,6 +2254,65 @@
 
 .skink-settings {
   padding-block: 88px 96px;
+}
+
+.skink-pane-root .skink-settings-back {
+  position: absolute;
+  inset-block-start: 48px;
+  inset-inline-start: max(4px, 50% - 306px);
+  margin: 0;
+  padding-inline: 16px;
+}
+
+.skink-memories {
+  font-size: 14px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+
+.skink-memories p,
+.skink-memories ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skink-memories > input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-block: 14px 10px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--type);
+  box-shadow: inset 0 0 0 1px var(--field-line);
+  color: var(--ink);
+  font: inherit;
+}
+
+.skink-memories > input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.skink-memories li {
+  padding-block: 10px;
+}
+
+.skink-memories li p {
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.skink-memories li span {
+  font-size: 13px;
+}
+
+.skink-pane-root .skink-memories > .skink-plain {
+  margin-inline-start: -16px;
+  padding-inline: 16px;
 }
 
 .skink-settings > header {
@@ -2221,131 +2378,17 @@
   color: var(--ink);
 }
 
-/* Its words line up with the heading's column, 580px wide in the middle. */
-.skink-pane-root .skink-settings-back {
-  position: absolute;
-  inset-block-start: 48px;
-  inset-inline-start: calc(50% - 306px);
-  margin: 0;
-  padding-inline: 16px;
-}
-
-.skink-memories > p {
-  margin: 0;
-  font-size: 14px;
-  line-height: 21px;
-}
-
-.skink-memories > input {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  height: 44px;
-  margin-block: 14px 10px;
-  padding-inline: 16px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--type);
-  box-shadow: inset 0 0 0 1px var(--field-line);
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-}
-
-.skink-memories > input::placeholder {
-  color: var(--quiet);
-  opacity: 1;
-}
-
-.skink-memories ul {
-  margin: 0 -16px;
-  padding: 0;
-  list-style: none;
-}
-
-.skink-pane-root .skink-memories > .skink-plain {
-  margin-inline-start: -16px;
-  padding-inline: 16px;
-}
-
-.skink-memory {
-  margin-block-end: 2px;
-  padding: 9px 16px;
-  border-radius: 7px;
-}
-
-.skink-memory:is(:hover, :focus-within) {
-  background: var(--press);
-}
-
-.skink-memory > p {
-  margin: 0;
-  color: var(--ink);
-  font-size: 14px;
-  line-height: 21px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.skink-memory > textarea {
-  box-sizing: border-box;
-  display: block;
-  width: calc(100% + 16px);
-  margin-inline: -8px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--type);
-  box-shadow: 0 0 0 1px var(--field-line);
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-  line-height: 21px;
-  resize: none;
-  field-sizing: content;
-}
-
-.skink-memory > div {
-  display: flex;
-  align-items: center;
-  height: 18px;
-  font-size: 12px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-
-.skink-memory > div > span {
-  overflow: hidden;
-  margin-inline-end: 8px;
-  text-overflow: ellipsis;
-}
-
-.skink-memory > div > span:empty {
-  margin-inline-end: -8px;
-}
-
-.skink-pane-root .skink-memory .skink-plain {
-  flex: none;
-  height: 18px;
-  padding: 0 8px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-/* Where there's no pointer to bring them out, they're always there. */
-@media (min-width: 900px) and (hover: hover) {
-  .skink-pane-root .skink-memory:not(:hover, :focus-within) .skink-plain {
-    opacity: 0;
-  }
-}
-
-.skink-memory-note:empty {
-  display: none;
-}
-
 @media (max-width: 899px) {
   .skink-settings {
     padding: 64px 20px 72px;
+  }
+
+  .skink-pane-root .skink-settings-back {
+    inset-block-start: 12px;
+  }
+
+  .skink-memories > input {
+    font-size: 16px;
   }
 
   .skink-settings > header {
@@ -2363,40 +2406,8 @@
 
   .skink-settings > header > button {
     position: absolute;
-    inset: 12px 20px auto auto;
-  }
-
-  .skink-pane-root .skink-settings-back {
-    inset-block-start: 12px;
-    inset-inline-start: 4px;
-  }
-
-  .skink-memories > input {
-    font-size: 16px;
-  }
-
-  .skink-memory {
-    padding-block-end: 0;
-  }
-
-  .skink-memory > div {
-    flex-wrap: wrap;
-    align-content: start;
-    height: 44px;
-  }
-
-  .skink-memory > div > span,
-  .skink-memory > div > span:empty {
-    margin-inline-end: auto;
-  }
-
-  .skink-pane-root .skink-memory .skink-plain {
-    height: 44px;
-    padding-inline: 12px;
-  }
-
-  .skink-pane-root .skink-memory .skink-plain:last-child {
-    margin-inline-end: -12px;
+    /* In line with the buttons under it, which stop at the text's edge. */
+    inset: 12px max(20px, (100% - 580px) / 2) auto auto;
   }
 }
 
@@ -2543,6 +2554,12 @@
       box-shadow: inset 0 0 0 2px var(--focus);
     }
 
+    /* Empty, it also has Go's place (64px and the 12px before it), which shows
+       nothing until there's a word: larger text needs it for the hint. */
+    & [data-testid="add"] textarea:placeholder-shown {
+      width: calc(100% + 76px);
+    }
+
     & [data-testid="add"] .skink-main {
       width: 64px;
       height: 44px;
@@ -2556,6 +2573,10 @@
       min-height: 30px;
       margin-block-start: 8px;
       font-size: 13px;
+    }
+
+    & .skink-rows > .skink-may-store {
+      padding-inline: 50px;
     }
 
     & .skink-row-memory {
@@ -2584,7 +2605,7 @@
 
     & .skink-item input[type="checkbox"] {
       left: 17px;
-      top: 10px;
+      top: calc(0.7em - 0.5px);
       width: 20px;
       height: 20px;
     }
@@ -2615,28 +2636,45 @@
       bottom: 14px;
     }
 
+    & .skink-suggestion {
+      font-size: 15px;
+    }
+
     & .skink-suggestion::before {
       left: 17px;
-      top: 10px;
+      top: calc(0.7em + 1.5px);
       width: 20px;
       height: 20px;
     }
 
     & .skink-list .skink-suggestion [data-testid="suggestion-accept"] {
-      min-height: 44px;
-      padding: 9px 0 9px 50px;
+      /* 44px with one line. */
+      padding: 11.5px 0 11.5px 50px;
       font-size: 15px;
       line-height: 21px;
     }
 
     & .skink-list .skink-suggestion [data-testid="suggestion-dismiss"] {
       width: 48px;
-      padding-block-start: 15px;
+      padding-block-start: calc(0.7em + 6.5px);
+    }
+
+    & .skink-list[data-home] .skink-suggestion {
+      font-size: 17px;
+    }
+
+    & .skink-list[data-home] .skink-suggestion::before {
+      top: calc(11em / 17 + 1px);
     }
 
     & .skink-list[data-home] .skink-suggestion [data-testid="suggestion-accept"] {
+      padding-block: 11px;
       font-size: 17px;
       line-height: 22px;
+    }
+
+    & .skink-list[data-home] .skink-suggestion [data-testid="suggestion-dismiss"] {
+      padding-block-start: calc(11em / 17 + 6px);
     }
 
     /* One thing at a time has the whole window; the wide layout's own
@@ -2648,6 +2686,10 @@
     & .skink-list[data-home] .skink-item {
       font-size: 17px;
       line-height: 22px;
+    }
+
+    & .skink-list[data-home] .skink-item input[type="checkbox"] {
+      top: calc(11em / 17 - 1px);
     }
 
     & .skink-list[data-home] .skink-rows {
@@ -2662,8 +2704,16 @@
       padding: 0 var(--side) 16px;
     }
 
-    & :is(.skink-transcript, .skink-permission, .skink-item-head) {
+    & :is(.skink-permission, .skink-item-head) {
       padding-inline: 0;
+    }
+
+    /* Keep the keyboard's ring room (above) in a narrow window too: the
+       conversation's own side padding doesn't give the transcript's own
+       clipping box any slack of its own. */
+    & .skink-transcript {
+      margin-inline: -4px;
+      padding-inline: 4px;
     }
 
     /* Try again is as easy to press as the rest, and its words stay on the
@@ -2748,6 +2798,12 @@
       font-size: 15px;
     }
 
+    /* A question needs the height more: Deny has to be on show. */
+    & .skink-panel-in:has(.skink-permission) .skink-panel-actions [data-testid="to-list"] {
+      flex: 0 1 auto;
+      white-space: normal;
+    }
+
     & .skink-panel-actions {
       flex: none;
       display: flex;
@@ -2756,7 +2812,8 @@
 
       & button {
         min-height: 44px;
-        padding: 0 12px;
+        /* Room above and below when larger text takes two lines. */
+        padding: 8px 12px;
         border-radius: 8px;
         font-size: 15px;
         font-weight: 500;
@@ -2768,6 +2825,11 @@
 
       & button:disabled {
         visibility: hidden;
+      }
+
+      & [data-testid="to-list"] {
+        flex: none;
+        white-space: nowrap;
       }
 
       /* As wide with either of its words, so nothing in the row moves. */
@@ -2826,6 +2888,12 @@
         padding-inline: 12px;
       }
 
+      /* A question can take more of a very small window when the text is
+         large, up to the reply box, so Deny is always on show. */
+      & .skink-panel-in:has(.skink-permission) {
+        max-height: min(max(55vh, 12.5em), 100vh - 24px - 4em);
+      }
+
       & .skink-transcript {
         flex: 0 1 auto;
       }
@@ -2854,13 +2922,13 @@
         flex: 0 1 auto;
         /* 120px, and more with larger text, as far as the panel has room
            under its own buttons. */
-        min-height: min(8em, 55vh - 84px);
+        min-height: min(8em, max(55vh, 12.5em * 13 / 15) - 84px);
         max-height: none;
         margin-block-end: 12px;
       }
 
       & .skink-task-status:has(> :empty, > .skink-visually-hidden) {
-        height: 0;
+        min-height: 0;
       }
 
       & [data-testid="composer"] {
@@ -2878,13 +2946,19 @@
       & [data-testid="composer"] .skink-field {
         min-height: 23px;
         max-height: 115px;
-        margin: 27px 12px 6px;
+        /* The site's line is above it, and grows with the text: 27px. */
+        margin: calc(6px + 21em / 17) 12px 6px;
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
 
       & [data-testid="composer"] .skink-field {
         margin-inline-end: calc(76px + 40em / 17);
+      }
+
+      /* At double size in a 320px window the hint takes three lines. */
+      &[data-bar="up"] .skink-field:has(:placeholder-shown) {
+        max-height: max(115px, 3lh);
       }
 
       & .skink-under-reply {
@@ -2915,8 +2989,9 @@
       }
 
       & [data-testid="composer"] {
+        /* 48px: two lines of 18px, which grow with the text. */
         font-size: 13px;
-        min-height: 48px;
+        min-height: calc(12px + 36em / 13);
         background: transparent;
         box-shadow: none;
       }
@@ -2967,16 +3042,18 @@
 }
 
 [data-bar="away"] .skink-bar-site:has(+ .skink-bar-note:empty) {
-  top: 15px;
+  top: calc(6px + 9em / 13);
 }
 
+/* Under the site's line, which grows with the text: 24px. */
 .skink-bar-note {
-  top: 24px;
+  top: calc(6px + 18em / 15);
   font-family: var(--serif);
   font-size: 15px;
 }
 
 .skink-bar-note[data-news="asks"] {
+  top: calc(6px + 18em / 13);
   font: 600 13px / 18px var(--sans);
   color: var(--needs-you);
 }
