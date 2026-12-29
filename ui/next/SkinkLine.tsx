@@ -204,9 +204,10 @@ export function Spiral({ place, runs, narrow }: {
     measure();
     draw();
     const stop = place.onMove(draw);
-    // It opens for its word.
+    // It opens for its word, and moves when the box it's in changes size.
     const sized = new ResizeObserver(measure);
     sized.observe(button);
+    if (button.offsetParent) sized.observe(button.offsetParent);
     return () => {
       stop();
       sized.disconnect();

@@ -7363,6 +7363,102 @@ class UINext(unittest.TestCase):
         self.assertEqual(offered(), not closed)
         self.quit_app(m)
 
+    def test_a_press_anywhere_in_the_box_is_for_its_text(self):
+        """In What's next? and in the reply, in and beside its lower half. A
+        button still does its own thing, and text can still be selected."""
+        m = self.start_close_page()
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+        self.columns_settled(m)
+        press = lambda kinds, x, y: m.execute_script("""
+            const [kinds, x, y] = arguments;
+            for (const kind of kinds) window.synthesizeMouseEvent(kind, x, y, {button: 0, clickCount: 1}, {});
+        """, [kinds, x, y])
+        def places(box):
+            return m.execute_script("""
+                const form = document.querySelector(`[data-testid=${arguments[0]}]`), f = form.getBoundingClientRect();
+                const b = form.querySelector(".skink-work, button[type=submit]").getBoundingClientRect(), row = (b.top + b.bottom) / 2;
+                return {"left of the button": [b.left - 12, row], "the row's start": [f.left + 14, row],
+                        "the bottom edge": [(f.left + f.right) / 2, f.bottom - 4], "under the button": [(b.left + b.right) / 2, f.bottom - 4]};
+            """, [box])
+        def presses(box):
+            for name, (x, y) in places(box).items():
+                with self.subTest(box=box, place=name):
+                    m.execute_script("document.activeElement?.blur()")
+                    press(["mousemove", "mousedown", "mouseup"], x, y)
+                    self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), f"{box}-input")
+            self.screenshot(m, f"{self._testMethodName}-{box}")
+        presses("composer")
+        # Text is selected by dragging over it, and a press beside it keeps the words.
+        self.real_type(m, "[data-testid=composer-input]", "some words to select")
+        at = m.execute_script("""
+            const r = document.querySelector("[data-testid=composer-input]").getBoundingClientRect();
+            return [r.left + 3, r.top + 10];
+        """)
+        press(["mousemove", "mousedown"], *at)
+        press(["mousemove"], at[0] + 60, at[1])
+        press(["mouseup"], at[0] + 60, at[1])
+        chosen = m.execute_script("const t = document.querySelector('[data-testid=composer-input]'); return t.value.slice(t.selectionStart, t.selectionEnd)")
+        self.assertTrue(chosen and "some words to select".startswith(chosen), chosen)
+        # Send and Stop.
+        self.real_type(m, "[data-testid=composer-input]", Keys.META + "a" if MAC else Keys.CONTROL + "a")
+        self.real_type(m, "[data-testid=composer-input]", "say slow")
+        (self.data_root / "go").unlink()
+        self.real_click(m, "[data-testid=composer] .skink-work")
+        self.wait((self.data_root / "held").exists, "it to be sent")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
+        time.sleep(1)  # a press just after it turns into Stop isn't taken
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to stop")
+        self.real_click(m, "[data-testid=new-task]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')?.checkVisibility()"), "What's next?")
+        self.columns_settled(m)
+        self.real_type(m, "[data-testid=add-input]", "a task")
+        presses("add")
+
+    def test_the_line_stays_round_the_button(self):
+        """The reply's box gets wider or narrower while Skink works: a page
+        closes, one opens, the window changes. The line goes with the button."""
+        m = self.start_close_page()
+        url = m.execute_script("return window.skinkPaneHost.selected().currentURI.spec")
+        self.real_type(m, "[data-testid=composer-input]", f"say [that page]({url})" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text] .skink-link') && !document.querySelector('[data-testid=item-stop]')"), "a link to a page", 20)
+        (self.data_root / "go").unlink()
+        self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
+        self.wait((self.data_root / "held").exists, "the turn to be held")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-work-round path')"), "the line round the button")
+        # How far the line reaches past the button, and the button's place.
+        read = lambda: m.execute_script("""
+            const b = document.querySelector(".skink-work").getBoundingClientRect();
+            const all = [...document.querySelectorAll(".skink-work-round path")].map(p => p.getBoundingClientRect()).filter(r => r.width || r.height);
+            const past = Math.max(...all.map(r => Math.max(b.left - r.left, r.right - b.right, b.top - r.top, r.bottom - b.bottom)));
+            return {past, button: [b.left, b.top, b.right, b.bottom].map(Math.round)};
+        """)
+        def settled(what):
+            self.columns_settled(m)
+            time.sleep(1)
+            for _ in range(8):  # as it goes round
+                got = read()
+                if got["past"] > 8:
+                    self.screenshot(m, f"{self._testMethodName}-{what}")
+                    self.fail(f"{what}: the line is {got['past']:.0f} px off the button")
+                time.sleep(0.2)
+            self.screenshot(m, f"{self._testMethodName}-{what}")
+            return got["button"]
+        places = [settled("page")]
+        with self.subTest("the page closes"):
+            self.real_click(m, "[data-testid=close-page]")
+            self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
+            places.append(settled("closed"))
+        with self.subTest("the window gets narrower"):
+            m.set_window_rect(width=1000, height=700)
+            places.append(settled("resized"))
+        with self.subTest("a page opens"):
+            self.real_click(m, "[data-testid=turn-text] .skink-link")
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().length"), "a page", 10)
+            places.append(settled("opened"))
+        self.assertEqual(len({place[0] for place in places}), 4, f"the button has to move: {places}")
+
     def test_close_page_key(self):
         m = self.start_close_page()
         self.real_type(m, "[data-testid=composer-input]", Keys.CONTROL + (Keys.META if MAC else Keys.ALT) + "w")
