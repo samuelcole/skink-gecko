@@ -781,6 +781,9 @@ export function connect(window) {
     record.opened = true;
     try {
       const pane = ensurePane(session), { browser: page } = pane;
+      // Neither the address nor the page it opens is known to predate
+      // typing in the old pane. Restore it for viewing, not for learning.
+      pane.episodeEdited(null);
       // A public name may lead here by now, whoever gave it.
       const { localAddresses } = SkinkAgent;
       localAddresses.opening(page, url.href, localAddresses.onlyLocal(Services.io.newURI(url.href)));

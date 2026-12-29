@@ -123,21 +123,23 @@ export class SkinkPageChild extends JSWindowActorChild {
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
+  #personEdited = false;
   #noteEdit = event => {
     if (!event.isTrusted) return;
     this.#changed = true;
-    if (event.type === "input" && this.#episode) {
-      if (this.#acting) this.#episode.typed.delete(event.target);
-      else {
-        this.#episode.typed.add(event.target);
-        // Even a field we never describe can be echoed on the next page.
-        // Signal the first edit, not its value, before blur or navigation.
-        if (!this.#episode.edited) {
-          this.#episode.edited = true;
-          this.sendAsyncMessage("Skink:EpisodeEdited", {episode: this.#episode.id});
-        }
-      }
+    if (this.#acting) {
+      this.#episode?.typed.delete(event.target);
+      return;
     }
+    if (this.browsingContext.usePrivateBrowsing !== false) return;
+    // An edit in a frame or before observation starts can surface on a
+    // later page. Invalidate future runs once per document, without any
+    // field data. Only an already armed run can keep its frozen names.
+    if (!this.#personEdited && event.type !== "submit") {
+      this.#personEdited = true;
+      this.sendAsyncMessage("Skink:EpisodeEdited", {episode: this.#episode?.id ?? null});
+    }
+    if (event.type === "input") this.#episode?.typed.add(event.target);
   };
   get #edited() {
     if (this.#changed) return true;
@@ -150,7 +152,7 @@ export class SkinkPageChild extends JSWindowActorChild {
   #episode = null;
   #names = new WeakMap();
   #beginEpisode(id) {
-    if (this.browsingContext.usePrivateBrowsing !== false || this.browsingContext.parent) return;
+    if (this.#personEdited || this.browsingContext.usePrivateBrowsing !== false || this.browsingContext.parent) return;
     const {resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     if (!this.#changed) {
       for (const el of this.document.querySelectorAll("input,button,a[href]")) {

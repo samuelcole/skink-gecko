@@ -90,7 +90,7 @@ export class SkinkPageParent extends JSWindowActorParent {
     if (name === "Skink:EpisodeEdited") {
       // Navigation can already have replaced the sender. A late edit may
       // disable observation in this pane, never add a step to the new page.
-      browser.skinkChat?.episodeEdited?.(data.episode);
+      if (browser.browsingContext?.usePrivateBrowsing === false) browser.skinkChat?.episodeEdited?.(data?.episode);
       return;
     }
     if (name === "Skink:Observed") {
