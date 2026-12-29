@@ -7579,7 +7579,7 @@ class UINext(unittest.TestCase):
         """A page its task opened again without being looked at can still be put away when memory is short."""
         m = self.close_with_save_errors(99)
         items = lambda: json.loads((self.data_root / "items.json").read_text())
-        url = items()[0]["page"]
+        url = self.two_pages() + "/a.html"  # a page with a box to type in is never put away
         (self.data_root / "go").unlink()
         self.real_type(m, "[data-testid=composer-input]", "later " + url + Keys.ENTER)
         self.wait(lambda: (self.data_root / "held").exists(), "a message to stop", 20)
