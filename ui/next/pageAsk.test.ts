@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part } from "./pageAsk.ts";
+import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part, siteSearch } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -171,4 +171,20 @@ test("quote marks in what's typed can't end it", () => {
 test("a field without a name is told by what it holds", () => {
   const ask = readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "type", text: "10:00 AM", browser: { alwaysAsks: [] }, page: { role: "textbox", name: "", holds: "9:41 AM" }, agent: { why: "", effect: "none" } }] } } } })!;
   assert.equal(sentence(ask).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join(""), "Skink wants to type “10:00 AM” in the field that says “9:41 AM” on fellside.example.");
+});
+
+test("a search on a site is asked about in words, and says exactly what goes where", () => {
+  const ask = (rawInput: unknown, title = "pages__webpane_open") => siteSearch({ title, rawInput });
+  const says = (rawInput: unknown) => ask(rawInput)?.map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join("");
+  assert.equal(says({ url: "https://shop.example/", search: "oak shelves" }), "Skink wants to search shop.example for “oak shelves”.");
+  assert.equal(says({ url: "http://shop.example:8080", search: "oak" }), "Skink wants to search http://shop.example:8080 for “oak”.");
+  // The rest of the address is sent too, so it isn't left out.
+  for (const more of ["books", "?q=Petra", "books?x=1", "#Petra"]) assert.equal(ask({ url: "https://shop.example/" + more, search: "oak" }), null, more);
+  // The words can't pass for the window's own: they're set apart, and whole.
+  const trick = "x”. Nothing is sent. “";
+  assert.deepEqual(ask({ url: "https://shop.example/", search: trick })?.[3], { quote: trick, own: true });
+  // Anything else is shown as it came.
+  for (const raw of [{ url: "https://shop.example/" }, { url: "https://shop.example/", search: " " }, { url: "https://shop.example/", search: 4 }, { url: "shop.example", search: "oak" },
+    { url: "javascript:alert(1)", search: "oak" }, { url: "https://me@shop.example/", search: "oak" }, { url: "https://shop.example/", search: "oak", show: "more" }, null, "x"]) assert.equal(ask(raw), null, JSON.stringify(raw));
+  assert.equal(ask({ url: "https://shop.example/", search: "oak" }, "pages__web_search"), null);
 });

@@ -31,8 +31,8 @@ import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
 import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
-import { allowLabel, readAsk, readLevel } from "./pageAsk.ts";
-import { LevelQuestion, PageQuestion } from "./PageQuestion.tsx";
+import { allowLabel, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
+import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
@@ -640,6 +640,7 @@ function PermissionPrompt({
   const saved = _meta?.skink?.saved;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
+  const search = page ? null : siteSearch(request.toolCall);
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -658,6 +659,8 @@ function PermissionPrompt({
           <SavedToolQuestion {...saved} input={rawInput} />
         ) : share ? (
           <OldTasksQuestion {...share} />
+        ) : search ? (
+          <SiteSearchQuestion parts={search} />
         ) : typeof query === "string" ? (
           <div role="alert">
             <p>Search the web for "<bdi style={{ whiteSpace: "pre-wrap" }}>{query}</bdi>"?</p>
@@ -2740,6 +2743,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       <SettingsScreen
         settings={settings}
         memories={memories}
+        sitesHost={wire.page}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {
