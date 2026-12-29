@@ -13,7 +13,7 @@ function check(ok) {
 }
 
 export const OTARI_PREF = "skink.otari.providers";
-const GATEWAY_PREF = "skink.agent.gateway";
+export const GATEWAY_PREF = "skink.agent.gateway";
 
 // Read the encrypted records owned by the Otari sign-in service.
 export function savedGateways() {
