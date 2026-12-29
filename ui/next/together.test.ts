@@ -114,6 +114,28 @@ test("choosing this computer withdraws the fifth task waiting online", async () 
   for (let i = 1; i <= 4; ++i) end(`s${i}`);
 });
 
+test("choosing this computer leaves a task that waits for the person's answer", async () => {
+  const { list, tell, slow, cancelled, end } = agent(["a", "b"]);
+  slow.places = 0;
+  list.ai = "Otari";
+  await list.start();
+  void list.run("i1");
+  void list.run("i2");
+  await settle();
+  // The browser asks about the first before the agent has it. Only the person
+  // can say no to that, and backing out of the choice changes nothing.
+  list.asks(["s1"]);
+  list.settingUp("local");
+  await settle();
+  assert.deepEqual(cancelled, ["s2"]);
+  list.stayed();
+  await settle();
+  assert.equal(list.getSnapshot().items!.find(item => item.identifier === "i1")!.status, "waiting");
+  assert.deepEqual(cancelled, ["s2"]);
+  tell("s1", "running");
+  end("s1");
+});
+
 test("choosing this computer again leaves what waits for its AI", async () => {
   for (const before of ["On this Mac", "Otari"]) {
     const { list, slow, cancelled, end } = agent(["a", "b"]);

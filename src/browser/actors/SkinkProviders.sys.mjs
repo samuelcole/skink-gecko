@@ -487,15 +487,16 @@ export function saveChatRoute(session, route, byDefault = false) {
 
 // Asks before this conversation's earlier messages go to `route`. The local
 // model needs no yes: they stay on this computer. `ask` shows the question
-// and answers true only for a yes to this very one.
-export async function agreeToShare(ask, session, route, byDefault = false) {
+// and answers true only for a yes to this very one. `named`: that yes is enough
+// for this conversation, also if another AI was chosen for the rest meanwhile.
+export async function agreeToShare(ask, session, route, byDefault = false, named = false) {
   if (route.provider !== "Local") {
     const chosen = agreedToUse(route);
     if (await ask(session, route) !== true) return false;
     // Another provider can be chosen, or the sign-in replaced, while the
     // question is open, here or in another window.
     check(sameAccount(await onlineRoute(route), route));
-    if (chosen && !agreedToUse(route)) return false;
+    if (!named && chosen && !agreedToUse(route)) return false;
   }
   saveChatRoute(session, route, byDefault);
   return true;

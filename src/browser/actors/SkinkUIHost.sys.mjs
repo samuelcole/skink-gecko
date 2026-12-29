@@ -78,6 +78,7 @@ function memoryDownload() {
 
 // The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
+const LEAVE = "skink-leave-";
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -508,7 +509,11 @@ export function connect(window) {
   // What each of the shell's choices of model means, by the number the shell
   // gave it. The one an agent started with has its channel's, negated. A task
   // can outlive its agent, so these do too.
-  const routes = new Map();
+  const routes = new Map([[0, LOCAL_ROUTE]]); // 0: see leaveDefault()
+  // Every online account the live agent has had, by `lentKey`: its route, and
+  // the address the agent knows it by.
+  const lent = new Map();
+  const lentKey = route => JSON.stringify([route.provider, route.account, route.provider === "Otari" ? route.destination : ""]);
   const removals = new Map(); // id of a request to remove an item -> its session
   const fresh = new Set(); // sessions made here that no model has seen yet
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
@@ -1735,6 +1740,7 @@ export function connect(window) {
     removals.clear();
     fresh.clear(); // an unanswered first message may have been seen
     agentRoute = defaultRoute = null;
+    lent.clear();
     chatGPT = new Map();
     chatGPTStarting = new Map();
     chatGPTRoutes = new Map();
@@ -1780,6 +1786,10 @@ export function connect(window) {
           }
           if (parsed.method === undefined) {
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
+            if (typeof parsed.id === "string" && parsed.id.startsWith(LEAVE)) {
+              if (parsed.error) closeAgent(); // it may still have the account
+              return;
+            }
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -1830,6 +1840,9 @@ export function connect(window) {
               void continueHere(turn, procRef);
               return;
             }
+            const { left } = turn;
+            // One account was refused, so what else runs on it ends too.
+            if (several && !left && parsed.error?.data?.reason === "key_refused") endAccount(turn.route, "refused", turn);
             // The person can change the default before this answer arrives.
             if (["key_refused", "model_refused", "limit_reached"].includes(parsed.error?.data?.reason)) {
               const data = parsed.error.data;
@@ -1851,6 +1864,8 @@ export function connect(window) {
             if (parsed.result?._meta?.skink?.notSent ||
                 (turn.withdrawn && !turn.began && parsed.result?.stopReason === "cancelled")) {
               text = JSON.stringify({ jsonrpc: "2.0", id: parsed.id, ...notSent("Not sent. Choose another AI, then send it again.") });
+            } else if (left && (parsed.error || parsed.result?.stopReason === "cancelled")) {
+              text = JSON.stringify({ jsonrpc: "2.0", id: parsed.id, ...leftWords(turn) });
             }
           } else if (parsed.method === undefined && pendingRegistries.has(parsed.id)) {
             const record = pendingRegistries.get(parsed.id);
@@ -1983,7 +1998,11 @@ export function connect(window) {
     // place, and that one may be answering.
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     check((await ChatGPT.accounts()).some(one => one.active && one.id === account) && proc === liveProc);
-    for (const id of chatGPT.keys()) if (id !== account) endChatGPT(id);
+    for (const id of chatGPT.keys()) {
+      if (id === account) continue;
+      if (several) endAccount({ provider: "ChatGPT", account: id }, "changed");
+      else endChatGPT(id);
+    }
     if (!chatGPT.has(account)) {
       const startings = chatGPTStarting;
       if (!startings.has(account)) {
@@ -2006,6 +2025,55 @@ export function connect(window) {
   function endChatGPT(account) {
     chatGPTRoutes.delete(account);
     chatGPT.get(account)?.revoke();
+  }
+
+  // Several tasks: signed out of an account, or its sign-in was replaced or
+  // refused. Only what uses it ends, at once: its tasks, its questions, and what
+  // the agent hadn't asked it yet. The agent and the other tasks go on.
+  // `why`: "gone", "refused" or "changed". `except`: a turn that's over.
+  function endAccount(route, why, except = null) {
+    endQuestions(asked => sameAccount(asked, route));
+    for (const turn of turns.values()) {
+      if (turn === except || !sameAccount(turn.route, route) || !turn.sent || turn.left || turn.stopping || turn.withdrawn) continue;
+      turn.left = why;
+      turn.stopping = true;
+      stopActing(turn.session);
+      showAsked(turn.session);
+    }
+    // It's made anew if the same account is used again.
+    if (sameAccount(agentRoute, route)) agentRoute = null;
+    const known = lent.get(lentKey(route));
+    if (known && proc) {
+      lent.delete(lentKey(route));
+      const liveProc = proc;
+      liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: LEAVE + Services.uuid.generateUUID(), method: "_skink/leave",
+        params: { api: known.api, account: route.account } }) + "\n").catch(() => {
+        if (proc === liveProc) closeAgent();
+      });
+    }
+    if (route.provider === "ChatGPT") endChatGPT(route.account);
+  }
+
+  // What a task that ended with its account says.
+  function leftWords({ left, route }) {
+    const { provider } = route;
+    if (left === "changed") {
+      return { error: { code: -32603, message: `Stopped, because your ${provider} sign-in changed. Send your message again.`, data: { reason: "signed_out", provider } } };
+    }
+    return { error: { code: -32603, message: provider + " needs you to sign in again.", data: { reason: "key_refused", provider,
+      ...(provider === "Otari" && { otariOrigin: otariSignInAddress(URL.parse(route.destination)) }) } } };
+  }
+
+  // The AI for new messages went with its account, and the agent goes on. They
+  // stay on this computer until the person chooses, and the window asks.
+  async function leaveDefault() {
+    const { provider, destination } = defaultRoute;
+    const liveProc = proc;
+    defaultRoute = LOCAL_ROUTE;
+    const at = signingOut ? null : { place: provider === "Otari" ? "otari" : "chatgpt",
+      server: provider === "Otari" ? otariSignInAddress(URL.parse(destination)) ?? "" : null };
+    const missing = !await IOUtils.exists((agentRoute?.provider === "Local" && ownModel) || modelPath()).catch(() => false);
+    if (proc === liveProc && defaultRoute === LOCAL_ROUTE) emit({ pane: "aiLeft", args: [missing, at] });
   }
 
   function closeWith(service, liveProc) {
@@ -2056,23 +2124,24 @@ export function connect(window) {
   let lastQuestion = 0;
 
   // Asks in the conversation, and waits. Only an answer to this question's own
-  // number can be a yes. Stop, another one in its conversation, choosing where Skink's AI runs,
-  // the agent stopping and the window closing are all a no.
+  // number can be a yes. Stop, another one in its conversation, signing out of the
+  // AI it names, the agent stopping and the window closing are all a no. So is
+  // choosing where Skink's AI runs, unless there can be several tasks.
   // `instead` asks something else in the same place: whether to use an AI that
   // may store what it's sent.
-  function askToShare(session, { provider }, instead, custom = false) {
+  function askToShare(session, route, instead, custom = false) {
     if (several) endQuestion(session, false);
     else endQuestions();
     // Stopped while its route was looked up: there's nothing left to ask about.
     if (turns.get(session)?.cancelled) return false;
     const { promise, resolve } = Promise.withResolvers();
-    questions.set(session, { id: ++lastQuestion, session, provider, ...(instead && { instead, custom }), resolve });
+    questions.set(session, { id: ++lastQuestion, session, provider: route.provider, route, ...(instead && { instead, custom }), resolve });
     tellQuestions();
     return promise;
   }
 
   function tellQuestions() {
-    emit({ pane: "shareQuestion", args: [[...questions.values()].map(({ resolve, ...asked }) => asked)] });
+    emit({ pane: "shareQuestion", args: [[...questions.values()].map(({ resolve, route, ...asked }) => asked)] });
   }
 
   function endQuestion(session, yes) {
@@ -2080,13 +2149,22 @@ export function connect(window) {
     if (!question) return;
     questions.delete(session);
     tellQuestions();
+    const turn = turns.get(session);
+    // With several tasks, another AI can be chosen while this is open. The yes
+    // is for this task and the AI it named, whichever is chosen by then.
+    if (several && yes && turn) {
+      turn.named = true;
+      turn.byDefault = false;
+    }
     question.resolve(yes);
   }
 
-  // A no to all of them.
-  function endQuestions() {
-    for (const session of [...questions.keys()]) endQuestion(session, false);
+  // A no to all of them, or to those `about` an AI.
+  function endQuestions(about = () => true) {
+    for (const [session, { route }] of [...questions]) if (about(route)) endQuestion(session, false);
   }
+
+  const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault, several);
 
   // The route this conversation's next message takes, asking first if it was
   // switched online without a yes here, the sign-in has changed since, or
@@ -2116,14 +2194,14 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      if (!same && !await agreeToShare(askToShare, session, route, true)) throw new Told(notShared(route));
+      if (!same && !await agree(session, route, true)) throw new Told(notShared(route));
       current();
       return route;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    if ((!record.agreed || !sameAccount(record.route, route)) && !await agreeToShare(askToShare, session, route)) {
+    if ((!record.agreed || !sameAccount(record.route, route)) && !await agree(session, route)) {
       throw new Told(notShared(route));
     }
     current();
@@ -2156,7 +2234,7 @@ export function connect(window) {
     try {
       const { route, byDefault } = mine;
       if (route.provider !== "Local" && !sameAccount(await onlineRoute(route), route)) return false;
-      return proc === liveProc && running(mine) && mine.sent && !mine.withdrawn &&
+      return proc === liveProc && running(mine) && mine.sent && !mine.withdrawn && !mine.left &&
         (route.provider === "Local" || !byDefault || !!agreedToUse(route)) &&
         stillApproved(mine) && (mine.began = true);
     } catch {
@@ -2171,7 +2249,7 @@ export function connect(window) {
     await null; // the question waits for an answer, and this was called from the agent's reader
     let error = null;
     try {
-      if (!await agreeToShare(askToShare, mine.session, mine.route, true)) error = notShared(mine.route);
+      if (!await agree(mine.session, mine.route, true)) error = notShared(mine.route);
     } catch {
       error = "Not sent. Could not use " + mine.route.provider + ". Check your sign-in.";
     }
@@ -2232,7 +2310,7 @@ export function connect(window) {
         useModelAnyway(route);
         showPick();
       }
-      mine.byDefault = !record || record.byDefault;
+      mine.byDefault = !mine.named && (!record || record.byDefault);
       if (mine.recorded) params._meta.skinkShare = true;
       if (!sameAccount(route, agentRoute) || (route.provider === "Otari" && route.model !== agentRoute.model) ||
           route.provider === "ChatGPT") {
@@ -2244,12 +2322,14 @@ export function connect(window) {
         } else if (route.provider === "Otari") {
           const { destination: api, model } = route;
           params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
+          lent.set(lentKey(route), { route, api });
         } else {
           const service = await chatGPTFor(route.account, liveProc);
           current();
           // Its key says which model, and which turn.
           params.route = service.forTurn(mine);
           mine.key = params.route.key;
+          lent.set(lentKey(route), { route, api: params.route.api });
         }
       }
       current();
@@ -2292,6 +2372,11 @@ export function connect(window) {
       endTurn(mine);
       return refuse("Not sent. Choose another AI, then send it again.");
     }
+    // Its account was left while its page was read: the key in it is the old one.
+    if (several && params.route?.key && !lent.has(lentKey(mine.route))) {
+      endTurn(mine);
+      return refuse("Not sent. Your " + mine.route.provider + " sign-in changed. Send it again.");
+    }
     mine.sent = true;
     if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };
@@ -2318,7 +2403,7 @@ export function connect(window) {
       if (!agreedToUse(route)) return null;
       saveChatRoute(session, route);
     }
-    else if (!await agreeToShare(askToShare, session, route)) return null;
+    else if (!await agree(session, route)) return null;
     return route.provider + " · " + route.name;
   }
 
@@ -2333,7 +2418,7 @@ export function connect(window) {
   // A sign-in that was removed or replaced stops at once: the yes was for
   // the old one.
   const watchSignIns = {
-    observe() {
+    observe(_subject, topic) {
       for (const session of registries.keys()) offerTools(session);
       const valid = route => {
         if (route?.provider !== "Otari") return true;
@@ -2343,6 +2428,15 @@ export function connect(window) {
           return false;
         }
       };
+      if (several && proc && topic !== "started") {
+        for (const { route } of [...lent.values()]) {
+          if (valid(route)) continue;
+          endAccount(route, savedGateways().has(route.destination) ? "changed" : "gone");
+        }
+        endQuestions(route => !valid(route));
+        if (!valid(defaultRoute)) void leaveDefault();
+        return;
+      }
       if (!valid(defaultRoute) || !turns.values().every(turn => valid(turn.route))) closeAgent();
     },
   };
@@ -2527,7 +2621,7 @@ export function connect(window) {
 
   // Uses `route` from the next message on, once the person agrees.
   function useByDefault(route, pref) {
-    endQuestions(); // it was about the one chosen before
+    if (!several) endQuestions(); // it was about the one chosen before
     // Without an agent, the next "open" starts one with it.
     if (proc) defaultRoute = route;
     routes.set(modelJob.number, route);
@@ -2692,8 +2786,9 @@ export function connect(window) {
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
   async function choose(place, address, number, anyway) {
     // At once, not when the choice is complete: a download or a sign-in takes a
-    // while, and a yes meanwhile would still go to the AI being left.
-    endQuestions();
+    // while, and a yes meanwhile would still go to the AI being left. With
+    // several tasks that's what each question says, so they stay.
+    if (!several) endQuestions();
     // A cancelled one may still be closing its file or its sign-in.
     while (modelJob?.cancelled || signingOut) await (signingOut ?? modelJob.ended).promise;
     check(!modelJob);
@@ -2749,12 +2844,14 @@ export function connect(window) {
   let signingOut = null;
   async function signOut(provider, id) {
     check(!modelJob && !signingOut);
-    endQuestions(); // at once: the provider can take a while to answer
+    // At once: the provider can take a while to answer.
+    endQuestions(route => !several || (route.provider === provider && (provider === "Otari" ? route.destination : route.account) === id));
     const ended = signingOut = Promise.withResolvers();
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
     const leaving = { account: id };
     try {
       if (provider === "ChatGPT") ChatGPT.leaving.add(leaving); // before anything is waited for
+      if (several && provider === "ChatGPT") endAccount({ provider, account: id }, "gone");
       return await endSignIn(provider, id);
     } finally {
       ChatGPT.leaving.delete(leaving);
@@ -2784,14 +2881,17 @@ export function connect(window) {
       if (outcome === "none") outcome = "gone";
     } else if (account) {
       outcome = await ChatGPT.signOut(id) ? "revoked" : "unrevoked";
-      endChatGPT(id); // the agent goes on if another provider is the one in use
+      // The agent goes on if another provider is the one in use.
+      if (several) endAccount({ provider, account: id }, "gone");
+      else endChatGPT(id);
     }
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {
       // Or the next agent would only say that it can't open it.
       Services.prefs.clearUserPref("skink.agent.model");
-      closeAgent(); // Otari's has closed by now: watchSignIns
+      if (!several) closeAgent(); // Otari's has closed by now: watchSignIns
+      else if (proc && defaultRoute?.provider === provider) await leaveDefault();
     }
     return { outcome, lost };
   }
@@ -2952,7 +3052,9 @@ export function connect(window) {
           if (waiting.provider === "ChatGPT" && !waiting.model && sameAccount(waiting, defaultRoute)) routes.set(number, defaultRoute);
         }
         if (started.service) chatGPT.set(started.service.account, started.service);
-        watchSignIns.observe(); // it may have changed while the agent was starting
+        if (started.route.provider === "Otari") lent.set(lentKey(started.route), { route: started.route, api: started.route.destination });
+        else if (started.service) lent.set(lentKey(started.route), { route: started.route, api: started.service.gateway.api });
+        watchSignIns.observe(null, "started"); // it may have changed while the agent was starting
         if (proc !== liveProc) return;
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);

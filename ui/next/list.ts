@@ -371,8 +371,11 @@ export class TaskList {
     if (place === "local") {
       for (const entry of this.#inLine()) entry.choice = NEXT_AI;
       // With several tasks the agent also has a queue. Withdraw its waiting
-      // prompts without taking back follow-ups now meant for this computer.
-      if (this.#state.together) for (const [id, choice] of [...this.#awaitingStart]) if (!this.#localChoices.has(choice)) this.#cancelTurn(id);
+      // prompts without taking back follow-ups now meant for this computer. One
+      // that waits for the person's yes names its AI, so it stays.
+      if (this.#state.together) for (const [id, choice] of [...this.#awaitingStart]) {
+        if (!this.#localChoices.has(choice) && !this.#asks.has(this.#item(id)?.sessionId ?? "")) this.#cancelTurn(id);
+      }
     }
     // Why the last try failed is old news.
     const runErrors = { ...this.#state.runErrors };
@@ -856,6 +859,14 @@ export class TaskList {
   /** Has Skink say something about the page that's open, and only read it. */
   look(id: string): Promise<Sent> {
     return this.run(id, LOOK);
+  }
+
+  /** The AI for new messages was signed out of. They go to this computer's, the
+   * choice 0, or wait for one if it has none. What was sent already doesn't move. */
+  left(missing: boolean): void {
+    this.#choice = 0;
+    this.#localChoices.add(0);
+    this.setModelState(missing ? "failed" : "ready", missing ? "model_missing" : undefined);
   }
 
   /** Another model was chosen. What was sent with none to use was waiting for

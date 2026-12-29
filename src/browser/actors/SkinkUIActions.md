@@ -75,7 +75,7 @@ the old UI doesn't have:
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
-| `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed (with several tasks it goes on: see "Leaving an account"). Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
 | `settings.sites` | `after` (last origin, or `null`) | `{sites, more} \| null` | Sites with saved notes, even if learning is off. Each row has only the HTTPS origin and whether a search is known. `null` while the agent is starting. |
 | `settings.removeSite` | `origin` | nothing | Remove the agent’s saved notes for that exact origin. Already absent counts as success. Neither action is available to a page or model. |
 | `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
@@ -237,7 +237,10 @@ window only shows the question, and never as a system dialog. There are two:
   they then fail), `close`, another question and the window closing are all a no. For a reply written instead, the window sends
   the no. The host pushes the list again once it's over. With
   `skink.tasks.several` on, `session/cancel` and another question end only the
-  one in their own conversation. After the
+  one in their own conversation, `chooseProvider` ends none, and
+  `settings.signOut` ends only those about the account it names. A yes is then
+  for that conversation's message and the AI its question named, even if another
+  AI has been chosen since. After the
   yes, the sign-in is checked again, and so is the provider's own yes if it
   had one when the question came. A choice made after
   that counts from the next message. A message that never reached the agent is
@@ -466,6 +469,17 @@ session-prefixed.
 | `send` | `channel`, `text` (one ACP JSON-RPC request, as a JSON string) | — | |
 | `close` | `channel` | — | Only if `channel` is the currently open one. |
 
+## Leaving an account
+
+With `skink.tasks.several` on, signing out of an account, or its sign-in being
+replaced or refused, ends only what uses it (`endAccount`): its running tasks,
+which say why, and the open questions about it. The agent is sent
+`_skink/leave` (`{api, account}`, no key), which also drops what that account's
+AI hadn't been asked to save yet. Other tasks and the agent go on. If the agent
+can't do it, it's closed. If the account was the AI for new messages, those stay
+on this computer and the window asks where Skink's AI should run. With the
+setting off, the agent is closed as before.
+
 ## Pushed events
 
 Each is `{pane, args}` on `SkinkResponse`, except the agent socket, which
@@ -479,6 +493,7 @@ is `{channel, type, text}`.
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over; optional `instead` gives a storage warning in its place (`custom` for a custom server). New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
+| `aiLeft` | `[missing, at]` | With several tasks, the AI for new messages was signed out of. They stay on this computer; `missing` says it has no AI. `at` (`{place, server}`) is where to ask the person to sign in again, or null if Settings asks (new UI only). |
 | `modelRenewed` | `[warning]` | The automatic pick or its storage warning changed. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memorySaveFailed` | `[]` | A message was lost to memory. New UI only. |

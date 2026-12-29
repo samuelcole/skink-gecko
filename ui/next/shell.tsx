@@ -192,8 +192,20 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     heldRef.current.push(...list.release());
     setBoots(count => count + 1);
   };
+  // Set when the AI in use was signed out of during a change to another. Only if
+  // that comes to nothing does it matter.
+  const leftRef = useRef<boolean | null>(null);
+  const leave = (missing: boolean) => {
+    leftRef.current = null;
+    chosenRef.current = true;
+    listRef.current?.left(missing);
+    setMissing(missing);
+    setStorageWarning(null);
+    nameModel();
+  };
   const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
   const [choice] = useState(() => modelChoice(wire, number => {
+    leftRef.current = null;
     chosenRef.current = true;
     listRef.current?.chose(number);
     setMissing(false);
@@ -207,7 +219,10 @@ function useShell(wire: SkinkWireClient, cwd: string) {
       setTries(0);
       setBoots(count => count + 1);
     }
-  }, () => (listRef.current ?? closedRef.current)?.stayed()));
+  }, () => {
+    (listRef.current ?? closedRef.current)?.stayed();
+    if (leftRef.current !== null) leave(leftRef.current);
+  }));
   useEffect(() => {
     const host = paneHost();
     if (!host) return;
@@ -227,6 +242,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     isDefaultBrowser: () => wire.page.isDefaultBrowser(),
     makeDefaultBrowser: () => wire.page.makeDefaultBrowser(),
     lost() {
+      if (listRef.current?.getSnapshot().together) return; // the agent goes on: see onAiLeft
       // The list still works without an AI, so an agent starts for it.
       setModel("");
       setStorageWarning(null);
@@ -245,6 +261,15 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     setStorageWarning(warning);
     nameModel();
   }), []);
+  useEffect(() => wire.providers.onAiLeft((missing, at) => {
+    const { asking, working } = choice.getSnapshot();
+    if (working) {
+      leftRef.current = missing;
+      return;
+    }
+    leave(missing);
+    if (at && !asking) choice.change(at);
+  }), [wire, choice]);
   useEffect(() => wire.app.onSetView(view => {
     if (view === "settings" && !choice.getSnapshot().asking) settings.open();
   }), [wire, choice, settings]);
