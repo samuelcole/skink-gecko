@@ -166,10 +166,12 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
 
 // The sites the person visits, behind skink.ui.visits. A visit counts once a
 // page they opened, or used by hand, has been in front for 30 seconds. It's
-// remembered only while the browser's own history has it, so a private window,
-// a page that failed and a history that's switched off leave nothing, nor does a
-// page opened before memory was on and working, however long it stays, and
-// clearing the history clears these too.
+// remembered only while the browser's own history has it, so a private window, a
+// page that never loaded and a history that's switched off leave nothing, nor does
+// a page opened before memory was on and working, however long it stays, and
+// clearing the history clears these too. The history also keeps an error page
+// that a site sent. Only a site's first visit of a day is kept: if the person
+// deletes that one from the history, a later one that day goes from here too.
 //
 // ask(params) asks the agent (skink/visits), and gives null if it can't answer.
 // watching() is since when memory has been on and working, or 0. Returns what
