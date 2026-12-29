@@ -24,7 +24,12 @@ AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
     if method == "_skink/memory":
         if os.path.exists(data + '/offline'):
             out(id=m['id'], error={'code': -32603, 'message': 'offline'})
-        elif not os.path.exists(data + '/pending'):
+        elif os.path.exists(data + '/pending'):
+            def ready(request):
+                while os.path.exists(data + '/pending'): time.sleep(.05)
+                out(id=request, result={})
+            threading.Thread(target=ready, args=(m['id'],), daemon=True).start()
+        else:
             out(id=m["id"], result={})
         continue
     if method == "skink/site-episode":
@@ -48,17 +53,24 @@ class Episodes(UISearches):
             const resolves = local.resolvesHere.bind(local);
             local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
 
-    def shop(self, memory='installed', enabled=True):
+    def shop(self, memory='installed', enabled=True, start='/', framed=False, restored=False):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
             <label>Password <input type=password id=secret name=p></label><button id=login>Sign in</button>
           </form><form autocomplete=off onsubmit="event.preventDefault(); document.title='Results'">
           <label>Search <input id=box name=q type=search></label><button id=go>Search</button>
           </form><script>history.replaceState(null, '', '/books.html?q=old#ignored')</script>'''
+        if framed:
+            form = '''<iframe id=frame srcdoc='<form><label>Search <input id=box type=search></label>
+                <button id=go>Search</button></form>'></iframe>'''
         self.enterContext(mock.patch.dict(SITES, books=(form, None)))
         self.origin = 'https://books.example'
         self.words = 'quillfeather'
-        m = self.run_app(True, agent=AGENT, memory='stand-in', files={memory: True}, extra_prefs={
+        files = {memory: True}
+        if restored:
+            files['items.json'] = [dict(identifier='saved', sessionId='s1', text='Bookshop',
+                created_at='', updated_at='', state='open', status='idle', result='Opened', page=self.origin + start)]
+        m = self.run_app(True, agent=AGENT, memory='stand-in', files=files, extra_prefs={
             **self.shop_prefs(), 'skink.ui.siteEpisodes': enabled, 'skink.ui.siteGuides': True,
             'skink.ui.siteLearning': True,
             'skink.test.episodeIdleMs': 300,
@@ -66,8 +78,12 @@ class Episodes(UISearches):
         self.public_shop(m)
         self.wait_agent_ready(m)
         self.wait_memory(m, {'offline': 'start', 'pending': 'checking'}.get(memory, 'installed'))
-        self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + '/'}]], same_task=False)
-        self.wait(lambda: self.title(m) == 'front', 'the bookshop')
+        if restored:
+            self.wait(lambda: len(self.rows(m)) == 1, 'the saved task')
+            self.real_click(m, '[data-testid=item] [data-testid=item-open]')
+        else:
+            self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + start}]], same_task=False)
+        self.wait(lambda: self.title(m) == ('front' if start == '/' else 'answer'), 'the bookshop')
         m.execute_script('''
           const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
           window.messages = [];
@@ -171,20 +187,25 @@ class Episodes(UISearches):
             one, = workflows()
             self.assertTrue(one['x-skink']['browsed'])
 
-    def check_echo(self, navigate):
+    def check_echo(self, navigate, *, start='/', framed=False, pending=False, restored=False):
         original = Shops.do_GET
 
         def get(handler):
             if handler.path == '/quillfeather':
                 handler.answer(200, '''<button id=next onclick="this.textContent='Advanced'">Clear quillfeather</button>''')
+            elif handler.path == '/item/12':
+                handler.answer(200, '<form><label>Search <input id=box type=search></label><button id=go>Search</button></form>')
             else:
                 original(handler)
 
         self.enterContext(mock.patch.object(Shops, 'do_GET', get))
-        m = self.shop()
+        m = self.shop(memory='pending' if pending else 'installed', start=start, framed=framed, restored=restored)
+        if restored:
+            self.check_result_click(m, 0)
+            return
         self.in_page(m, '#go', '''(() => {
             box.form.onsubmit = e => {
-              e.preventDefault(); const url = '/' + document.querySelector('#box').value;
+              e.preventDefault(); const url = '/' + box.form.querySelector('#box').value;
               if (NAVIGATE) location.assign(url);
               else { history.replaceState(null, '', url); document.title = 'answer'; }
             }; return true;
@@ -193,15 +214,38 @@ class Episodes(UISearches):
         self.press(m, *self.words)
         self.wait(lambda: self.value(m, '#box') == self.words, 'search typed')
         self.click_page(m, '#go')
-        self.wait(lambda: self.title(m) == 'answer', 'search result')
-        self.wait(self.episodes, 'positive control: original search learned', timeout=4)
-        self.assertEqual([s['do'] for s in self.episodes()[0]['steps']], ['open', 'type', 'click'])
+        # /item/12 already has the same title as its result.
+        self.wait(lambda: self.title(m) == 'answer' and m.execute_script(
+            'return window.skinkPaneHost.selected().currentURI.filePath') == '/' + self.words, 'search result')
+        if pending:
+            (self.data_root / 'pending').unlink()
+            self.wait_memory(m, 'installed')
+        original_run = start == '/' and not framed and not pending
+        if original_run:
+            self.wait(self.episodes, 'positive control: original search learned', timeout=4)
+            self.assertEqual([s['do'] for s in self.episodes()[0]['steps']], ['open', 'type', 'click'])
+        self.check_result_click(m, int(original_run))
+
+    def check_result_click(self, m, expected):
+        self.assertEqual(m.execute_script('return window.skinkPaneHost.selected().currentURI.filePath'), '/' + self.words)
         time.sleep(1)
         self.click_page(m, '#next')
         self.wait(lambda: self.in_page(m, '#next', 'box.textContent') == 'Advanced', 'clicked result')
         time.sleep(1)
-        self.assertEqual(len(self.episodes()), 1, self.episodes())
+        self.assertEqual(len(self.episodes()), expected, self.episodes())
         self.assertNotIn(self.words, str(self.episodes()).lower())
+
+    def test_unobserved_path_echo(self):
+        self.check_echo(True, start='/item/12')
+
+    def test_pending_memory_echo(self):
+        self.check_echo(True, pending=True)
+
+    def test_frame_echo(self):
+        self.check_echo(True, framed=True)
+
+    def test_restored_echo(self):
+        self.check_echo(True, start='/quillfeather', restored=True)
 
     def test_navigated_echo(self):
         self.check_echo(True)
