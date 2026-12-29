@@ -13252,6 +13252,49 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
+    def photograph_answer_choices(self, m, provider):
+        for width in (390, 1280):
+            for dark in (True, False):
+                self.look(m, width, 844, dark)
+                self.screenshot(m, f"{provider}-{width}-{'dark' if dark else 'light'}")
+                self.assertTrue(m.execute_script("""
+                    const buttons = [...document.querySelectorAll('.skink-answer-options button')];
+                    return buttons.length >= 3 && buttons.every(button => {
+                      const r = button.getBoundingClientRect();
+                      return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+                        button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                    });
+                """))
+
+    def test_otari_picker_rechecks_the_actual_offering(self):
+        deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick, deep]
+        server.catalog = {quick: [("safe:flash", True)], deep: [("old:kimi", True)]}
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Quick" in self.model_line(m), "both Otari choices")
+        self.photograph_answer_choices(m, "Otari")
+        self.real_click(m, "[data-testid=model-change]")
+        server.catalog[deep] = [("old:kimi", False), ("new:kimi", True)]
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "new:kimi",
+                  "the same stop on a still-marked offering")
+        self.real_click(m, "[data-testid=model-change]")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"new:kimi"})
+        server.catalog[deep] = [("new:kimi", False)]
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "no longer available" in self.model_line(m), "a lost choice")
+        self.screenshot(m, "Otari-missing")
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.getElementById('conversation-root').innerText.includes('no longer available')"), "the blocked reply")
+        self.assertEqual(len(self.chats(server)), before)
+
     def test_otari_picker_changes_the_next_message(self):
         deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
         server = self.stand_in()
@@ -16402,6 +16445,32 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     def test_chatgpt_connection_lost(self):
         self.chatgpt_failure("drop", "This didn't work. Try again.", "Try again")
+
+    def test_chatgpt_picker_sends_the_selected_effort(self):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution('skink-test', Services.io.newURI(arguments[0]));
+            const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
+            fixture.levels = ['low', 'medium', 'high'];
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Everyday"), "the Everyday default", 30)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Deep" in self.model_line(m), "the three account choices")
+        self.photograph_answer_choices(m, "ChatGPT")
+        self.real_click(m, '[data-stop="Quick"]')
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Quick"), "the Quick choice")
+        self.real_click(m, "[data-testid=model-change]")
+        self.run_item(m, "Name a tree")
+        sent = lambda: m.execute_script("""
+            const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
+            return fixture.requests.map(r => [r.model, r.reasoning?.effort, !!r.tools?.length]);
+        """)
+        self.wait(lambda: sent(), "the first request", 30)
+        self.assertEqual(sent()[0], ["fixture", "low", True])
 
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)

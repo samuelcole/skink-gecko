@@ -80,6 +80,34 @@ test("only named, marked options appear; a removed Quick stays blocked rather th
   } finally { saved = before; }
 });
 
+test("opening the picker stops use of an exact offering that lost its mark, even with another Deep offering", async () => {
+  const before = saved;
+  try {
+    const route = await onlineRoute({ provider: "Otari", destination: API, model: "b:kimi", name: DEEP });
+    for (const alternative of [false, true]) {
+      saved = "";
+      saveGateway({ api: API, model: route.model, name: DEEP, checked: true, version: 2, stop: "Deep" });
+      server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false), offering("c:kimi", alternative)] });
+      await otariStops(globalThis, API);
+      if (alternative) assert.equal((await newestPick(route)).model, "c:kimi");
+      else await assert.rejects(newestPick(route), { name: "SkinkChoiceGone" });
+      assert.equal(mayKeep(route), true, "an explicit task using the old offering still needs a warning");
+    }
+  } finally { saved = before; }
+});
+
+test("choosing the same Otari sign-in again keeps Quick and a failed catalog lookup leaves the other choice", async () => {
+  const before = saved;
+  try {
+    saveGateway({ api: API, model: "a:flash", name: QUICK, checked: true, version: 2, stop: "Quick" });
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", true)] });
+    assert.equal((await pickModel(globalThis, API)).stop, "Quick");
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).endsWith(DEEP) ? Promise.reject(new Error()) : fetch(url, init);
+    assert.deepEqual((await otariStops(globalThis, API)).map((p: { stop: string }) => p.stop), ["Quick"]);
+  } finally { saved = before; }
+});
+
 test("when neither new model is listed, the old order still uses the provider's exact name", async () => {
   server({ [FIRST]: [offering("a:first", true)], [GLM]: [offering("nebius:zai-org/GLM-5.3", true)], [LARGE]: large });
   const pick = await choose(FIRST, GLM, LARGE);

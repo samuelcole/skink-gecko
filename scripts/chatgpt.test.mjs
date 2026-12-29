@@ -191,6 +191,25 @@ test("no invented effort on a restricted account; a removed choice isn't silentl
   assert.equal((await ChatGPT.capabilities(account.id, true)).missing, true);
 });
 
+test("another listed model is not evidence that it is stronger", async () => {
+  const account = await freshAccount({ models: [listed("gpt-6", "low", "medium", "high"), listed("gpt-5", "low", "medium")] });
+  const { choices } = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(choices.map(c => [c.model, c.effort]), [["gpt-6", "low"], ["gpt-6", "medium"], ["gpt-6", "high"]]);
+  const restricted = await freshAccount({ models: [listed("first"), listed("second")] });
+  assert.deepEqual((await ChatGPT.capabilities(restricted.id)).choices.map(c => c.stop), ["Everyday"]);
+});
+
+test("a pre-picker sign-in can still start with its saved model if the list is offline", async () => {
+  const account = await freshAccount();
+  const data = JSON.parse(files.get("/profile/skink-chatgpt.json"));
+  delete data.accounts[0].catalog;
+  files.set("/profile/skink-chatgpt.json", JSON.stringify(data));
+  ChatGPT.fetch = async () => { throw new Error("offline"); };
+  const { choices } = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(choices.map(c => [c.stop, c.model, c.effort]), [["Everyday", "gpt-fixture", undefined]]);
+  await assert.rejects(ChatGPT.capabilities(account.id, true));
+});
+
 test("a fresh sign-in isn't refused", async () => {
   const account = await freshAccount();
   assert.equal(account.refused, false);

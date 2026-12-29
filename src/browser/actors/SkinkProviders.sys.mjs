@@ -162,18 +162,37 @@ export function otariStop(pick) {
   return pick.stop ?? (pick.checked && !pick.unmarked && Object.keys(STOPS).find(stop => STOPS[stop] === pick.name)) ?? null;
 }
 
-export async function otariStops(win, api) {
+export async function otariStops(win, api, current = () => true) {
   if (!promised(api)) return [];
+  const old = pickForWarning();
+  const selected = old.api === api && otariStop(old);
+  const account = gatewayIdentity(api);
   const models = await gatewayModels(win, api);
   const picks = [];
-  for (const [stop, name] of Object.entries(STOPS)) {
-    if (!models.some(m => m.id === name)) continue;
-    const entry = await catalogEntry(win, api, name);
-    check(entry);
-    const model = pickOffering(entry);
-    if (model) picks.push({ api, model, name, version: PICK_VERSION, checked: true, stop });
+  // Check the current choice first: don't keep sending to a known lost
+  // offering while another catalog request is outstanding.
+  const order = Object.keys(STOPS).sort((a, b) => Number(b === selected) - Number(a === selected));
+  let unknown = false;
+  for (const stop of order) {
+    const name = STOPS[stop];
+    const listed = models.some(m => m.id === name);
+    const entry = listed && await catalogEntry(win, api, name);
+    check(current() && gatewayIdentity(api) === account);
+    if (listed && !entry) { unknown = true; continue; }
+    const exact = entry && stop === selected && pickOffering(entry, old.model);
+    const model = exact || (entry && pickOffering(entry));
+    const pick = { api, model, name, version: PICK_VERSION, checked: true, stop };
+    if (stop === selected && (!exact || old.unmarked)) {
+      const latest = savedGateway();
+      check(latest.api === api && latest.model === old.model && latest.stop === old.stop);
+      // Leave a warning for manual tasks that still use the old offering.
+      if (!exact) saveGateway({ ...latest, stop, unmarked: true, anyway: undefined });
+      if (model) saveGateway(pick);
+    }
+    if (model) picks.push(pick);
   }
-  return picks;
+  check(picks.length || !unknown);
+  return picks.sort((a, b) => Number(a.stop === "Deep") - Number(b.stop === "Deep"));
 }
 
 // What the server says of one model, or null without a clear answer.
@@ -247,6 +266,15 @@ export async function pickModel(win, api, anyway) {
   const plain = PREVIOUS.find(id => models.some(m => m.id === id)) ?? models[0].id;
   if (!promised(api)) return { api, model: plain };
   const told = message => Object.assign(new Error(message), { name: "SkinkNoModel" });
+  const previous = pickForWarning();
+  if (previous.api === api && previous.stop && STOPS[previous.stop]) {
+    const name = STOPS[previous.stop];
+    const entry = models.some(m => m.id === name) && await catalogEntry(win, api, name);
+    if (entry === null) throw told(CANT_CHECK);
+    const model = entry && (pickOffering(entry, previous.model) || pickOffering(entry));
+    if (!model) throw told("That choice is no longer available. Choose another.");
+    return { api, name, model, stop: previous.stop, version: PICK_VERSION, checked: true };
+  }
   const pick = await chooseZeroRetention(win, api, models).catch(() => {
     throw told(CANT_CHECK);
   });

@@ -2395,18 +2395,20 @@ export function connect(window) {
     if (provider === "Otari") {
       const names = { Quick: "DeepSeek Flash", Deep: "Kimi K3.1 Pro" };
       const api = started.destination;
-      const picks = await otariStops(window, api);
-      check(current() && gatewayIdentity(api) === started.account && savedGateway().api === api);
+      const valid = () => current() && gatewayIdentity(api) === started.account && savedGateway().api === api;
+      check(valid());
+      const picks = await otariStops(window, api, valid);
+      check(valid());
       options = picks.map(p => p.stop);
-      if (!stop) {
-        const selected = otariStop(savedGateway());
-        return { provider, options, selected, detail: names[selected], missing: !!selected && !options.includes(selected) };
+      if (stop) {
+        const pick = picks.find(p => p.stop === stop);
+        if (!pick) { showPick(); throw new Error("Choice unavailable"); }
+        saveGateway(pick);
       }
-      const pick = picks.find(p => p.stop === stop);
-      check(pick);
-      saveGateway(pick);
-      next = { ...started, ...asOtari(pick) };
-      detail = names[stop];
+      const saved = savedGateway();
+      const selected = otariStop(saved);
+      next = { ...started, ...asOtari(saved), stop: selected, missing: !!saved.unmarked };
+      detail = names[selected];
     } else {
       check(provider === "ChatGPT");
       const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");

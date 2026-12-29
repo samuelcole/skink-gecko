@@ -100,7 +100,9 @@ function stops(account) {
   // within each class. No name or effort is offered unless it was listed.
   const light = models.find(m => /(?:^|-)mini(?:-|$)/i.test(m.model)) ??
     models.find(m => !/(?:^|-)astra(?:-|$)/i.test(m.model)) ?? models[0];
-  const strong = models.find(m => /(?:^|-)astra(?:-|$)/i.test(m.model)) ?? models.find(m => m !== light) ?? light;
+  // List order says nothing about strength. Without a known stronger
+  // family, Deep can only mean more effort on the same model.
+  const strong = models.find(m => /(?:^|-)astra(?:-|$)/i.test(m.model)) ?? light;
   const choices = [];
   if (light) {
     const add = (stop, {model, name}, effort) => choices.push({stop, model, name, effort});
@@ -219,7 +221,18 @@ export const ChatGPT = {
     requireValue(data.active === id && account?.tokens);
     if (!refresh && account.catalog) return stops(account);
     const token = await currentAccess(id);
-    const catalog = listedModels(await request(resource + "/models", {headers:{Authorization:"Bearer " + token}}));
+    let reply;
+    try {
+      reply = await request(resource + "/models", {headers:{Authorization:"Bearer " + token}});
+    } catch (error) {
+      // Before the picker, only the saved model was available at startup.
+      // Keep that path offline, but never mask a refused or replaced login.
+      if (refresh || account.catalog || account.stop || !account.model || [401, 403].includes(error.status)) throw error;
+      const latest = await read();
+      requireValue(latest.active === id && latest.accounts.some(a => a.id === id && a.tokens?.access === token));
+      return stops({catalog:[{model:account.model, name:account.modelName, levels:[]}]});
+    }
+    const catalog = listedModels(reply);
     return update(latest => {
       const current = latest.accounts.find(a => a.id === id);
       requireValue(latest.active === id && current?.tokens?.access === token);
