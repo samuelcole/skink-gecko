@@ -7424,10 +7424,11 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=composer-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
         self.real_type(m, "[data-testid=composer-input]", "say slow")
         (self.data_root / "go").unlink()
+        time.sleep(1)  # a press just after the button changes isn't taken
         self.real_click(m, "[data-testid=composer] .skink-work")
         self.wait((self.data_root / "held").exists, "it to be sent")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
-        time.sleep(1)  # a press just after it turns into Stop isn't taken
+        time.sleep(1)
         self.real_click(m, "[data-testid=item-stop]")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to stop")
         self.real_click(m, "[data-testid=new-task]")
