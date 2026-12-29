@@ -252,6 +252,25 @@ test("a task whose account was signed out of says so until that one is chosen ag
   assert.deepEqual(says(), [undefined, undefined]);
 });
 
+test("a task whose sign-in changed says so, whichever AI is chosen, until it's sent again", async () => {
+  const { list, slow, end } = agent(["a"]);
+  slow.refuses = "a";
+  slow.refusal = { reason: "signed_out", provider: "Otari" };
+  await list.start();
+  await list.run("i1");
+  const says = () => [list.getSnapshot().runErrors.i1, list.getSnapshot().refusals.i1];
+  assert.deepEqual(says(), ["No", "changed"]); // the host's own words
+  list.chose(1, "local");
+  assert.deepEqual(says(), ["No", "changed"]);
+  list.chose(2, "otari");
+  assert.deepEqual(says(), ["No", "changed"]);
+  slow.refuses = "";
+  void list.again("i1");
+  await settle();
+  assert.deepEqual(says(), [undefined, undefined]);
+  end("s1");
+});
+
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {
   const { list, items, cancelled, prompts, slow } = agent(["a"]);
   await list.start();

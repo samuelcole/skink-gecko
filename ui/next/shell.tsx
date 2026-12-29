@@ -142,6 +142,8 @@ const NotStartedNote = createContext(NO_MODEL);
 function countsUp(id: string, state: ListState, notStarted: string): boolean {
   return state.modelWaiting.includes(id) || (state.runErrors[id] === NO_MODEL && notStarted !== NO_MODEL);
 }
+/** The name of the AI that new messages go to. */
+const ModelName = createContext("");
 /** Asks which AI to use, or for the sign-in to one again. */
 const ChooseAI = createContext<(at: SignIn | null) => void>(() => {});
 
@@ -1266,6 +1268,7 @@ function itemName(item: Item): string {
  * ones that didn't finish, or were still waiting when Skink closed. */
 function RunButton({ item, state, list }: { item: Item; state: ListState; list: TaskList }) {
   const chooseAI = useContext(ChooseAI);
+  const model = useContext(ModelName).split(" · ")[0]!;
   const id = item.identifier;
   const name = itemName(item);
   if (state.running.includes(id) || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
@@ -1280,7 +1283,7 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   if (state.runErrors[id] === TOO_LONG) return null;
   // Its service said no, so the same thing again won't do.
   const refusal = state.refusals[id];
-  if (refusal) {
+  if (refusal && refusal !== "changed") {
     const signIn = typeof refusal === "object" ? refusal : null;
     const label = signIn ? "Sign in again" : "Choose another AI";
     return (
@@ -1293,7 +1296,9 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   if (!item.sessionId && typedAddress(name) !== null) return null;
   // Try again resends the last message. Let the person see it first.
   if (item.sessionId && list.opening(item.sessionId)) return null;
-  const label = item.sessionId ? "Try again" : "Start";
+  // Its sign-in was replaced, so it can go to another AI now: say which.
+  const where = refusal === "changed" && model ? (model.startsWith("On ") ? ` on ${model.slice(3)}` : ` with ${model}`) : "";
+  const label = item.sessionId ? `Try again${where}` : "Start";
   return (
     <button type="button" data-testid="item-run" aria-label={`${label}: ${name}`} onClick={() => void list.again(id)}>
       {label}
@@ -2707,6 +2712,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
+      <ModelName value={model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
@@ -2728,6 +2734,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           />
         </Trouble>
       </NotStartedNote>
+      </ModelName>
       </WaitingNote>
       </ChooseAI>
       <SettingsScreen

@@ -59,10 +59,10 @@ export interface ListState {
 }
 
 /** What the service wouldn't take: the request, the key it came with, or the
- * plan's own limit. */
-export type Refusal = "request" | "limit" | { place: "otari" | "chatgpt"; server: string | null };
-const REFUSALS = new Map<string, "request" | "key" | "limit">([
-  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"],
+ * plan's own limit. "changed": the sign-in was replaced as it worked. */
+export type Refusal = "request" | "limit" | "changed" | { place: "otari" | "chatgpt"; server: string | null };
+const REFUSALS = new Map<string, "request" | "key" | "limit" | "changed">([
+  ["model_refused", "request"], ["otari_credit", "request"], ["key_refused", "key"], ["limit_reached", "limit"], ["signed_out", "changed"],
 ]);
 
 /** Pressed, not written: "Hand back", by the page. */
@@ -133,7 +133,7 @@ function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): 
     const refusal = REFUSALS.get(error.reason ?? "");
     if (error.reason === "otari_credit" && error.provider === "Otari") return "Otari says there isn't enough credit for this request.";
     if (refusal === "limit") return `${ai || "The AI"} turned this down because of a request limit. Try again later, or choose another AI.`;
-    if (refusal) return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
+    if (refusal && refusal !== "changed") return `${ai || "The AI"} ${refusal === "key" ? "needs you to sign in again" : "turned this down"}.`;
     if (error.reason === "no_space") {
       return action === "remove" ? `Skink couldn’t remove that. Free up some space on ${device}, then try again.` : NO_SPACE;
     }
@@ -874,8 +874,8 @@ export class TaskList {
     for (const entry of this.#inLine()) if (entry.choice === NEXT_AI) entry.choice = choice;
     // What the last one said no to is worth another try. With several tasks,
     // one that ended with its sign-in goes on saying so until that AI is chosen
-    // again: Try again would send its words to this one.
-    const stays = (refusal: Refusal) => this.#state.together && typeof refusal === "object" && refusal.place !== place;
+    // again, or it's sent again: Try again would send its words to this one.
+    const stays = (refusal: Refusal) => this.#state.together && (refusal === "changed" || (typeof refusal === "object" && refusal.place !== place));
     const refused = Object.keys(this.#state.refusals).filter(id => !stays(this.#state.refusals[id]!));
     if (refused.length) {
       const runErrors = { ...this.#state.runErrors };

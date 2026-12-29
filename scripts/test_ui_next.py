@@ -18900,6 +18900,10 @@ sys.exit(proc.wait())
         time.sleep(3)
         self.screenshot(m, f"{self._testMethodName}-chosen")
         self.assertEqual(offers(), said)
+        if "sign-in changed" in said[0]:  # sent again, it goes to the AI chosen now
+            self.assertEqual(said[1], "Try again on this Mac")
+        else:
+            self.assertEqual(said[1], "Sign in again")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_ends_only_that_accounts_tasks(self):
