@@ -113,7 +113,7 @@ class Shops(BaseHTTPRequestHandler):
 
 
 class UISearches(UIPages):
-    def open_shops(self, on=True):
+    def shop_prefs(self):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=shop.example",
                         "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
@@ -124,6 +124,14 @@ class UISearches(UIPages):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         self.internet = f"127.0.0.1:{server.server_port}"
+        return {
+            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
+            "network.socket.forcePort": f"443={server.server_port}",
+            "network.lna.address_space.public.override": self.internet,
+        }
+
+    def open_shops(self, on=True):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         # Everything the window sends the agent is kept, to be searched.
         tap = scratch / "agent"
         self.sent = scratch / "sent"
@@ -131,10 +139,7 @@ class UISearches(UIPages):
         tap.chmod(0o755)
         self.enterContext(mock.patch.dict(os.environ, SKINK_SCRIPTED_AGENT=str(tap)))
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={
-            "skink.ui.siteGuides": on,
-            "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES),
-            "network.socket.forcePort": f"443={server.server_port}",
-            "network.lna.address_space.public.override": self.internet,
+            "skink.ui.siteGuides": on, **self.shop_prefs(),
         })
         self.running = True
         self.addCleanup(lambda: self.running and self.screenshot(m, self._testMethodName))
@@ -265,7 +270,9 @@ class UISearches(UIPages):
                 self.assertRegex(path, r"^profile/(places\.sqlite|favicons\.sqlite|formhistory\.sqlite|sessionstore|cache2/|\.?startupCache|SiteSecurityServiceState)", path)
 
     def test_a_private_window_teaches_nothing(self):
-        m = self.open_shops()
+        self.check_private_search(self.open_shops())
+
+    def check_private_search(self, m):
         told = m.execute_async_script("""
             const done = arguments[0];
             (async () => {
@@ -288,6 +295,13 @@ class UISearches(UIPages):
                 };
                 b.loadURI(Services.io.newURI("https://get.example/"), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
                 await loaded("front");
+                const actor = b.browsingContext.currentWindowGlobal.getActor("SkinkSearch");
+                const receive = actor.receiveMessage;
+                told[kind].submits = 0;
+                actor.receiveMessage = function(message) {
+                  if (message.name === "SkinkSearch:Submitted") told[kind].submits++;
+                  return receive.call(this, message);
+                };
                 const run = code => b.browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
                   .executeScript(code, [], {sandboxName: "s", newSandbox: true, timeout: 5000});
                 await run("document.querySelector('#box').value = 'Quillfeather lanterns'");
@@ -302,8 +316,8 @@ class UISearches(UIPages):
             })().then(value => done(value), error => done(String(error)));
         """, script_timeout=60000)
         self.assertEqual(told, {
-            "ordinary": {"isPrivate": False, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
-            "private": {"isPrivate": True, "searches": []},
+            "ordinary": {"isPrivate": False, "submits": 1, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
+            "private": {"isPrivate": True, "submits": 0, "searches": []},
         })
 
     def test_a_search_skink_makes_teaches_the_same(self):
