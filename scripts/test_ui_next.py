@@ -1057,6 +1057,8 @@ class Errands(StandIn):
             server.thinking.add(name)
             server.gates.setdefault(name, threading.Event()).wait(120)
             server.thinking.discard(name)
+            if name in getattr(server, "refuses", ()):
+                return self.send_error(401)
         found = re.findall(r"\w+ keeps \w+", done[-1]) if done else []
         try:
             self.stream({"content": f"For {name}: " + (", ".join(found) or "done") + "."})
@@ -18820,7 +18822,7 @@ sys.exit(proc.wait())
         listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
         return [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line.split(None, 1)[1].split(" --")[0]]
 
-    def otari_beside_the_local_ai(self):
+    def otari_beside_the_local_ai(self, *more):
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.tasks.several": True})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
@@ -18832,6 +18834,9 @@ sys.exit(proc.wait())
         self.wait(lambda: "Otari" in self.model_line(m), "Otari to be chosen", 30)
         self.run_item(m, "hold ann")
         self.wait(lambda: "ann" in server.thinking, "ann at work", 30)
+        for name in more:
+            self.add_item(m, "hold " + name)
+            self.wait(lambda: name in server.thinking, name + " at work", 30)
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
         self.wait(lambda: "Otari" not in self.model_line(m), "this computer's AI to be chosen", 30)
@@ -18862,6 +18867,18 @@ sys.exit(proc.wait())
         before = len(self.chats(server))
         self.sign_in(m, server, "second-key")
         self.only_ann_ends(m, server, finishes, before)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_refused_sign_in_ends_every_task_on_it(self):
+        """Two tasks work on Otari, which refuses the sign-in in one of them. The
+        other ends too, and the one on this computer's AI finishes."""
+        m, server, finishes = self.otari_beside_the_local_ai("cat")
+        before = len(self.chats(server))
+        server.refuses = {"cat"}
+        self.let_go(server, "cat")
+        self.wait(lambda: not self.at_work(m, "hold cat"), "cat to end", 15)
+        self.only_ann_ends(m, server, finishes, before)
+        self.assertIn("Otari", self.row(m, "cat")["status"], "cat doesn't say why")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_of_chatgpt_ends_only_its_tasks(self):
