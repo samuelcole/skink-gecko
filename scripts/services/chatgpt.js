@@ -4,7 +4,7 @@
 
 import { randomBytes, createHash, setTimeout } from "./gecko.js";
 import { pagePolicy, signInPage } from "../../ui/src/skink/signInPage.mjs";
-import { serveResponses } from "./responses.js";
+import { applyRoute, serveResponses } from "./responses.js";
 
 const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
 const issuer = "https://auth.openai.com";
@@ -78,6 +78,42 @@ function update(fn, signal) {
   return result;
 }
 
+// Keep only the fields the picker needs. A missing effort list means one
+// option: let the service use its default, not a guessed reasoning level.
+const efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+function listedModels(catalog) {
+  requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
+  const models = new Map();
+  for (const m of catalog.models) {
+    if (m?.visibility !== "list" || typeof m.slug !== "string" || !/^[!-~]{1,256}$/.test(m.slug) ||
+        m.supports_tools === false || m.supports_function_calling === false || models.has(m.slug)) continue;
+    const levels = Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [];
+    models.set(m.slug, {model:m.slug, name:typeof m.display_name === "string" ? m.display_name.trim() : "",
+      levels:efforts.filter(e => levels.some(level => (level?.effort ?? level) === e))});
+  }
+  return [...models.values()];
+}
+
+function stops(account) {
+  const models = account.catalog;
+  // Prefer a smaller family for routine work, preserving account order
+  // within each class. No name or effort is offered unless it was listed.
+  const light = models.find(m => /(?:^|-)mini(?:-|$)/i.test(m.model)) ??
+    models.find(m => !/(?:^|-)astra(?:-|$)/i.test(m.model)) ?? models[0];
+  const strong = models.find(m => /(?:^|-)astra(?:-|$)/i.test(m.model)) ?? models.find(m => m !== light) ?? light;
+  const choices = [];
+  if (light) {
+    const add = (stop, {model, name}, effort) => choices.push({stop, model, name, effort});
+    const middle = light.levels.includes("medium") ? "medium" : light.levels.find(e => e === "low") ?? light.levels[0];
+    const first = light.levels[0], last = strong.levels.at(-1);
+    if (first !== middle) add("Quick", light, first);
+    add("Everyday", light, middle);
+    if (strong !== light || last !== middle) add("Deep", strong, last);
+  }
+  const selected = account.stop ?? "Everyday";
+  return {choices, selected, missing: !choices.some(c => c.stop === selected)};
+}
+
 export const ChatGPT = {
   // One entry for each sign-out under way, {account}, from any window. Nothing
   // more is sent with that account.
@@ -128,9 +164,8 @@ export const ChatGPT = {
     const tokens = credentials(grant);
     const catalog = await step("Could not load ChatGPT models.", () =>
       request(resource + "/models", {headers:{Authorization:"Bearer " + tokens.access}}, signal));
-    requireValue(Array.isArray(catalog?.models), "Unexpected ChatGPT model list.");
-    const model = catalog.models.find(m => m.visibility === "list" &&
-      typeof m.slug === "string" && /^[!-~]{1,256}$/.test(m.slug));
+    const models = listedModels(catalog);
+    const model = models[0];
     requireValue(model, "ChatGPT listed no available models.");
     const saved = await update(data => {
       signal.throwIfAborted();
@@ -142,8 +177,10 @@ export const ChatGPT = {
         data.accounts.push(account);
       }
       account.tokens = tokens;
-      account.model = model.slug;
-      account.modelName = typeof model.display_name === "string" ? model.display_name.trim() : "";
+      account.catalog = models;
+      // The original window still uses its own model picker.
+      account.model = model.model;
+      account.modelName = model.name;
       delete account.refused; // a fresh sign-in is worth trying again
       data.active = account.id;
       return {id:account.id, model:account.model, modelName:account.modelName};
@@ -176,6 +213,31 @@ export const ChatGPT = {
       return revoked;
     }).finally(() => ChatGPT.leaving.delete(leaving));
   },
+  async capabilities(id, refresh = false) {
+    const data = await read();
+    const account = data.accounts.find(a => a.id === id);
+    requireValue(data.active === id && account?.tokens);
+    if (!refresh && account.catalog) return stops(account);
+    const token = await currentAccess(id);
+    const catalog = listedModels(await request(resource + "/models", {headers:{Authorization:"Bearer " + token}}));
+    return update(latest => {
+      const current = latest.accounts.find(a => a.id === id);
+      requireValue(latest.active === id && current?.tokens?.access === token);
+      current.catalog = catalog;
+      return stops(current);
+    });
+  },
+  async chooseStop(id, stop, current = () => true) {
+    await ChatGPT.capabilities(id, true);
+    return update(data => {
+      const account = data.accounts.find(a => a.id === id);
+      requireValue(current() && data.active === id && account?.tokens);
+      const choice = stops(account).choices.find(c => c.stop === stop);
+      requireValue(choice);
+      account.stop = stop;
+      return choice;
+    });
+  },
   async models(account) {
     const {active} = await read();
     requireValue(active === account);
@@ -198,7 +260,7 @@ export const ChatGPT = {
       allowed();
       const access = await currentAccess(account.id, signal);
       signal.throwIfAborted();
-      body.model = allowed().model; // signing out can have begun meanwhile
+      applyRoute(body, allowed()); // signing out can have begun meanwhile
       const res = await ChatGPT.fetch(resource + "/responses", {method:"POST", credentials:"omit", redirect:"error", signal,
         headers:{"Content-Type":"application/json", Authorization:"Bearer " + access}, body:JSON.stringify(body)});
       // A late 401 must not undo a new sign-in. Even if saving fails,
