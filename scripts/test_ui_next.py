@@ -17651,7 +17651,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                 self.screenshot(m, f"{name}-{width}-{'dark' if dark else 'light'}")
                 self.assertTrue(m.execute_script("""
                     const page = document.querySelector('[data-testid=settings]');
-                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,button,h2')].every(el => {
+                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,li h3,button,h2')].every(el => {
                       const r = document.createRange(); r.selectNodeContents(el);
                       const box = page.getBoundingClientRect(), text = r.getBoundingClientRect();
                       return !text.width || (text.left >= box.left - 1 && text.right <= box.right + 1 && el.scrollHeight <= el.clientHeight + 1);
@@ -17831,6 +17831,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             return icons.length === 3 && icons.every(icon => icon.src.startsWith('page-icon:') && icon.naturalWidth);
         '''), 'saved icon and local fallbacks')
         self.memory_list_pictures(m, 'known-sites')
+        m.execute_script('window.browsingContext.textZoom = 1.5')
+        self.memory_list_pictures(m, 'known-sites-large')
+        m.execute_script('window.browsingContext.textZoom = 1')
         self.assertEqual(m.execute_script("""
             Services.obs.removeObserver(window.observeSites, 'http-on-modify-request');
             return window.siteRequests;"""), [])

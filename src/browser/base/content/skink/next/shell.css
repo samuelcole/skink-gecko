@@ -2394,6 +2394,9 @@
 }
 
 .skink-known-sites img {
+  /* Firefox’s fallback globe uses context-fill. */
+  -moz-context-properties: fill;
+  fill: currentColor;
   flex: none;
 }
 
