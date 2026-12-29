@@ -183,7 +183,8 @@ const WEBPANE_OPEN = {
 };
 
 // With skink.ui.siteSearch on, it can take words for the site's own search.
-const siteSearchOn = () => Services.prefs.getBoolPref("skink.ui.siteSearch", false);
+const SITE_SEARCH_PREF = "skink.ui.siteSearch";
+const siteSearchOn = () => Services.prefs.getBoolPref(SITE_SEARCH_PREF, false);
 const WEBPANE_OPEN_OR_SEARCH = {
   ...WEBPANE_OPEN,
   description: WEBPANE_OPEN.description +
@@ -1244,6 +1245,11 @@ export function connect(window) {
       const words = siteSearchOn() && typeof search === "string" ? search.replace(/\s+/g, " ").trim() : "";
       // To search the page that's on show, it needn't open again.
       const open = words && await alreadyOpen(browser, url, signal);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
       if (open) SkinkAgent.localAddresses.acting(browser);
       else SkinkAgent.localAddresses.opening(browser, url.href, given);
       const { there: found, ...reply } = open || await visit(session, pane, url, signal, kept);
@@ -1262,7 +1268,10 @@ export function connect(window) {
         let address = words.length > LONGEST_WORDS || !ofOneSite(page.uri, asked) ? null
           : await askPage(page.global, "Skink:SearchAddress", { words }, signal);
         if (signal.aborted) return { text: "Stopped", isError: true };
-        if (inUse(session) || webDocument(browser)?.global !== page.global) return reply;
+        // Not searched yet, so the agent keeps the search for when they hand the page back.
+        const theirsNow = inUse(session);
+        if (theirsNow) return theirsNow;
+        if (webDocument(browser)?.global !== page.global) return reply;
         if (address && !ofOneSite(Services.io.newURI(address), asked)) address = null;
         const without = why => ({ text: JSON.stringify({ ...JSON.parse(reply.text), note: why }) });
         if (!address) return without("Not searched: this page has no search that can be used this way. The page itself is open. Don't open it again: look at its links with webpane_snapshot, and open the one most likely to lead there.");
@@ -1294,7 +1303,13 @@ export function connect(window) {
           searched = { isError: true };
         }
         if (searched.isError || SkinkAgent.localAddresses.refused(browser)) {
-          return signal.aborted ? searched : { text: "The site's own search didn't work. Open the site without search instead.", isError: true };
+          if (signal.aborted) return searched;
+          const failed = "The site's own search didn't work. Open the site without search instead.";
+          // An error page that stays on show is told of as any other is: it can be a check for the person.
+          if (results && searched.text && !SkinkAgent.localAddresses.refused(browser)) {
+            return { text: JSON.stringify({ ...JSON.parse(searched.text), note: failed }), isError: true };
+          }
+          return { text: failed, isError: true };
         }
         return { text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
       }
@@ -2105,6 +2120,13 @@ export function connect(window) {
     },
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
+  // Switched during a task: the model is offered search, or no longer is.
+  const watchSiteSearch = {
+    observe() {
+      if (registry) registry.update(computeTools(panes.get(registry.sessionId)));
+    },
+  };
+  Services.prefs.addObserver(SITE_SEARCH_PREF, watchSiteSearch);
 
   async function sendToAgent(text) {
     let msg;
@@ -2569,6 +2591,7 @@ export function connect(window) {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
     Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
+    Services.prefs.removeObserver(SITE_SEARCH_PREF, watchSiteSearch);
     disconnectAgent();
     void cancelModel();
   }, { once: true });

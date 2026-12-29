@@ -278,7 +278,9 @@ returns `null`/throws if no pane is attached.
 
 #### `webpane_open` with `search`
 
-Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`.
+Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`. Switched during a task, the offer changes at once.
+A results page that fails but stays on show comes back as any failed page does, with its address, title and status, so the
+agent can leave a bot check to the person.
 
 The site opens first, unless that page is on show already. Then `searchAddress()` in `SkinkPageChild` looks for one
 form marked as a search (`type=search`, `role=search` or `searchbox`, `<search>`,

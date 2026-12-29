@@ -16,6 +16,11 @@ made up and served from this computer.
   address on its own site, and nothing is sent there as a form.
 - test_when_it_fails: an error, another site, or an address on this computer:
   the site's page comes back, and the model is told.
+- test_a_bot_check_in_the_results: the agent is told what page is on show, so it
+  can leave the check to the person.
+- test_switched_during_a_task: the model is offered search only while it's on.
+- test_stopped_before_it_opens: Stop never opens the page again.
+- test_taken_before_the_search: the model is told that the page is the person's.
 - test_a_remembered_site: "What should I make next?" leads to a site the person
   told Skink of in another chat, and to a search there for what someone wants.
   The real local model and memory service: needs --model, SKINK_MEMORY_ARCHIVE_NEXT
@@ -104,7 +109,7 @@ FALSE = {
 SIGNED_IN = """<div id=d></div><script>const ask = new XMLHttpRequest(); ask.open("GET", "/members/", true, "ada", "pass");
   ask.onload = () => { d.innerHTML = `""" + form(attrs="action=/guarded") + """`; }; ask.send()</script>"""
 FAILS = {"broken": form(attrs="action=/broken"), "gone": form(attrs="action=/gone"),
-         "guarded": SIGNED_IN, "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
+         "checked": form(attrs="action=/checked"), "guarded": SIGNED_IN, "sent-away": form(attrs="action=/away"), "sent-home": form(attrs="action=/home")}
 # Results that go to another site by themselves, to a page that fails there.
 MOVES_ON = "<script>location.replace('http://other.example.org/broken')</script>"
 GOES_BACK = "<script>addEventListener('load', () => setTimeout(() => history.go(-2), 100))</script>"
@@ -164,8 +169,8 @@ class UISiteSearch(UINext):
                     self.send_header("Location", "http://other.example.org/search" if url.path != "/home" else f"http://127.0.0.1:{self.server.server_port}/secret")
                     self.end_headers()
                     return
-                body = f"<!doctype html><title>{'front' if front else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}{MOVES_ON if url.path == '/drifts' else GOES_BACK if url.path == '/returns' else ''}".encode(code)
-                self.send_response({"/broken": 500, "/gone": 404}.get(url.path, 200))
+                body = f"<!doctype html><title>{'front' if front else 'Just a moment...' if url.path == '/checked' else 'answer'}</title><h1>{name}</h1>{PAGES.get(name, '') if front else 'Two results'}{MOVES_ON if url.path == '/drifts' else GOES_BACK if url.path == '/returns' else ''}".encode(code)
+                self.send_response({"/broken": 500, "/gone": 404, "/checked": 403}.get(url.path, 200))
                 self.send_header("Content-Type", f"text/html; charset={code}")
                 self.send_header("Content-Length", str(len(body) + (9999 if url.path == "/halfway" else 0)))
                 self.end_headers()
@@ -437,6 +442,95 @@ class UISiteSearch(UINext):
                 if name == "guarded":
                     self.assertEqual([path for _, _, path, _ in self.asked], ["/guarded"] * 2, "asked to sign in, and it did")
                 self.assertEqual(self.showing(m), f"http://{name}.example.com/")
+
+    def test_a_bot_check_in_the_results(self):
+        m = self.open_sites()
+        opened = self.ask(m, self.look("checked"))[0]
+        self.assertTrue(opened["failed"], opened)
+        self.assertTrue(self.showing(m).startswith("http://checked.example.com/checked?"), self.showing(m))
+        self.assertTrue(opened["text"].startswith("{"), opened)
+        told = json.loads(opened["text"])
+        self.assertEqual([told["url"], told["title"], told["status"]], [self.showing(m), "Just a moment...", 403])
+        self.assertIn("without search", told["note"])
+
+    def test_switched_during_a_task(self):
+        m = self.open_sites()
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.offered = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const made = bind.apply(this, args), {update} = made;
+              made.update = tools => {
+                window.offered.push("search" in tools.find(tool => tool.name === "webpane_open").inputSchema.properties);
+                return update(tools);
+              };
+              return made;
+            };""")
+        self.ask(m, ["webpane_open", {"url": "http://plain.example.com/"}])
+        offered = lambda: m.execute_script("return window.offered.at(-1)")
+        self.assertIs(offered(), True)
+        for on in (False, True):
+            m.execute_script("Services.prefs.setBoolPref('skink.ui.siteSearch', arguments[0])", script_args=[on])
+            self.wait(lambda: offered() is on, f"search to be offered: {on}", timeout=5)
+
+    def hold(self, m, message):
+        """The page's answer to `message` waits until window.letGo()."""
+        m.execute_script("""
+            const {SkinkPageParent} = ChromeUtils.importESModule("resource:///actors/SkinkPageParent.sys.mjs");
+            const {promise, resolve} = Promise.withResolvers(), wanted = arguments[0];
+            window.holding = 0;
+            window.letGo = () => { delete SkinkPageParent.prototype.sendQuery; resolve(); };
+            SkinkPageParent.prototype.sendQuery = async function (message, data) {
+              const answer = await JSWindowActorParent.prototype.sendQuery.call(this, message, data);
+              if (message === wanted) {
+                window.holding++;
+                await promise;
+              }
+              return answer;
+            };""", script_args=[message])
+
+    def open_then_search(self, m, message):
+        """Opens a page, then searches it, up to `message`."""
+        (self.data_root / "used").unlink(missing_ok=True)
+        self.asked.clear()
+        self.run_item(m, "use " + json.dumps([["webpane_open", {"url": "http://plain.example.com/"}], ["turn", "hold"], self.look("plain")]))
+        self.wait((self.data_root / "turn").exists, "the page to open", timeout=30)
+        self.hold(m, message)
+        (self.data_root / "turn").unlink()
+        self.wait(lambda: m.execute_script("return window.holding"), message)
+
+    def last_call(self):
+        used = self.data_root / "used"
+        self.wait(lambda: used.exists() and used.read_text().count("\n") == 3, "the call to end", timeout=30)
+        return json.loads(used.read_text().splitlines()[-1])
+
+    def test_stopped_before_it_opens(self):
+        m = self.open_sites()
+        self.open_then_search(m, "Skink:ResponseStatus")
+        (self.data_root / "stop").touch()
+        self.last_call()
+        m.execute_script("window.letGo()")
+        time.sleep(3)
+        self.assertEqual([self.fronts, self.asked], [["plain"], []], "the page was opened again")
+        self.assertEqual(self.showing(m), "http://plain.example.com/")
+
+    def test_taken_before_the_search(self):
+        m = self.open_sites()
+        self.open_then_search(m, "Skink:SearchAddress")
+        self.wait(lambda: m.execute_script("return !window.skinkPaneHost.selected().skinkCovered"), "the page to be on show")
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.uses.has(window.skinkPaneHost.selected().skinkTask);"""), "the press to be seen")
+        m.execute_script("window.letGo()")
+        told = self.last_call()
+        self.assertIn("the user is using the page themselves", told["text"])
+        self.assertTrue(told["failed"], told)
+        self.assertEqual(self.asked, [], "nothing was searched")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs a Mac, --model and SKINK_MEMORY_ARCHIVE_NEXT")
     def test_a_remembered_site(self):
