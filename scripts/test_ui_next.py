@@ -500,6 +500,8 @@ while True:
                         **({"data": {"reason": open(data + "/unreadable").read()}} if os.path.exists(data + "/unreadable") else {})})
                     continue
             found[0].update({k: v for k, v in p.items() if k not in ("action", "id", "closedPage")})
+        elif p.get("action") == "update":
+            with open(data + "/update-gone", "a") as f: f.write("x")
         if "action" in p:
             with open(data + "/items.new", "w") as f: json.dump(items, f)
             os.replace(data + "/items.new", data + "/items.json")
@@ -7470,6 +7472,49 @@ class UINext(unittest.TestCase):
         self.wait(lambda: items()[0]["page"] is None, "the close to be saved", 10)
         self.assertGreater(attempts.stat().st_size, told)
         self.assertEqual(m.execute_script("return window.skinkPaneHost.list().length"), 0, "the closed page is back")
+
+    def find_completed(self, m, action):
+        """Types its name in the box, and presses this button of the one row found."""
+        m.execute_script("document.querySelector('[data-testid=add-input]').select()")
+        self.real_type(m, "[data-testid=add-input]", "draft.html")
+        self.wait(lambda: m.execute_script("return document.querySelectorAll('[data-testid=found] [data-testid=item-open]').length") == 1, "the completed task to be found")
+        self.point_away(m)
+        self.real_click(m, f"[data-testid=found] [data-testid={action}]")
+
+    def test_close_page_never_saved_of_a_deleted_task(self):
+        """With the task gone for good, there's nothing left to save."""
+        m = self.close_with_save_errors(99)
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        self.find_completed(m, "item-remove")
+        self.real_click(m, "[data-testid=found] [data-testid=item-delete]")
+        self.wait(lambda: items() == [], "the task to be deleted")
+        self.quit_app(m)
+        time.sleep(1)
+        self.assertFalse((self.data_root / "update-gone").exists(), "its close was told after it was deleted")
+
+    def test_close_page_warns_once_you_are_back(self):
+        """Away from a completed task as the tries run out, you're told when you open it again."""
+        m = self.start_close_page()
+        items = lambda: json.loads((self.data_root / "items.json").read_text())
+        self.wait(lambda: items()[0].get("page"), "its page to be saved")
+        self.real_click(m, "[data-testid=composer-done]")
+        self.point_away(m)
+        self.wait(lambda: items()[0]["state"] == "archived" and not self.rows(m), "the task to leave", 20)
+        self.find_completed(m, "item-open")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=close-page]')"), "its page again", 20)
+        self.columns_settled(m)
+        warned = lambda: m.execute_script("return document.querySelector('#notices .notice span')?.textContent.trim() ?? null")
+        (self.data_root / "fail-close").write_text("99")
+        self.real_click(m, "[data-testid=close-page]")
+        self.real_click(m, "[data-testid=composer-done]")
+        time.sleep(4)  # longer than all the retries take
+        self.assertIsNone(warned())
+        self.find_completed(m, "item-open")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: warned() == "This page may open again when you restart Skink.", "the warning", 10)
 
     def test_close_page_saved_late_after_a_look(self):
         """A look only repeats the offer from before the close, so it isn't shown, and the close still withdraws it."""

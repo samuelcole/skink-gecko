@@ -578,6 +578,7 @@ export function connect(window) {
     const record = addressOf(session ?? key);
     record.item = item.identifier;
     record.saved = item.page;
+    if (item.state !== "archived") record.gone = false;
     saveAddress(record);
   }
 
@@ -594,7 +595,7 @@ export function connect(window) {
     if (!at || !close || close !== record.close || close.timer) return;
     const wait = [250, 750, 1500][close.retries++];
     if (wait === undefined) {
-      if (record.want === null && !close.told) {
+      if (record.want === null && !close.told && !record.gone) {
         close.told = true;
         window.skinkPaneHost?.closeNotSaved(at[0]);
       }
@@ -664,6 +665,10 @@ export function connect(window) {
       if (close?.byPerson && record.close) record.close.byPerson = record.close.own; // theirs is saved after all
     } else if (!record.close && record.want === page) record.want = undefined;
     saveAddress(record);
+    if (record.gone && !record.close && !record.busy) {
+      const at = [...addresses].find(([, other]) => other === record);
+      if (at) addresses.delete(at[0]); // all saved, and its task isn't on the list
+    }
   }
 
   // closedBy: "person" or "skink", for a close that was asked for.
@@ -1680,7 +1685,13 @@ export function connect(window) {
               return;
             }
             if (removals.has(parsed.id)) {
-              if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
+              if (!parsed.error) {
+                const session = removals.get(parsed.id);
+                forgetChatRoute(session);
+                // Nor is there an item to save a page for.
+                if (addresses.has(session)) addresses.get(session).item = undefined;
+                addresses.delete(session);
+              }
               removals.delete(parsed.id);
             }
             const { items, item } = asObject(parsed.result);
@@ -2855,6 +2866,11 @@ export function connect(window) {
           // show also takes the keyboard.
           bringBack(session);
           view(session);
+          const record = addresses.get(session);
+          if (record?.gone) {
+            record.gone = false;
+            if (record.close) saveAddress(record); // you're told now if it still can't be
+          }
         }
         else {
           passageClicks.get(session)?.abort();
@@ -2875,9 +2891,9 @@ export function connect(window) {
         } finally {
           leaving = null;
           // A close that isn't saved yet still has to be, or a task found again
-          // later would open that page. There's nobody to warn about it now.
+          // later would open that page. Nobody sees a warning until then.
           const record = addresses.get(session);
-          if (record?.close) Object.assign(record, { opened: false }).close.told = true;
+          if (record?.close) Object.assign(record, { opened: false, gone: true });
           else addresses.delete(session);
         }
         return;
