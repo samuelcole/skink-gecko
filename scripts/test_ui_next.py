@@ -1079,6 +1079,7 @@ class UINext(unittest.TestCase):
             data.mkdir()
         self.data_root = data
         for name, value in files.items():
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
             (data / name).write_text(json.dumps(value))
         model_path = ""
         if model:
@@ -3544,6 +3545,68 @@ class UINext(unittest.TestCase):
         self.open_row(m, "Tea")
         time.sleep(0.5)
         self.assertEqual(look()["at"], f"{site}/a.html", "the page Tea is about")
+
+    def test_page_back(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text('<!doctype html><title>First</title>First')
+        (folder / "b.html").write_text('''<!doctype html><title>Second</title>Second<script>
+            addEventListener("keydown", e => {
+                if (document.body.dataset.keep && e.key === "[") { e.preventDefault(); document.title = "Kept"; }
+            });
+        </script>''')
+        site = self.pages_server(folder).rstrip("/")
+        a, b = (f"{site}/{name}.html" for name in "ab")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        at = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        back = "[data-testid=page-back]"
+        enabled = lambda: m.execute_script("return document.querySelector(arguments[0])?.matches(':enabled')", [back])
+        self.real_type(m, "[data-testid=add-input]", a + Keys.ENTER)
+        self.wait(lambda: at() == a, "first page")
+        time.sleep(0.6)
+        self.assertIs(enabled(), False, "Back is present but disabled on the first page")
+        # No interaction in the first page, as when Skink opens the second.
+        self.real_type(m, "[data-testid=add-input]", b + Keys.ENTER)
+        self.wait(lambda: at() == b, "second page")
+
+        def shortcut(forward):
+            m.execute_script("""
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+                const mod = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+                const key = new KeyboardEvent("", arguments[1] ? {key: "]", code: "BracketRight", keyCode: 221} : {key: "[", code: "BracketLeft", keyCode: 219});
+                tip.keydown(mod); tip.keydown(key); tip.keyup(key); tip.keyup(mod);
+            """, ["Meta" if MAC else "Control", forward])
+
+        with self.subTest("untouched first page"):
+            self.wait(enabled, "Back to an untouched page")
+        with self.subTest("editor keeps its shortcut"):
+            tab = m.execute_script("const b = window.skinkPaneHost.selected(); b.focus(); return String(b.browserId)")
+            self.ui_in_pane(m, tab, "document.body.dataset.keep = 'yes'")
+            shortcut(False)
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Kept", "page to keep the key")
+            self.assertEqual(at(), b)
+            self.ui_in_pane(m, tab, "delete document.body.dataset.keep")
+        for width in (1200, 390):
+            self.look(m, width, 800, dark=width == 390)
+            self.wait(enabled, "Back is available")
+            time.sleep(0.5)
+            self.screenshot(m, f"page-back-{width}")
+            self.real_click(m, back)
+            self.wait(lambda: at() == a and enabled() is False, "Back with the mouse")
+            self.screenshot(m, f"page-back-{width}-disabled")
+            self.assertEqual(m.execute_script('''
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                return SkinkAgent.uses.get(window.skinkPaneHost.selected().skinkTask)?.input;
+            '''), "back", "Back counts as taking the page from Skink")
+            shortcut(True)
+            self.wait(lambda: at() == b and enabled(), "Forward")
+            m.execute_script("window.skinkPaneHost.selected().focus()")
+            shortcut(False)
+            self.wait(lambda: at() == a and enabled() is False, "Back from the page")
+            shortcut(True)
+            self.wait(lambda: at() == b and enabled(), "Forward from the page")
 
     def test_the_address_can_be_changed(self):
         """A click anywhere on the address selects all of it, as it was drawn.
@@ -7226,6 +7289,69 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.rows(m)) == 2, "the ticked-off item to leave")
         self.wait(lambda: sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")) == [url("b"), url("c")],
                   "its page to close with it")
+
+    def test_page_save_after_a_failed_write(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'page.html').write_text('<!doctype html><title>Page</title>Page')
+        site = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/page.html'
+        agent = SCRIPTED_AGENT.replace('    elif method == "skink/items":', '''
+    elif method == "skink/items" and (p.get("page") or "").endswith("#refused"):
+        with open(data + "/refused", "a") as f: f.write("x")
+        out(id=m["id"], error={"code": -32602, "message": "invalid page"})
+    elif method == "skink/items":''')
+        m = self.run_app(ui_next=True, agent=agent)
+        (self.data_root / 'go').touch()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, f'open {site}')
+        def saved():
+            return json.loads((self.data_root / 'items.json').read_text())[0].get('page')
+        self.wait(lambda: saved() == site, 'the first address')
+        tab = m.execute_script('return String(window.skinkPaneHost.selected().browserId)')
+        # Get the shared stdin prototype without exposing the agent in the window.
+        # Fail just one write, before the agent sees it, without disconnecting.
+        m.execute_async_script('''
+            const { Subprocess } = ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs');
+            const done = arguments[1];
+            Subprocess.call({ command: arguments[0], arguments: ['-c', 'pass'] }).then(async p => {
+              const pipe = Object.getPrototypeOf(p.stdin), write = pipe.write;
+              await p.wait();
+              pipe.write = function(data) {
+                if (typeof data === 'string' && data.includes('skink-page-')) {
+                  if (data.includes('#lost') && !window.failedWrite) {
+                    window.failedWrite = true;
+                    return Promise.reject(new Error('write failed'));
+                  }
+                  if (data.includes('#held')) {
+                    pipe.write = write;
+                    return new Promise(resolve => { window.releasePage = resolve; }).then(() => write.call(this, data));
+                  }
+                }
+                return write.call(this, data);
+              };
+              done();
+            });
+        ''', script_args=[sys.executable])
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#lost')")
+        self.wait(lambda: m.execute_script('return window.failedWrite'), 'one failed write')
+        self.wait(lambda: saved() == site + '#lost', 'one retry without navigating again', timeout=3)
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#latest')")
+        self.wait(lambda: saved() == site + '#latest', 'the latest address after a failed write', timeout=3)
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#refused')")
+        refused = self.data_root / 'refused'
+        self.wait(refused.exists, 'the agent to refuse an address')
+        self.settled(refused.read_text, 'no retries after a refusal')
+        self.assertEqual(refused.read_text(), 'x')
+        # Completing a task closes its pane but keeps its last page for reopening.
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#held')")
+        self.wait(lambda: m.execute_script('return !!window.releasePage'), 'a pending save')
+        self.ui_in_pane(m, tab, "history.pushState({}, '', '#final')")
+        self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected().currentURI.ref') == 'final', 'the last page')
+        self.real_click(m, '[data-testid=item-check]')
+        self.point_away(m)
+        self.wait(lambda: not self.rows(m) and not m.execute_script('return window.skinkPaneHost.list().length'), 'the task to leave')
+        m.execute_script('window.releasePage()')
+        self.wait(lambda: saved() == site + '#final', 'the last address even after completion', timeout=3)
 
     def test_an_items_page_comes_back(self):
         asked = []
@@ -17488,6 +17614,113 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             return [words.innerText, note.innerText, line.querySelector("button")?.innerText ?? null];
         """, script_args=[name])
 
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_what_skink_remembers(self):
+        """Only the current, visible memories. No action on a row, even on hover."""
+        facts = [{"id": str(n), "content": f"Errand number {n}", "checked": True,
+                  "provenance": {"source": "user_turn", "chat_id": "a", "at": f"2026-11-{n // 24 + 1:02}T{n % 24:02}:00:00Z"}}
+                 for n in range(61)]
+        facts[60]["forgotten"] = True
+        facts[59]["content"] = "Cedar shelves: " + "long " * 38 + "x" * 92 + " end"
+        facts[58]["content"] = "<b>Lamp</b> & <img src=x>"
+        path = "service/native/memory/fixture-facts.json"
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", files={path: facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "memories")[2] == "Show", "the memory count")
+        self.assertIn("60 things", self.setting(m, "memories")[0])
+        self.real_click(m, "[data-testid=settings-memories] button")
+        words = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=memory] p")].map(p => p.textContent)')
+        self.wait(lambda: len(words()) == 50, "the newest fifty")
+        self.assertEqual(words(), [f["content"] for f in facts[59:9:-1]])
+        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,button,input,img,b)")'))
+        self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
+        self.memory_list_pictures(m, "many")
+        m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
+        self.real_type(m, "[data-testid=memory-more]", Keys.ENTER)
+        self.wait(lambda: len(words()) == 60, "the rest")
+        self.assertEqual(words()[-1], "Errand number 0")
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=memory-more]')"))
+        m.execute_script("document.querySelector('[data-testid=settings]').scrollTo(0, 0)")
+        self.real_type(m, "[data-testid=memory-find]", "LAMP")
+        self.wait(lambda: words() == [facts[58]["content"]], "one match")
+        self.screenshot(m, "search")
+        self.real_type(m, "[data-testid=memory-find]", "s")
+        self.wait(lambda: not words() and 'Nothing with those words.' in self.memory_list_text(m), "no match")
+        self.real_click(m, "[data-testid=settings-back]")
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'back in Settings')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_more_memories_fails(self):
+        facts = [{"id": str(n), "content": f"Errand {n}"} for n in range(51)]
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in",
+                         files={"service/native/memory/fixture-facts.json": facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'list ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Show more' in self.memory_list_text(m), 'more than a page')
+        next(self.data_root.rglob('python3.12')).with_name('refuse-list').touch()
+        m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
+        self.real_type(m, '[data-testid=memory-more]', Keys.ENTER)
+        self.wait(lambda: 'couldn’t read' in self.memory_list_text(m), 'failure on the next page')
+        self.screenshot(m, 'more-failed')
+        visible = m.execute_script("""
+            const status = [...document.querySelectorAll('.skink-memories [role=status]')].find(p => p.innerText);
+            const box = status.getBoundingClientRect();
+            return box.top >= 0 && box.bottom <= innerHeight;
+        """)
+        m.execute_script("document.querySelector('[data-testid=settings]').scrollTo(0, 0)")
+        self.real_click(m, '[data-testid=settings-back]')
+        self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
+        self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
+                         (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
+    def memory_list_text(self, m):
+        return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
+
+    def memory_list_pictures(self, m, name):
+        for width in (1280, 390):
+            for dark in (0, 1):
+                m.set_window_rect(width=width, height=820)
+                m.execute_script(f"Services.prefs.setIntPref('ui.systemUsesDarkTheme', {dark})")
+                time.sleep(.5)
+                self.screenshot(m, f"{name}-{width}-{'dark' if dark else 'light'}")
+                self.assertTrue(m.execute_script("""
+                    const page = document.querySelector('[data-testid=settings]');
+                    return page.scrollWidth <= page.clientWidth && [...page.querySelectorAll('li p,button,h2')].every(el => {
+                      const r = document.createRange(); r.selectNodeContents(el);
+                      const box = page.getBoundingClientRect(), text = r.getBoundingClientRect();
+                      return !text.width || (text.left >= box.left - 1 && text.right <= box.right + 1 && el.scrollHeight <= el.clientHeight + 1);
+                    });"""), f"no clipping at {width}")
+        m.execute_script("Services.prefs.clearUserPref('ui.systemUsesDarkTheme')")
+        m.set_window_rect(width=1280, height=820)
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_empty_memories(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'an empty store is available')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Nothing yet' in self.memory_list_text(m), 'empty list')
+        self.memory_list_pictures(m, 'empty')
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_unreadable_memories(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.quit_app(m)
+        next(self.data_root.rglob('python3.12')).write_text('#!/bin/sh\nexit 3\n')
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, 'unreadable')
+        self.open_settings(m)
+        self.wait(lambda: 'couldn’t read' in self.setting(m, 'memories')[0], 'unreadable, not empty')
+        self.assertIsNone(self.setting(m, 'memories')[2])
+        self.memory_list_pictures(m, 'unreadable')
+
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
         tasks stay. A sign-out Otari doesn't answer changes nothing, and says so."""
@@ -19946,7 +20179,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         # Control: a press on the page does interrupt the next open. One
         # hand-back should finish it. Use the server's uncached page so a
         # second open can't hide behind the browser cache.
-        (folder / "slow.html").write_text("<!doctype html><title>Row</title><h1>Row three</h1>")
+        (folder / "slow.html").write_text('<!doctype html><title>Row</title><h1><a href="seats.html" style="display:block">Row three</a></h1>')
         self.slow.set()
         row = base + "/slow.html"
         ready.clear()
@@ -19970,6 +20203,27 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: idle() and showing() == row, "the interrupted open to finish", timeout=30)
         self.assertEqual(len(self.slow_requests), 1)
         self.assertFalse(offered())
+
+        # Follow a link, then go Back while Skink has that page. Its next
+        # open must wait, just as it did for the press on the page itself.
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ['mousedown', 'mouseup'])
+                window.synthesizeMouseEvent(type, r.left + 50, r.top + 35, {button: 0, clickCount: 1}, {});
+        """)
+        self.wait(lambda: showing() == seats, "the seats link")
+        ready.clear()
+        proceed.clear()
+        server.script = [("webpane_point", {"text": "Seats"}), next_page(base + "/times.html"), "Stopped."]
+        self.real_type(m, "[data-testid=composer-input]", "Find seats and times." + Keys.ENTER)
+        self.wait(ready.is_set, "the next open after pointing", timeout=30)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "skink")
+        self.real_click(m, "[data-testid=page-back]")
+        self.wait(lambda: showing() == row, "Back to the row")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.holder().who"), "you")
+        proceed.set()
+        self.wait(lambda: idle() and offered(), "hand-back after Back", timeout=30)
+        self.assertEqual(showing(), row)
 
     def test_an_online_model_uses_a_sites_own_tool(self):
         """Otari is offered the open page's own tool, marked as the site's words. Each use waits for a yes: one that's

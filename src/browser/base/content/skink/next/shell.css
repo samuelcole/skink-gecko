@@ -558,7 +558,7 @@
     max-height: 72px;
   }
 
-  :root:is([open], [pages]) [data-testid="add"]:not(:focus-within) .skink-field {
+  :root:is([open], [pages]) [data-testid="add"]:not(:has(textarea:focus)) .skink-field {
     max-height: calc(18em / 13);
   }
 
@@ -623,11 +623,58 @@
   pointer-events: none;
 }
 
-:root[pages] [data-testid="add"]:not(:focus-within) .skink-address {
+.skink-pane-root .skink-page-back {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--ink);
+}
+
+.skink-page-back:enabled:hover {
+  background: var(--press);
+}
+
+:root[pages] [data-testid="add"]:has(.skink-page-back) {
+  padding-inline-start: 36px;
+
+  & .skink-address {
+    left: 36px;
+  }
+}
+
+@media (width < 900px) {
+  .skink-pane-root .skink-page-back {
+    width: 44px;
+    height: 44px;
+  }
+
+  :root[pages] [data-testid="add"]:has(.skink-page-back) {
+    padding-inline-start: 54px;
+
+    & .skink-page-back { top: 9px; left: 6px; }
+    & .skink-address { left: 54px; }
+  }
+
+  [data-bar] :is(.skink-bar-site, .skink-bar-note) {
+    left: 56px;
+  }
+
+  .skink-pane-root [data-bar] .skink-bar-open {
+    left: 44px;
+  }
+}
+
+:root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
   display: flex;
 }
 
-:root[pages] [data-testid="add"]:not(:focus-within):has(.skink-address) textarea::placeholder {
+:root[pages] [data-testid="add"]:not(:has(textarea:focus)):has(.skink-address) textarea::placeholder {
   color: transparent;
 }
 
@@ -2256,6 +2303,65 @@
   padding-block: 88px 96px;
 }
 
+.skink-pane-root .skink-settings-back {
+  position: absolute;
+  inset-block-start: 48px;
+  inset-inline-start: max(4px, 50% - 306px);
+  margin: 0;
+  padding-inline: 16px;
+}
+
+.skink-memories {
+  font-size: 14px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+
+.skink-memories p,
+.skink-memories ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skink-memories > input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-block: 14px 10px;
+  padding-inline: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--type);
+  box-shadow: inset 0 0 0 1px var(--field-line);
+  color: var(--ink);
+  font: inherit;
+}
+
+.skink-memories > input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.skink-memories li {
+  padding-block: 10px;
+}
+
+.skink-memories li p {
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.skink-memories li span {
+  font-size: 13px;
+}
+
+.skink-pane-root .skink-memories > .skink-plain {
+  margin-inline-start: -16px;
+  padding-inline: 16px;
+}
+
 .skink-settings > header {
   display: flex;
   align-items: flex-end;
@@ -2322,6 +2428,14 @@
 @media (max-width: 899px) {
   .skink-settings {
     padding: 64px 20px 72px;
+  }
+
+  .skink-pane-root .skink-settings-back {
+    inset-block-start: 12px;
+  }
+
+  .skink-memories > input {
+    font-size: 16px;
   }
 
   .skink-settings > header {
@@ -2880,7 +2994,10 @@
         min-height: 23px;
         max-height: 115px;
         /* The site's line is above it, and grows with the text: 27px. */
-        margin: calc(6px + 21em / 17) 12px 6px;
+        --reply-top: calc(6px + 21em / 17);
+        margin: var(--reply-top) 12px 6px;
+        /* Beside Back until the site's line puts the reply below its 44px target. */
+        margin-inline-start: calc(12px + 44px * max(0, sign(44px - var(--reply-top))));
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }
