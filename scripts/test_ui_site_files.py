@@ -12,6 +12,11 @@ under made-up names:
   sent.
 - test_a_private_window_asks_for_nothing
 - test_off_it_asks_for_nothing
+- test_only_the_agent_gets_a_pages_own_menus: beside an opened, read or outlined
+  page. Not a menu in its header, one on a site the person looks signed in to,
+  or any of it in a private window or with learning off.
+- test_a_word_in_the_menus_stays_in_an_address: and a name in a signed-in
+  site's menu doesn't.
 - test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links
 - test_turning_it_off_counts_from_the_next_message
 """
@@ -25,6 +30,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -35,8 +41,11 @@ from test_ui_pages import UIPages  # noqa: E402
 
 GUIDE = "# Lantern library\n\nOpening hours are on the page called Quillfeather.\n\n- [Hours](/hours.md)\n"
 WORD = "Quillfeather"
+MENUS = """<!doctype html><title>{title}</title><header><nav>Greetings Hollis</nav></header>
+<nav>Home <a href="/openings">Openings</a> Marlowe</nav><div role="banner"><div role="navigation">Hello Hollis</div></div>
+<div role="navigation">Catalogue</div><p>Open until eight."""
 SITES = ("plain", "moved", "page", "missing", "big", "slow", "home")
-MOVERS = ("leaving", "away", "short")
+MOVERS = ("leaving", "away", "short", "menus", "member")
 
 
 class Sites(BaseHTTPRequestHandler):
@@ -60,6 +69,9 @@ class Sites(BaseHTTPRequestHandler):
         if name == "leaving" and self.path == "/":
             return self.answer(200, "<!doctype html><title>front</title><p>Welcome to leaving.<script>"
                                "fetch('/wait').then(() => { location.href = 'https://away.example/'; })</script>", "text/html")
+        if name in ("menus", "member") and "." not in self.path:
+            return self.answer(200, MENUS.format(title="Page"), "text/html",
+                               **({"Set-Cookie": "session_id=abc; Secure; HttpOnly; Path=/"} if name == "member" else {}))
         if name == "short":
             return self.answer(302, Location="https://plain.example/hours")
         if self.path == "/wait":
@@ -168,8 +180,7 @@ class UISiteFiles(UIPages):
         self.wait(lambda: any(site == "plain" and path == "/" and "visitor=seen" in headers.get("cookie", "")
                               for site, path, headers in Sites.asked), "the cookie on an ordinary visit")
 
-    def test_a_private_window_asks_for_nothing(self):
-        m = self.start()
+    def go_private(self, m):
         before = set(m.chrome_window_handles)
         m.execute_script("""Services.ww.openWindow(null, document.documentURI, "_blank",
             "chrome,remote,fission,private,width=1200,height=800", null)""")
@@ -186,6 +197,10 @@ class UISiteFiles(UIPages):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=add-input]')"), "its task box")
         self.assertIs(m.execute_script("return window.browsingContext.usePrivateBrowsing"), True)
         self.wait_agent_ready(m)
+
+    def test_a_private_window_asks_for_nothing(self):
+        m = self.start()
+        self.go_private(m)
         self.assertNotIn(WORD, self.open_site(m, "plain"))
         self.assertEqual(self.files("plain"), [])
 
@@ -223,6 +238,69 @@ class UISiteFiles(UIPages):
         off = told()
         self.assertNotIn(notes, off)
         self.assertNotIn(WORD, off)
+
+    def results(self, m, name):
+        """What the page server answers when a page is opened, read and outlined."""
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.testBindings = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const bound = bind.apply(this, args);
+              window.testBindings.push([bound.url, bound.token]);
+              return bound;
+            };""")
+        self.open_site(m, "plain")
+        url, token = m.execute_script("return window.testBindings.at(-1)")
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def ask(method, **params):
+            request = urllib.request.Request(url, json.dumps(dict(jsonrpc="2.0", id=method, method=method, params=params)).encode(),
+                                             {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+            with client.open(request, timeout=40) as reply:
+                return json.load(reply)["result"]
+
+        ask("tools/list")
+        # The app answers on its main thread, which Marionette isn't holding here.
+        return [ask("tools/call", name=tool, arguments=args) for tool, args in (
+            ("webpane_open", dict(url=f"https://{name}.example/openings")), ("webpane_read", {}), ("webpane_snapshot", {}))]
+
+    def menus(self, results):
+        for result in results:
+            self.assertFalse(result["isError"], result)
+        return [result.get("_meta", {}).get("skink", {}).get("navigation") for result in results]
+
+    def test_only_the_agent_gets_a_pages_own_menus(self):
+        m = self.start()
+        with self.subTest("open site"):
+            self.assertEqual(self.menus(self.results(m, "menus")), ["Home Openings Marlowe\nCatalogue"] * 3)
+        with self.subTest("signed in"):
+            self.assertEqual(self.menus(self.results(m, "member")), [None] * 3)
+        with self.subTest("turned off"):
+            m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
+            self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
+
+    def test_no_menus_when_learning_was_never_on(self):
+        self.assertEqual(self.menus(self.results(self.start(on=False), "menus")), [None] * 3)
+
+    def test_no_menus_in_a_private_window(self):
+        m = self.start()
+        self.go_private(m)
+        self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
+
+    def test_a_word_in_the_menus_stays_in_an_address(self):
+        m = self.start()
+        def learned(name, path):
+            call = lambda tool, **args: dict(name=f"pages__webpane_{tool}", arguments=args)
+            self.run_item(m, f"TELL me about Marlowe and openings at https://{name}.example{path} CALL " + json.dumps(
+                [call("open", url=f"https://{name}.example{path}"), call("read")]))
+            kept = lambda: list(self.root.rglob(f"https-{name}.example.json"))
+            self.wait(kept, f"what it learned of {name}", timeout=40)
+            return kept()[0].read_text()
+        self.assertIn("/openings", learned("menus", "/openings"))
+        saved = learned("member", "/marlowe")
+        self.assertNotIn("marlowe", saved.lower())
+        self.assertNotIn("hollis", saved.lower())
 
     def test_off_it_asks_for_nothing(self):
         m = self.start(on=False)
