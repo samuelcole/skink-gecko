@@ -36,6 +36,7 @@ import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.
 import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
+import { Memories } from "./memories.ts";
 import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import type { TaskStore } from "../src/agent/store.ts";
@@ -232,6 +233,9 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     },
     ask: () => choice.change(),
   }));
+  const [memories] = useState(() => new Memories({
+    list: (query, after) => wire.page.memories(query, after),
+  }));
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
@@ -354,7 +358,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
 
   // Asked each time, since the next list takes them without a render here.
   const held = useCallback(() => unsentIn(heldRef.current), []);
-  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, model: missing ? "" : model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
+  return { phase: replacing && phase === "ready" ? "connecting" as const : phase, phaseMessageText, helps, agent, choice, settings, memories, model: missing ? "" : model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held };
 }
 
 // useSyncExternalStore requires getSnapshot to return the same value until
@@ -662,6 +666,8 @@ interface PageAddress {
 }
 
 interface PaneHost {
+  canGoBack?(): boolean;
+  goBack?(): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
@@ -841,6 +847,7 @@ function Composer({
   const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
+  const showBack = useNarrow() ? bar || (address && !at) : address;
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -1004,6 +1011,15 @@ function Composer({
         void submit();
       }}
     >
+      {showBack && !over && !paneHost()?.signingIn?.() && (
+        <button type="button" data-testid="page-back" className="skink-page-back" aria-label="Back"
+          title={navigator.platform.startsWith("Mac") ? "Back (⌘[)" : "Back (Ctrl+[)"}
+          disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.goBack?.()}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path d="M15 9H3m6-6L3 9l6 6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
@@ -2036,7 +2052,7 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) 
 
 /** On a narrow screen New task takes the same route as ‹ List. Remember
  * which task to go back to, including how far its conversation was open. */
-function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState) {
+function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState, hasDraft: boolean) {
   const narrow = useNarrow();
   const reading = useRef<Reading>({ up: null, earlier: false, news: false });
   const [back, setBack] = useState<{ item: Item; reading: Reading } | null>(null);
@@ -2056,13 +2072,14 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
   }, [open, narrow, back, state.removing, state.unseen]);
   const wasNarrow = useRef(narrow);
   useLayoutEffect(() => {
-    // Keep the new-task box in reach, but leave address edits with their page.
+    // An empty box can get focus automatically when there's nothing to reply to.
+    // Keep a draft in reach, but leave address edits with their page.
     if (!wasNarrow.current && narrow && open) {
       const box = document.querySelector("[data-testid=add]");
-      if (box?.hasAttribute("data-over") || (!paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
+      if (box?.hasAttribute("data-over") || (hasDraft && !paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
     }
     wasNarrow.current = narrow;
-  }, [narrow, open, onNew]);
+  }, [narrow, open, onNew, hasDraft]);
   useEffect(() => {
     const mac = navigator.platform.startsWith("Mac");
     function goBack() {
@@ -2143,7 +2160,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
-  const { fresh, onNew, back, reading } = useNewTask(list, open, state);
+  const { fresh, onNew, back, reading } = useNewTask(list, open, state, draft !== "");
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
@@ -2476,6 +2493,7 @@ function ListScreen({
 const MEMORY_WORDS = {
   installing: "Memory is downloading. Nothing is remembered yet.",
   installed: "", // Keep reporting the state, without a row or an announcement.
+  saveFailed: "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.",
   failed: "Memory didn’t download. Nothing is being remembered.",
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
@@ -2488,10 +2506,13 @@ const MEMORY_WORDS = {
  * whether Skink can remember, with Try again on a failure, inline. Never a
  * task (no check circle — there's nothing to complete), and never an empty
  * row: nothing at all when there's no model yet. `hidden` covers what's already said elsewhere
- * (a download in progress, an online model's own error). `about` is
+ * (a download in progress, an online model's own error), except that messages
+ * were lost: those are earlier ones, whatever goes on now. `about` is
  * whatever changes what there is to say. */
 function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
   const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
   const [tries, setTries] = useState(0);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2500,8 +2521,9 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       let next: typeof words = "";
       let asking = false;
       try {
-        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null; memorySaveFailed?: boolean };
         asking = known.asking === true;
+        if (!over && known.memorySaveFailed) setSaveFailed(true);
         // Between two tries it's neither, for a moment.
         if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
@@ -2518,7 +2540,8 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       clearTimeout(timer);
     };
   }, [wire, about, tries]);
-  const state = hidden ? "" : words;
+  const status = hidden ? "" : words;
+  const state = saveFailed && (!status || status === "installed") ? "saveFailed" : status;
   const shown = state === "installed" ? "" : state;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
@@ -2539,6 +2562,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }} />
       <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
+        {shown && saveFailed && shown !== "saveFailed" && ` ${MEMORY_WORDS.saveFailed}`}
         {(shown === "failed" || shown === "room" || shown === "start" || shown === "unreadable") && (
           <>
             {" "}
@@ -2586,7 +2610,7 @@ function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: 
 }
 
 function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
-  const { phase, phaseMessageText, helps, agent, choice, settings, model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
+  const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, storageWarning, link, permissionRequest, setPermissionRequest, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
   const signIn = helps !== "tryAgain" && helps;
@@ -2686,6 +2710,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       </ChooseAI>
       <SettingsScreen
         settings={settings}
+        memories={memories}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {

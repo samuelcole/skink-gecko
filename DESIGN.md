@@ -230,6 +230,8 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
+**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Search above the list, newest first, with “Show more” after fifty. Each memory wraps in full with one quiet line underneath: where it's from, or “Not brought up with an online AI” when the online AI in use isn't given it. The rows are for reading, with no buttons or hover effect.
+
 **A conversation with no page** leaves the list a third of the window. "What's next?", the conversation and the reply are one column in the middle of the rest, up to 800 px wide, with 48 px or more on each side. Their edges line up, and so do their words. The type is larger, and no wider than is comfortable to read. It's all one surface, with no line or tint between the parts. When a page opens, the list, the address box and the conversation go to their places around it, and when the page closes they come back.
 
 **The page's place stays open while Skink goes from page to page.** It opens once, when the first page is on its way, and closes only if the answer ends with no page. The page from before stays in view, under its own address, until the next one has been drawn. If a page fails and there's nothing from before to show, the place is empty, in the window's own color, with the address of the page that's coming above it. There's no spinner and no error page. Close the page or complete the task, and the place goes at once. Use the page from before while the next one is on its way, and it stays: you have the page.
@@ -280,6 +282,8 @@ The list goes between the middle and the left column when a task opens or closes
 ## Components
 
 **What's next?** is a real text box, with the question as its hint. The box keeps a real label for screen readers, "What's next?", which doesn't depend on the hint. Long tasks grow upward, so the last line, Go and the suggestions stay still; past four lines, the box scrolls. Go has a place inside the box, appears with the first letter and comes next in the Tab order. Enter also works. The name of the AI is at the bottom left, inside the box, and a press on it changes the AI.
+
+**Back** is a left arrow at the start of the address box, or at the start of the bar below the page in a narrow window. It stays there, dimmed, when there’s nowhere to go back to. Back goes one step through the page’s history, not to another task. On a Mac, Command-[ goes back and Command-] goes forward. Either move takes the page back from Skink.
 
 **The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 

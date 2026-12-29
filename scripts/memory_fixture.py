@@ -36,7 +36,20 @@ for line in lines():
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                            for name in ("retain", "recall", "delete", "consolidate", *(MAP_TOOLS if maps is not None else ()))]}
+                            for name in ("retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", *(MAP_TOOLS if maps is not None else ()))]}
+    elif method == "tools/call" and params["name"] == "memory_edit":
+        raise AssertionError("The Settings list must only read memories")
+    elif method == "tools/call" and params["name"] == "memory_list":
+        if Path(__file__).with_name("refuse-list").exists():
+            print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)
+            continue
+        args = params["arguments"]
+        query = args.get("query", "").strip().casefold()
+        found = [{**m, "id": m.get("id", str(i))} for i, m in reversed(list(enumerate(memories)))
+                 if not m.get("forgotten") and query in m["content"].casefold()]
+        start = next((i + 1 for i, m in enumerate(found) if m["id"] == args.get("after")), 0)
+        result = {"content": [], "structuredContent": {
+            "memories": found[start:start + 50], "total": len(found), "more": start + 50 < len(found)}}
     elif method == "tools/call" and params["name"] in MAP_TOOLS:
         origin = params["arguments"].get("origin")
         if params["name"] == "map_put":
@@ -74,6 +87,10 @@ for line in lines():
                                       "result": {"content": [], "structuredContent": reply}}), flush=True)
                     continue
             assert provenance["chat_id"] and provenance["source"] == "user_turn"
+            if "full disk" in params["arguments"]["content"]:
+                result = {"content": [], "structuredContent": {"stored": False, "reason": "The memory couldn't be saved."}}
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+                continue
             memories.append({"content": params["arguments"]["content"], "provenance": provenance})
             tmp = store.with_suffix(".tmp")
             tmp.write_text(json.dumps(memories))

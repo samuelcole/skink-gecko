@@ -1811,6 +1811,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               else request.resolve(reply.result);
               return;
             }
+            // The new window says that a message is lost to memory.
+            if (reply.method === "_skink/memory") return;
             // An online model's agent asks too, for a conversation in which
             // something was recalled. Unanswered, every message there fails.
             if (reply.method === "_skink/recalled") {

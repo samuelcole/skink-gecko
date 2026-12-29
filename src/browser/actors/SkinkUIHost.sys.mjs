@@ -183,7 +183,8 @@ const WEBPANE_OPEN = {
 };
 
 // With skink.ui.siteSearch on, it can take words for the site's own search.
-const siteSearchOn = () => Services.prefs.getBoolPref("skink.ui.siteSearch", false);
+const SITE_SEARCH_PREF = "skink.ui.siteSearch";
+const siteSearchOn = () => Services.prefs.getBoolPref(SITE_SEARCH_PREF, false);
 const WEBPANE_OPEN_OR_SEARCH = {
   ...WEBPANE_OPEN,
   description: WEBPANE_OPEN.description +
@@ -194,7 +195,6 @@ const WEBPANE_OPEN_OR_SEARCH = {
 };
 
 const LONGEST_WORDS = 200; // for a site's own search
-
 
 const WEBPANE_READ = {
   name: "webpane_read",
@@ -586,14 +586,21 @@ export function connect(window) {
   // One write at a time for each item, so a page that keeps changing its
   // address can't pile them up. The last one always gets its turn, with the
   // next agent if this one is gone.
-  function saveAddress(record) {
+  function saveAddress(record, retry = true) {
     const { item, want } = record;
     if (!proc || !item || record.busy || want === undefined || want === record.saved) return;
     const id = "skink-page-" + Services.uuid.generateUUID();
     record.busy = true;
     saving.set(id, { record, page: want });
     proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/items",
-      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {});
+      params: { action: "update", id: item, page: want } }) + "\n").catch(() => {
+      if (!saving.delete(id)) return; // already answered or disconnected
+      record.busy = false;
+      // No reply will come. Give a newer address its turn, or try this
+      // one just once more. A later navigation or reconnect can try again.
+      if (record.want !== want) saveAddress(record);
+      else if (retry) saveAddress(record, false);
+    });
   }
 
   function addressSaved(reply) {
@@ -1245,6 +1252,11 @@ export function connect(window) {
       const words = siteSearchOn() && typeof search === "string" ? search.replace(/\s+/g, " ").trim() : "";
       // To search the page that's on show, it needn't open again.
       const open = words && await alreadyOpen(browser, url, signal);
+      if (signal.aborted) return { text: "Stopped", isError: true };
+      if (kept()) {
+        there = !!webDocument(browser);
+        return taken;
+      }
       if (open) SkinkAgent.localAddresses.acting(browser);
       else SkinkAgent.localAddresses.opening(browser, url.href, given);
       const { there: found, ...reply } = open || await visit(session, pane, url, signal, kept);
@@ -1263,7 +1275,10 @@ export function connect(window) {
         let address = words.length > LONGEST_WORDS || !ofOneSite(page.uri, asked) ? null
           : await askPage(page.global, "Skink:SearchAddress", { words }, signal);
         if (signal.aborted) return { text: "Stopped", isError: true };
-        if (inUse(session) || webDocument(browser)?.global !== page.global) return reply;
+        // Not searched yet, so the agent keeps the search for when they hand the page back.
+        const theirsNow = inUse(session);
+        if (theirsNow) return theirsNow;
+        if (webDocument(browser)?.global !== page.global) return reply;
         if (address && !ofOneSite(Services.io.newURI(address), asked)) address = null;
         const without = why => ({ text: JSON.stringify({ ...JSON.parse(reply.text), note: why }) });
         if (!address) return without("Not searched: this page has no search that can be used this way. The page itself is open. Don't open it again: look at its links with webpane_snapshot, and open the one most likely to lead there.");
@@ -1295,7 +1310,13 @@ export function connect(window) {
           searched = { isError: true };
         }
         if (searched.isError || SkinkAgent.localAddresses.refused(browser)) {
-          return signal.aborted ? searched : { text: "The site's own search didn't work. Open the site without search instead.", isError: true };
+          if (signal.aborted) return searched;
+          const failed = "The site's own search didn't work. Open the site without search instead.";
+          // An error page that stays on show is told of as any other is: it can be a check for the person.
+          if (results && searched.text && !SkinkAgent.localAddresses.refused(browser)) {
+            return { text: JSON.stringify({ ...JSON.parse(searched.text), note: failed }), isError: true };
+          }
+          return { text: failed, isError: true };
         }
         return { text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
       }
@@ -1575,6 +1596,8 @@ export function connect(window) {
     memoryStarting = false;
     memoryWorks = null;
     memorySince = 0;
+    for (const call of memoryLists.values()) call.reject(new Error("Skink's AI stopped"));
+    memoryLists.clear();
     const pending = starting;
     starting = null;
     proc = null;
@@ -1614,12 +1637,31 @@ export function connect(window) {
           parsed = null;
         }
         if (parsed && typeof parsed === "object") {
+          // A message is lost to memory. It doesn't say which.
+          if (parsed.method === "_skink/memory" && parsed.id == null) {
+            if (parsed.params?.memorySaveFailed === true && !memorySaveFailed) {
+              memorySaveFailed = true;
+              emit({ pane: "memorySaveFailed", args: [] });
+            }
+            return;
+          }
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
             memorySince = memoryWorks ? memorySince || Date.now() : 0;
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
+            return;
+          }
+          if (parsed.method === undefined && memoryLists.has(parsed.id)) {
+            const call = memoryLists.get(parsed.id);
+            memoryLists.delete(parsed.id);
+            const page = asObject(parsed.result);
+            if (parsed.error || !Array.isArray(page.memories) || !Number.isInteger(page.total) || typeof page.more !== "boolean") {
+              call.reject(new Error("Skink couldn't read the list"));
+            } else {
+              call.resolve(page);
+            }
             return;
           }
           if (parsed.method === undefined) {
@@ -2107,6 +2149,13 @@ export function connect(window) {
     },
   };
   Services.prefs.addObserver(OTARI_PREF, watchSignIns);
+  // Switched during a task: the model is offered search, or no longer is.
+  const watchSiteSearch = {
+    observe() {
+      if (registry) registry.update(computeTools(panes.get(registry.sessionId)));
+    },
+  };
+  Services.prefs.addObserver(SITE_SEARCH_PREF, watchSiteSearch);
 
   async function sendToAgent(text) {
     let msg;
@@ -2203,7 +2252,9 @@ export function connect(window) {
   let memoryStarting = false;
   let memoryWorks = null;
   let memorySince = 0; // since when it has
+  let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
+  const memoryLists = new Map(); // Settings reads, not chat requests
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2586,6 +2637,7 @@ export function connect(window) {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
     Services.prefs.removeObserver(OTARI_PREF, watchSignIns);
+    Services.prefs.removeObserver(SITE_SEARCH_PREF, watchSiteSearch);
     disconnectAgent();
     void cancelModel();
   }, { once: true });
@@ -2741,6 +2793,22 @@ export function connect(window) {
 
       if (action === "settings.signOut") return signOut(...args);
 
+      if (action === "settings.memories") {
+        const [query, after] = args;
+        check(typeof query === "string" && query.length <= 1000 && (after === null || typeof after === "string"));
+        if (!proc || memoryWorks === null) return null;
+        check(memoryWorks);
+        const id = "skink-memory-list-" + Services.uuid.generateUUID();
+        const call = Promise.withResolvers();
+        memoryLists.set(id, call);
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory",
+          params: { action: "call", name: "memory_list", arguments: { query, ...(after !== null && { after }) }, _meta: {} } }) + "\n").catch(error => {
+          memoryLists.delete(id);
+          call.reject(error);
+        });
+        return call.promise;
+      }
+
       if (action === "settings.isDefaultBrowser") return ShellService.isDefaultBrowserAsync(false, false);
 
       if (action === "settings.makeDefaultBrowser") return void await ShellService.setDefaultBrowser(false);
@@ -2749,7 +2817,10 @@ export function connect(window) {
 
       if (action === "cancelModel") return cancelModel();
 
-      if (action === "memory.getState") return memoryState(args[0] === true);
+      if (action === "memory.getState") {
+        const state = await memoryState(args[0] === true);
+        return memorySaveFailed ? { ...state, memorySaveFailed: true } : state;
+      }
 
       if (action === "memory.retryInstall") {
         if (memoryWorks === false) {
