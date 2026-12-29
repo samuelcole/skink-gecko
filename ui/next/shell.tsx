@@ -659,6 +659,8 @@ interface PageAddress {
 }
 
 interface PaneHost {
+  canGoBack?(): boolean;
+  moveInHistory?(forward: boolean): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
@@ -838,6 +840,7 @@ function Composer({
   const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
+  const showBack = useNarrow() ? bar || (address && !at) : address;
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -1001,6 +1004,12 @@ function Composer({
         void submit();
       }}
     >
+      {showBack && !over && !paneHost()?.signingIn?.() && (
+        <button type="button" data-testid="page-back" className="skink-page-back"
+          disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.moveInHistory?.(false)}>
+          Back
+        </button>
+      )}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
@@ -2071,7 +2080,15 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
     }
     function onKeyDown(event: globalThis.KeyboardEvent) {
       const accel = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!accel || event.isComposing || event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return;
+      if (!accel || event.isComposing || event.shiftKey || event.altKey) return;
+      if (event.key === "[" || event.key === "]") {
+        if (back || document.querySelector("dialog:modal") || !paneHost()?.selected?.() || paneHost()?.signingIn?.()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) paneHost()?.moveInHistory?.(event.key === "]");
+        return;
+      }
+      if (event.key.toLowerCase() !== "t") return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat || document.querySelector("dialog:modal")) return;

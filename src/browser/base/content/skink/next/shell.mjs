@@ -18,7 +18,7 @@
 
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
-import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
+import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -441,6 +441,10 @@ const host = {
   },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
+  canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBack,
+  moveInHistory(forward) {
+    if (shown && !shown.skinkCovered && !signInOf(shown)) moveInHistory(shown, forward);
+  },
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),

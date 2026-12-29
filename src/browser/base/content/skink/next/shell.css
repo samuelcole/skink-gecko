@@ -623,11 +623,62 @@
   pointer-events: none;
 }
 
-:root[pages] [data-testid="add"]:not(:focus-within) .skink-address {
+.skink-pane-root .skink-page-back {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 52px;
+  height: 32px;
+  border-radius: 8px;
+  font: 13px / 18px var(--sans);
+  color: var(--ink);
+}
+
+.skink-page-back:disabled {
+  opacity: 0.45;
+}
+
+.skink-page-back:enabled:hover {
+  background: var(--press);
+}
+
+:root[pages] [data-testid="add"]:has(.skink-page-back) {
+  padding-inline-start: 56px;
+
+  & .skink-address {
+    left: 56px;
+  }
+}
+
+@media (max-width: 899px) {
+  .skink-pane-root .skink-page-back {
+    height: 44px;
+  }
+
+  [data-testid="add"] .skink-page-back {
+    top: 9px;
+  }
+
+  [data-bar] :is(.skink-bar-site, .skink-bar-note) {
+    left: 56px;
+  }
+
+  [data-bar] .skink-pane-root .skink-bar-open,
+  .skink-pane-root [data-bar] .skink-bar-open {
+    left: 52px;
+  }
+
+  [data-bar="up"] [data-testid="composer"] .skink-box-body {
+    padding-inline-start: 48px;
+  }
+}
+
+:root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
   display: flex;
 }
 
-:root[pages] [data-testid="add"]:not(:focus-within):has(.skink-address) textarea::placeholder {
+:root[pages] [data-testid="add"]:not(:has(textarea:focus)):has(.skink-address) textarea::placeholder {
   color: transparent;
 }
 

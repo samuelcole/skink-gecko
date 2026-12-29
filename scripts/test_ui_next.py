@@ -3545,6 +3545,58 @@ class UINext(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(look()["at"], f"{site}/a.html", "the page Tea is about")
 
+    def test_page_back(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text('<!doctype html><a href="b.html" style="display:block;height:100vh">Next</a>')
+        (folder / "b.html").write_text('<!doctype html><title>Second</title>Second')
+        site = self.pages_server(folder).rstrip("/")
+        a, b = (f"{site}/{name}.html" for name in "ab")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        at = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        back = "[data-testid=page-back]"
+        enabled = lambda: m.execute_script("return document.querySelector(arguments[0])?.matches(':enabled')", [back])
+        self.real_type(m, "[data-testid=add-input]", a + Keys.ENTER)
+        self.wait(lambda: at() == a, "first page")
+        time.sleep(0.6)
+        first = enabled()
+        m.execute_script("""
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ['mousedown', 'mouseup'])
+                window.synthesizeMouseEvent(type, r.left + 50, r.top + 50, {button: 0, clickCount: 1}, {});
+        """)
+        self.wait(lambda: at() == b and m.execute_script("return window.skinkPaneHost.selected().canGoBack"), "second page")
+
+        def shortcut(forward):
+            m.execute_script("""
+                const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error("no input");
+                const mod = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
+                const key = new KeyboardEvent("", arguments[1] ? {key: "]", code: "BracketRight", keyCode: 221} : {key: "[", code: "BracketLeft", keyCode: 219});
+                tip.keydown(mod); tip.keydown(key); tip.keyup(key); tip.keyup(mod);
+            """, ["Meta" if MAC else "Control", forward])
+
+        self.assertIs(first, False, "Back is present but disabled on the first page")
+        for width in (1200, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(enabled, "Back is available")
+            time.sleep(0.5)
+            self.screenshot(m, f"page-back-{width}")
+            self.real_click(m, back)
+            self.wait(lambda: at() == a and enabled() is False, "Back with the mouse")
+            self.assertEqual(m.execute_script('''
+                const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                return SkinkAgent.uses.get(window.skinkPaneHost.selected().skinkTask)?.input;
+            '''), "back", "Back counts as taking the page from Skink")
+            shortcut(True)
+            self.wait(lambda: at() == b and enabled(), "Forward")
+            m.execute_script("window.skinkPaneHost.selected().focus()")
+            shortcut(False)
+            self.wait(lambda: at() == a and enabled() is False, "Back from the page")
+            shortcut(True)
+            self.wait(lambda: at() == b and enabled(), "Forward from the page")
+
     def test_the_address_can_be_changed(self):
         """A click anywhere on the address selects all of it, as it was drawn.
         An address goes there in the same task, words start a new one, and

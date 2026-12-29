@@ -13,6 +13,16 @@ const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent
 
 const SUGGESTIONS = 5;
 
+// The menu, button and shortcuts are all the person's own move. Record
+// both the takeover and who requested the load before changing the page.
+export function moveInHistory(browser, forward) {
+  if (!(forward ? browser.canGoForward : browser.canGoBack)) return;
+  SkinkAgent.userInput(browser, forward ? "forward" : "back");
+  SkinkAgent.localAddresses.moving(browser);
+  if (forward) browser.goForward();
+  else browser.goBack();
+}
+
 export function installMenu() {
   const popup = document.createXULElement("menupopup");
   popup.id = "contentAreaContextMenu";
@@ -83,19 +93,15 @@ export function installMenu() {
       ? [command("Cut", "cmd_cut"), copy(), command("Paste", "cmd_paste"), all()]
       : context.onTextInput ? [copy(), all()]
       : selectionInfo && !selectionInfo.docSelectionIsCollapsed ? [copy()] : [];
-    // The person's own move, wherever it leads. What the page does then isn't.
-    const go = move => () => {
-      SkinkAgent.localAddresses.moving(browser);
-      move();
-    };
     const page = [
-      item("Back", go(() => browser.goBack()), browser.canGoBack),
-      item("Forward", go(() => browser.goForward()), browser.canGoForward),
+      item("Back", () => moveInHistory(browser, false), browser.canGoBack),
+      item("Forward", () => moveInHistory(browser, true), browser.canGoForward),
       // Marked as the person's, as Firefox marks going back and forward.
-      item("Reload", go(() => {
+      item("Reload", () => {
+        SkinkAgent.localAddresses.moving(browser);
         const history = browser.browsingContext?.sessionHistory;
         history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
-      })),
+      }),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
