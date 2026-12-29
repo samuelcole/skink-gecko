@@ -7366,10 +7366,8 @@ class UINext(unittest.TestCase):
     def test_a_press_anywhere_in_the_box_is_for_its_text(self):
         """In What's next? and in the reply, in and beside its lower half. A
         button still does its own thing, and text can still be selected."""
-        m = self.start_close_page()
-        self.real_click(m, "[data-testid=close-page]")
-        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "page closed", 5)
-        self.columns_settled(m)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
         press = lambda kinds, x, y: m.execute_script("""
             const [kinds, x, y] = arguments;
             for (const kind of kinds) window.synthesizeMouseEvent(kind, x, y, {button: 0, clickCount: 1}, {});
@@ -7388,6 +7386,28 @@ class UINext(unittest.TestCase):
                     press(["mousemove", "mousedown", "mouseup"], x, y)
                     self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), f"{box}-input")
             self.screenshot(m, f"{self._testMethodName}-{box}")
+        # Nothing open: a row under the words says where Skink runs.
+        self.real_type(m, "[data-testid=add-input]", "a task")
+        foot = lambda: m.execute_script("""
+            const r = document.querySelector("[data-testid=add] .skink-box-foot").getBoundingClientRect();
+            const b = document.querySelector("[data-testid=model-change]").getBoundingClientRect();
+            return [[(b.right + r.right) / 2, (r.top + r.bottom) / 2], [r.left + r.width / 2, r.top - 8]];
+        """)
+        for x, y in foot():
+            with self.subTest(place="the row under What's next?", at=(x, y)):
+                m.execute_script("document.activeElement?.blur()")
+                press(["mousemove", "mousedown", "mouseup"], x, y)
+                self.assertEqual(m.execute_script("return document.activeElement?.dataset?.testid ?? null"), "add-input")
+        self.screenshot(m, f"{self._testMethodName}-foot")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "its own button to open the choice")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to close")
+        self.real_type(m, "[data-testid=add-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
+        (self.data_root / "go").touch()
+        self.run_item(m, "say hello")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text]') && !document.querySelector('[data-testid=item-stop]')"), "its answer")
+        self.columns_settled(m)
         presses("composer")
         # Text is selected by dragging over it, and a press beside it keeps the words.
         self.real_type(m, "[data-testid=composer-input]", "some words to select")
@@ -7401,7 +7421,7 @@ class UINext(unittest.TestCase):
         chosen = m.execute_script("const t = document.querySelector('[data-testid=composer-input]'); return t.value.slice(t.selectionStart, t.selectionEnd)")
         self.assertTrue(chosen and "some words to select".startswith(chosen), chosen)
         # Send and Stop.
-        self.real_type(m, "[data-testid=composer-input]", Keys.META + "a" if MAC else Keys.CONTROL + "a")
+        self.real_type(m, "[data-testid=composer-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
         self.real_type(m, "[data-testid=composer-input]", "say slow")
         (self.data_root / "go").unlink()
         self.real_click(m, "[data-testid=composer] .skink-work")
