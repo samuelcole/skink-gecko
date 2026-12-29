@@ -2121,7 +2121,7 @@ export function connect(window) {
       const file = fileURI.QueryInterface(Ci.nsIFileURL).file;
       if (!file.exists()) return "File not found.";
       if (file.isDirectory()) return "That’s a folder.";
-      if (!file.isFile() || !/\.html?$/i.test(file.leafName)) return "Not an HTML file.";
+      if (!file.isFile()) return "Can’t open file.";
       const { browser } = ensurePane(null);
       SkinkAgent.localAddresses.release(browser);
       browser.loadURI(fileURI, { triggeringPrincipal: principal });

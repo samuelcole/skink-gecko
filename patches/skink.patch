@@ -160,7 +160,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1859,28 @@
+@@ -1803,6 +1859,32 @@
        }
      }
 
@@ -170,7 +170,11 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +      urls = urls.filter(({ uri, principal }) => {
 +        // Keep Firefox's command-line load separate from ordinary link strings.
 +        // Only the new window has a receiver for local files.
-+        if (uri.schemeIs("file") && Services.prefs.getBoolPref("skink.ui.next", false)) {
++        if (
++          uri.schemeIs("file") &&
++          Services.prefs.getBoolPref("skink.ui.next", false) &&
++          /^(?:html?|xhtml|xht|shtml)$/i.test(uri.QueryInterface(Ci.nsIURL).fileExtension)
++        ) {
 +          links.pending.push({ fileURI: uri, principal });
 +          return false;
 +        }
