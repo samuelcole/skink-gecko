@@ -262,8 +262,11 @@ Only the person's own close of the last page, not one through
 `page: null` in the window's `skink/items` update. This withdraws any
 hand-back offer, without sending the address or any page content. After a
 failed save the window retries three times, then warns that the page may
-open again at restart. Until it's saved, the window leaves out an offer from
-before the close that a look or `session/load` repeats.
+open again at restart. An agent that refuses to save it has withdrawn the
+offer all the same, unless the error's reason is `items_unreadable`. So the
+window doesn't tell it again while a turn of that task runs, and takes what
+that turn leaves as newer than the close. Until the close is saved, any other
+offer is left out, such as one that a look or `session/load` repeats.
 
 The registry also offers
 `webpane_open` (http(s), no credentials, a null triggering principal, into

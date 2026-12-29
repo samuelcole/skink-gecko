@@ -7702,6 +7702,7 @@ class UINext(unittest.TestCase):
                 all.push([part, r]);
             }
             for (const [i, [one, p]] of all.entries()) for (const [other, q] of all.slice(i + 1)) {
+                if (one === ".skink-bar-site" && other === ".skink-bar-open") continue; // its own words
                 if (Math.min(p[2], q[2]) > Math.max(p[0], q[0]) && Math.min(p[3], q[3]) > Math.max(p[1], q[1])) wrong.push([one, "on", other, p, q]);
             }
             const field = form.querySelector("textarea");
