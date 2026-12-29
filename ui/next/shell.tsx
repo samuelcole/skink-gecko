@@ -217,7 +217,14 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     setStorageWarning(null);
     nameModel();
   };
-  const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
+  const naming = useRef(0);
+  const nameModel = async () => {
+    const request = ++naming.current;
+    const name = await wire.providers.chatModel().catch(() => "");
+    if (request !== naming.current) return;
+    if (listRef.current) listRef.current.ai = name.split(" · ")[0]!;
+    setModel(name);
+  };
   const [choice] = useState(() => modelChoice(wire, (number, place) => {
     leftRef.current = null;
     chosenRef.current = true;
@@ -343,7 +350,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setMissing(model.reason === "model_missing");
         const { working } = choice.getSnapshot();
         if (working) list.settingUp(working);
-        nameModel();
+        // A saved sign-out no longer needs action if that AI is back in use.
+        const named = nameModel();
         // A download or sign-in that tasks asked for shows on them, so it
         // stops with the last of them.
         const { subscribe, getSnapshot } = list;
@@ -359,7 +367,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // this one has the task too, so nothing moves in between.
         if (reopen === null) show();
         else setReplacing(true);
-        void starting.start().then(() => {
+        void named.then(() => starting.start()).then(() => {
           if (reopen !== null) {
             setReplacing(false);
             if (listRef.current === starting) {
@@ -2673,9 +2681,6 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   // still there once it does.
   const [draft, setDraft] = useState("");
   const chooseAI = useCallback((at: SignIn | null) => choice.change(at), [choice]);
-  useEffect(() => {
-    if (agent) agent.list.ai = model.split(" · ")[0]!;
-  }, [agent, model]);
 
   // Tasks are this window's tabs, so closing one completes it.
   useEffect(
@@ -2725,7 +2730,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
-      <ModelName value={model}>
+      <ModelName value={choosing.working ? "" : model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen
