@@ -116,7 +116,8 @@ export async function checkMovedSignIn(win, api) {
 // The Otari models Skink takes when nobody chose one, the best first. Raise the
 // number with any change to the order, and Skink picks again.
 const PREVIOUS = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
-const PREFERRED = ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214", ...PREVIOUS];
+const STOPS = { Quick: "deepseek/deepseek-v4.1-flash-1214", Deep: "moonshotai/kimi-k3.1-pro" };
+const PREFERRED = [STOPS.Deep, STOPS.Quick, ...PREVIOUS];
 const PICK_VERSION = 2;
 // Where one provider offers a model in several ways, the only one Skink takes.
 // Bedrock's other name for this one lets any AWS region in the world have it.
@@ -154,6 +155,25 @@ export async function chooseZeroRetention(win, api, models, saved) {
   }
   check(!unknown);
   return null;
+}
+
+export function otariStop(pick) {
+  if (!promised(pick.api)) return null;
+  return pick.stop ?? (pick.checked && !pick.unmarked && Object.keys(STOPS).find(stop => STOPS[stop] === pick.name)) ?? null;
+}
+
+export async function otariStops(win, api) {
+  if (!promised(api)) return [];
+  const models = await gatewayModels(win, api);
+  const picks = [];
+  for (const [stop, name] of Object.entries(STOPS)) {
+    if (!models.some(m => m.id === name)) continue;
+    const entry = await catalogEntry(win, api, name);
+    check(entry);
+    const model = pickOffering(entry);
+    if (model) picks.push({ api, model, name, version: PICK_VERSION, checked: true, stop });
+  }
+  return picks;
 }
 
 // What the server says of one model, or null without a clear answer.
@@ -272,6 +292,19 @@ export async function pickAgain(win, lostMark) {
     before = choice();
     lostMark?.();
   }
+  if (old.stop) {
+    // A deliberate choice can move to another checked offering of that
+    // stop, never to a different stop or the unmarked opt-in path.
+    const next = STOPS[old.stop];
+    if (!next || !models.some(m => m.id === next)) return null;
+    const entry = await catalogEntry(win, api, next);
+    check(entry);
+    const model = pickOffering(entry);
+    if (!model || moved()) return null;
+    const pick = { api, model, name: next, checked: true, stop: old.stop, version: PICK_VERSION };
+    saveGateway(pick);
+    return pick;
+  }
   const pick = await chooseZeroRetention(win, api, models, name);
   if (moved()) return null;
   if (!pick) {
@@ -285,8 +318,13 @@ export async function pickAgain(win, lostMark) {
 // The same server's newest pick, for a message whose route is an earlier one.
 // Only for routes that Skink picked: one chosen by hand stays as it is.
 export async function newestPick(route) {
-  const { api, model, name } = route.provider === "Otari" ? savedGateway() : {};
-  return onlineRoute(api === route.destination && route.provider === "Otari" ? { provider: "Otari", destination: api, model, name } : route);
+  if (route.provider === "ChatGPT") {
+    const now = await onlineRoute(route);
+    return { ...now, effort: route.effort, stop: route.stop };
+  }
+  const { api, model, name, stop, unmarked } = savedGateway();
+  if (api === route.destination && stop && unmarked) throw Object.assign(new Error(), { name: "SkinkChoiceGone" });
+  return onlineRoute(api === route.destination ? { provider: "Otari", destination: api, model, name } : route);
 }
 
 export async function gatewayModels(win, api) {
@@ -320,7 +358,7 @@ export function savedGateway() {
 // `checked`: the server has said, at least once, whether this one is marked.
 // `unmarked`: nothing on Otari was found to be marked as keeping nothing, and
 // `anyway`: the person said to use this model all the same.
-export function saveGateway({ api, model, name, version, checked, unmarked, anyway }) {
+export function saveGateway({ api, model, name, version, checked, unmarked, anyway, stop }) {
   // An explicit conversation may still use an earlier pick. Keep unanswered
   // warnings by server and model until a yes or a fresh mark for that pair.
   let warnings = [];
@@ -334,7 +372,7 @@ export function saveGateway({ api, model, name, version, checked, unmarked, anyw
   const others = warnings.filter(([at, id]) => at !== api || id !== model);
   // Classic setup can save the same model without checking it.
   if (others.length !== warnings.length && !checked && !anyway) unmarked = true;
-  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway,
+  Services.prefs.setStringPref(GATEWAY_PREF, JSON.stringify({ api, model, name, version, checked, unmarked, anyway, stop,
     warnings: others.length ? others : undefined }));
 }
 

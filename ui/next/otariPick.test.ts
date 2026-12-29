@@ -19,7 +19,7 @@ Object.assign(globalThis, {
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, saveGateway, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
+const { otariStops, chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, saveGateway, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
@@ -62,6 +62,22 @@ test("a new Otari sign-in and Skink's previous pick both start on the checked De
 test("if Deep has no marked offering, prefer checked Quick to the old default", async () => {
   server({ [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false)] });
   assert.equal((await pickModel(globalThis, API)).model, "a:flash");
+});
+
+test("only named, marked options appear; a removed Quick stays blocked rather than becoming Deep", async () => {
+  const before = saved;
+  try {
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false)] });
+    const options = await otariStops(globalThis, API);
+    assert.deepEqual(options.map((o: { stop: string }) => o.stop), ["Quick"]);
+    saveGateway(options[0]);
+    assert.equal(JSON.parse(saved).stop, "Quick");
+    server({ [DEEP]: [offering("b:kimi", true)] });
+    assert.equal(await pickAgain(globalThis), null);
+    assert.equal(JSON.parse(saved).unmarked, true);
+    const route = await onlineRoute({ provider: "Otari", destination: API, model: "a:flash" });
+    await assert.rejects(newestPick(route));
+  } finally { saved = before; }
 });
 
 test("when neither new model is listed, the old order still uses the provider's exact name", async () => {

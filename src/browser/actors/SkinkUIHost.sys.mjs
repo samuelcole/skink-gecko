@@ -47,7 +47,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, CHATGPT_PORT_BUSY, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  MAY_STORE, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
+  MAY_STORE, mayKeep, newestPick, onlineRoute, otariStop, otariStops, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
@@ -1963,10 +1963,11 @@ export function connect(window) {
     const service = await startChatGPT();
     try {
       check(service.account === route.account);
-      const { model } = service.gateway;
-      const liveProc = await start(service.gateway);
+      const selected = await chatGPTChoice(route);
+      if (attempt !== token) { service.close(); return null; }
+      const liveProc = await start({ ...service.gateway, model: selected.model ?? service.gateway.model });
       closeWith(service, liveProc);
-      return { route: { ...route, model, name: service.modelName || model }, proc: liveProc, service };
+      return { route: selected, proc: liveProc, service };
     } catch (error) {
       service.close();
       throw error;
@@ -2011,6 +2012,7 @@ export function connect(window) {
       // It's tied to the account it was chosen with, which can be signed out
       // of while this waits.
       if (route.provider !== "Local") {
+        if (route.missing) throw new Told("Not sent. That choice is no longer available. Choose another.");
         const now = await newestPick(route);
         current();
         if (!sameAccount(now, route)) {
@@ -2159,6 +2161,7 @@ export function connect(window) {
       const record = chatRoute(params.sessionId);
       const { provider } = mine.route ?? (record && !record.byDefault ? record.route : chosen);
       return refuse(error instanceof Told ? error.message
+        : error?.name === "SkinkChoiceGone" ? "Not sent. That choice is no longer available. Choose another."
         : provider === "Local" ? "Not sent. Skink’s AI isn’t installed, or its file is damaged."
         : error?.name === "ChatGPTPortBusy" ? "Not sent. " + CHATGPT_PORT_BUSY
         : "Not sent. Could not use " + provider + ". Check your sign-in.");
@@ -2374,6 +2377,53 @@ export function connect(window) {
   }
 
   // A notice by the list, not consent. Sending still asks its own question.
+  async function chatGPTChoice(route) {
+    const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+    const { choices, selected } = await ChatGPT.capabilities(route.account);
+    const picked = choices.find(c => c.stop === selected);
+    return picked ? { ...route, ...picked } : { ...route, missing: true };
+  }
+
+  // Never accept a model name, account or endpoint from the picker. Resolve
+  // the named stop again against the same live sign-in before saving it.
+  async function answerChoices(provider, stop) {
+    const started = defaultRoute;
+    const current = () => started === defaultRoute && !modelJobs.size && !!agreedToUse(started);
+    check(started && started.provider === provider && current());
+    check(stop === undefined || ["Quick", "Everyday", "Deep"].includes(stop));
+    let options, next, detail;
+    if (provider === "Otari") {
+      const names = { Quick: "DeepSeek Flash", Deep: "Kimi K3.1 Pro" };
+      const api = started.destination;
+      const picks = await otariStops(window, api);
+      check(current() && gatewayIdentity(api) === started.account && savedGateway().api === api);
+      options = picks.map(p => p.stop);
+      if (!stop) {
+        const selected = otariStop(savedGateway());
+        return { provider, options, selected, detail: names[selected], missing: !!selected && !options.includes(selected) };
+      }
+      const pick = picks.find(p => p.stop === stop);
+      check(pick);
+      saveGateway(pick);
+      next = { ...started, ...asOtari(pick) };
+      detail = names[stop];
+    } else {
+      check(provider === "ChatGPT");
+      const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+      const picked = stop && await ChatGPT.chooseStop(started.account, stop, current);
+      const { choices, selected, missing } = await ChatGPT.capabilities(started.account, !stop);
+      check(current());
+      options = choices.map(c => c.stop);
+      const choice = picked || choices.find(c => c.stop === selected);
+      next = choice ? { ...started, ...choice, missing: false } : { ...started, missing };
+      detail = choice?.name && choice.name !== choice.model ? choice.name : "ChatGPT";
+    }
+    defaultRoute = next;
+    for (const [number, waiting] of routes) if (waiting === started) routes.set(number, next);
+    showPick();
+    return { provider, options, selected: stop ?? next.stop, missing: next.missing, detail };
+  }
+
   function showPick() {
     const warning = defaultRoute?.provider === "Otari" && mayKeep(defaultRoute) ? MAY_STORE : null;
     emit({ pane: "modelRenewed", args: [warning] });
@@ -2569,10 +2619,10 @@ export function connect(window) {
       check(proc === liveProc);
       chatGPT.set(service.account, service);
     }
-    const { gateway: { model }, modelName } = chatGPT.get(route.account);
+    const selected = await chatGPTChoice(route);
     if (job.cancelled) return false;
     saveYes(route);
-    return useByDefault({ ...route, model, name: modelName || model }, "--chatgpt");
+    return useByDefault(selected, "--chatgpt");
   }
 
   // One choice at a time: {progress, ended, cancelled, stop?, download?}.
@@ -2876,10 +2926,18 @@ export function connect(window) {
         return server ? unsureWords(server) : null;
       }
 
+      if (action === "answerChoices") return answerChoices(...args);
+
       // What new conversations use.
       if (action === "chatModel") {
         if (!defaultRoute) return "";
         const { provider, name, destination } = defaultRoute;
+        if (provider === "ChatGPT") return provider + " · " + (defaultRoute.missing ? "Unavailable" : defaultRoute.stop);
+        if (provider === "Otari") {
+          const pick = savedGateway();
+          const stop = otariStop(pick);
+          if (stop) return provider + " · " + (pick.unmarked ? "Unavailable" : stop);
+        }
         return provider === "Local" ? "On " + destination.replace("This", "this") : provider + " · " + name;
       }
 

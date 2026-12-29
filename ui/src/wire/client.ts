@@ -115,6 +115,15 @@ export interface PermissionsPolicy {
 }
 export type PermissionsField = "access" | "acting" | "tools";
 
+export type AnswerStop = "Quick" | "Everyday" | "Deep";
+export interface AnswerChoices {
+  provider: string;
+  selected?: AnswerStop;
+  options: AnswerStop[];
+  missing?: boolean;
+  detail?: string;
+}
+
 export interface ChatModelChoice {
   choice: string;
   label: string;
@@ -450,6 +459,8 @@ export class SkinkWireClient {
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
+    answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
+      this.request("answerChoices", provider, stop),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>

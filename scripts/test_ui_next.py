@@ -6427,6 +6427,8 @@ class UINext(unittest.TestCase):
 
     def choose(self, m: Marionette, answer: str) -> None:
         """Answers the question of where Skink's AI should run."""
+        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]')"):
+            self.real_click(m, "[data-testid=change-provider]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.real_click(m, f"[data-testid=choice-{answer}]")
 
@@ -13250,6 +13252,33 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
+    def test_otari_picker_changes_the_next_message(self):
+        deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick, deep]
+        server.catalog = {quick: [("safe:flash", True)], deep: [("safe:kimi", True)]}
+        env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.run_app(ui_next=True, extra_env=env)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.wait(lambda: "Deep" in self.model_line(m), "Otari · Deep")
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "safe:kimi")
+        self.real_click(m, "[data-testid=model-change]")
+        self.real_click(m, '[data-stop="Quick"]')
+        self.wait(lambda: "Quick" in self.model_line(m), "Otari · Quick")
+        self.real_click(m, "[data-testid=model-change]")
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) > before, "the next turn", 30)
+        body = json.loads(self.chats(server)[-1]["body"])
+        self.assertEqual(body["model"], "safe:flash")
+        self.assertIn("I like cedar.", json.dumps(body["messages"]))
+        m = self.restart(m, env)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "Quick" in self.model_line(m), "the saved choice")
+
     def test_otari_upgrades_its_own_previous_pick(self):
         large, deep = "mistralai/mistral-large-4", "moonshotai/kimi-k3.1-pro"
         server = self.stand_in()
@@ -16405,7 +16434,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         self.real_click(m, "[data-testid=item-run]")
         self.choose(m, "chatgpt")
         self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
-        self.wait(lambda: self.model_named(m) == ["ChatGPT", "ChatGPT · GPT Test", "Skink’s AI: ChatGPT · GPT Test. Change", 1], "the line to name it")
+        self.wait(lambda: self.model_named(m) == ["ChatGPT · Everyday", "", "Skink’s AI: ChatGPT · Everyday. Change", 1], "the line to name the stop")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Which AI is it?" in self.model_line(m), "the account’s choices")
+        self.real_click(m, ".skink-answer-links button:first-child")
+        self.wait(lambda: "GPT Test" in self.model_line(m), "the name behind Everyday")
+        self.real_click(m, "[data-testid=model-change]")
         self.assertIsNone(self.question(m))
 
         # Signed in already: one click is the choice, and the yes.
@@ -19835,7 +19869,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: len(self.chats(server)) == 1, "Otari to receive the request")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "the default to change")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT · Everyday", "the default to change")
         release.set()
         self.wait(lambda: "Otari says there isn't enough credit for this request." in m.execute_script(self.CONVERSATION),
                   "the refusal to name the original service")
@@ -20423,7 +20457,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         m.execute_script(fixture + "fixture.script = arguments[0]", script_args=[script])
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "ChatGPT to be the AI")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT · Everyday", "ChatGPT to be the AI")
         self.run_item(m, "Compare both of these.")
         goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
 
