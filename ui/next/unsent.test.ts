@@ -55,6 +55,19 @@ test("closing after a refusal saves the same words again in both boxes", async (
   assert.deepEqual(agent.told, [["task", undefined], ["reply", "i1"], ["task", undefined], ["reply", "i1"]]);
 });
 
+test("rendering again doesn't keep retrying a refused draft", async () => {
+  const unsent = new Unsent(1);
+  const agent = fakeAgent(undefined, true);
+  await unsent.use(agent, () => {});
+  const words = { new: "too long", items: {} };
+  unsent.keep(words);
+  unsent.save();
+  await settle();
+  unsent.keep(words);
+  await settle();
+  assert.equal(agent.told.length, 1);
+});
+
 test("closing sends the latest words even before the first save answers", async () => {
   const unsent = new Unsent();
   const agent = fakeAgent();

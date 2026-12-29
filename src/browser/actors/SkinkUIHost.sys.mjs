@@ -2739,8 +2739,6 @@ export function connect(window) {
           window.skinkPaneHost?.closeTask(session);
         } finally {
           leaving = null;
-          const record = addresses.get(session);
-          if (record) record.want = undefined; // no follow-up write after removal
           addresses.delete(session);
         }
         return;

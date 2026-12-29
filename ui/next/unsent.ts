@@ -29,7 +29,7 @@ export class Unsent {
   #words: UnsentWords = { new: "", items: {} };
   // Last saved or in flight per box (undefined key for a new task).
   // Until we've read the agent's copy, don't risk writing over it.
-  #told: Map<string | undefined, { text: string | null }> | null = null;
+  #told: Map<string | undefined, { text: string; refused?: boolean }> | null = null;
   #client: Client | null = null;
   #restored = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -63,11 +63,11 @@ export class Unsent {
 
   // Not put off by more typing, so a crash costs half a second of it at most.
   #later(): void {
-    this.#timer ??= setTimeout(() => this.save(), this.#pause);
+    this.#timer ??= setTimeout(() => this.save(false), this.#pause);
   }
 
-  /** Tells the agent whatever it hasn't been told. */
-  save(): void {
+  /** Retry unchanged refusals on pagehide, not on every render. */
+  save(closing = true): void {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     const told = this.#told;
@@ -76,12 +76,12 @@ export class Unsent {
     for (const id of new Set([...told.keys(), ...Object.keys(items)])) {
       const text = id === undefined ? words : items[id] ?? "";
       const last = told.get(id);
-      if (text === (last ? last.text : "")) continue;
+      if (text === (last?.text ?? "") && !(closing && last?.refused)) continue;
       // Don't wait for an earlier reply: pagehide may be our last chance.
       // A refusal invalidates only its own attempt, even after a reconnect.
-      const attempt: { text: string | null } = { text };
+      const attempt = { text, refused: false };
       told.set(id, attempt);
-      this.#client.saveUnsent(text, id).catch(() => { attempt.text = null; });
+      this.#client.saveUnsent(text, id).catch(() => { attempt.refused = true; });
     }
   }
 }
