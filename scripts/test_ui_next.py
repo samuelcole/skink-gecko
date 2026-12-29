@@ -8426,6 +8426,56 @@ class UINext(unittest.TestCase):
                              "it closes the page, and never clears the words")
             self.quit_app(m)
 
+    def test_close_page_while_another_is_checked(self):
+        """A page that's slow to say whether it was edited doesn't keep the
+        next task's page from closing. Left meanwhile, it stays open itself."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "inner.html").write_text("""<!doctype html><script>
+            onmessage = () => { parent.postMessage(1, '*'); const end = Date.now() + 4000; while (Date.now() < end); }</script>""")
+        base = self.pages_server(folder).rstrip("/")
+        other = base.replace("127.0.0.1", "localhost")  # another site, so a process of its own
+        (folder / "slow.html").write_text(f"<!doctype html><title>Slow</title><iframe src='{other}/inner.html'></iframe>")
+        (folder / "plain.html").write_text("<!doctype html><title>Plain</title>")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        shown = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+        idle = lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')")
+        for name in ("plain", "slow"):
+            self.run_item(m, f"open {base}/{name}.html")
+            self.wait(lambda: shown() == f"{base}/{name}.html" and idle(), f"the {name} page")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().browsingContext.getAllBrowsingContextsInSubtree().map(c => c.currentWindowGlobal?.documentURI.spec).join()") ==
+                  f"{base}/slow.html,{other}/inner.html", "both frames")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, """
+            window.wrappedJSObject.eval("onmessage = () => { document.title = 'Busy'; }; frames[0].postMessage(1, '*')");
+        """)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Busy", "the frame to be busy", 3)
+        # In one go: the check gives up on a frame after 1.5 seconds.
+        took = m.execute_async_script("""
+            const [plain, done] = arguments, began = Date.now();
+            const press = () => document.querySelector("[data-testid=close-page]").click();
+            press();
+            document.querySelector("[data-testid=item] [data-testid=item-open]").click();
+            const wait = setInterval(() => {
+              if (window.skinkPaneHost.selected()?.currentURI.spec !== plain && Date.now() - began < 5000) return;
+              clearInterval(wait);
+              press();
+              done(Date.now() - began);
+            }, 5);
+        """, script_args=[f"{base}/plain.html"])
+        self.assertLess(took, 1200, "too slow: the first check may have ended by itself")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.list().map(p => p.url)") == [f"{base}/slow.html"],
+                  "the plain page to close, and only that", 5)
+        time.sleep(2)  # the first check has ended too
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.list().map(p => p.url)"), [f"{base}/slow.html"])
+        self.open_row(m, f"open {base}/slow.html")
+        self.wait(lambda: shown() == f"{base}/slow.html", "the slow page again")
+        time.sleep(3)  # its frame is no longer busy
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: not m.execute_script("return window.skinkPaneHost.list().length"), "it to close as well", 5)
+
     def test_close_page_edit_during_the_check(self):
         """Words that arrive without a key or a click, while another frame is
         still being asked. Whichever frame they're in, it isn't too late."""
@@ -19994,6 +20044,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=T
         (self.data_root / "refuse").unlink()
         self.let_go(server, "dan")
         self.wait(lambda: told("cat") == 2, "cat's close, once its own work ends", 20)
+        self.wait(lambda: "For dan: done." in self.conversation(m, "cat"), "the answer to cat's second message", 30)
         self.assertEqual(self.pages_open(m), [])
 
     def test_close_page_asked_for_by_one_of_several_tasks(self):

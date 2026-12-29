@@ -518,7 +518,7 @@ function sayClosed() {
   });
 }
 
-let closing = false;
+let closing = null; // the one under way: { browser }
 async function closePage(request) {
   const browser = shown;
   if (!browser && !request && coming.has(viewing) && !document.querySelector("dialog:modal")) {
@@ -534,16 +534,18 @@ async function closePage(request) {
   }
   const version = pageVersion;
   const global = browser?.browsingContext?.currentWindowGlobal;
-  if (closing || !global || signInOf(browser) || document.querySelector("dialog:modal")) return false;
+  // One for a page that's no longer on show gives way: it would come to nothing.
+  if (closing?.browser === browser || !global || signInOf(browser) || document.querySelector("dialog:modal")) return false;
   // Skink's request is for the page as it was. The person's own is for the page
   // that's open, whatever they or it did since.
-  const current = () => shown === browser && browser.isConnected &&
+  const mine = { browser };
+  const current = () => closing === mine && shown === browser && browser.isConnected &&
     global === browser.browsingContext?.currentWindowGlobal &&
     (!request || (!browser.skinkCovered && version === pageVersion && request.session === browser.skinkTask &&
       !request.signal?.aborted && request.active()));
-  if (!current()) return false;
-  closing = true;
+  closing = mine;
   try {
+    if (!current()) return false;
     // Used or edited meanwhile, a frame's answer may be from before.
     // Before a pane's first page has come, there's nothing in it to lose.
     const clean = isBlank(browser) && browser.skinkCovered || await cleanPage(browser) && version === pageVersion;
@@ -563,7 +565,7 @@ async function closePage(request) {
     sayClosed();
     return "closed";
   } finally {
-    closing = false;
+    if (closing === mine) closing = null;
   }
 }
 

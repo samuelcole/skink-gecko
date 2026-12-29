@@ -385,7 +385,9 @@ export class TaskList {
     const left = [...this.#tickets].filter(([, { choice }]) => choice === NEXT_AI).map(([id]) => id);
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
-    for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
+    // Behind something that waits for the next AI too, they go when that does: see #findModel.
+    const waits = (id: string) => this.#modelWaitingEntries.some(entry => entry.id === id && entry.choice === NEXT_AI);
+    for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !(held && waits(id))) this.takeBack(id);
     for (const [id, entry] of this.#next) {
       const words = entry.later.filter(other => other.choice === NEXT_AI);
       if (!words.length) continue;
@@ -835,9 +837,7 @@ export class TaskList {
     const at = this.#modelWaitingEntries.findIndex(entry => entry.id === id && withdrawn(entry.followUp));
     if (at !== -1 && next) {
       const { resolve } = this.#modelWaitingEntries[at]!;
-      this.#modelWaitingEntries[at] = { id, followUp: next.text, choice: next.choice, resolve: sent => {
-        if (!sent) this.returned?.(id, next.text, sent === false);
-      } };
+      this.#modelWaitingEntries[at] = { id, followUp: next.text, choice: next.choice, resolve: sent => this.#giveBack(id, next.text, sent) };
       resolve(null);
       this.#set({ next: this.#line() });
       // Those written for another AI follow these, as in #sendWaiting.
@@ -963,9 +963,7 @@ export class TaskList {
     // What they were a reply to went wrong: they may want to say something else.
     if (this.#state.runErrors[id]) return this.takeBack(id);
     this.#next.delete(id);
-    const back = (sent: Sent) => {
-      if (!sent) this.returned?.(id, entry.text, sent === false);
-    };
+    const back = (sent: Sent) => this.#giveBack(id, entry.text, sent);
     // Once these are on their way, the words for the next AI are next.
     const [then, ...later] = entry.later;
     const follow = () => then && this.#follow(id, { ...then, closes: false, later });
@@ -978,6 +976,15 @@ export class TaskList {
     this.#set({ next: this.#line() });
     void this.run(id, entry.text, entry.choice).then(back);
     follow();
+  }
+
+  /** Gives words back that weren't answered, before any that waited to follow them. */
+  #giveBack(id: string, text: string, sent: Sent): void {
+    const next = this.#next.get(id);
+    if (sent === null && next && this.#state.runErrors[id]) {
+      next.text = `${text}\n\n${next.text}`;
+      this.takeBack(id);
+    } else if (!sent) this.returned?.(id, text, sent === false);
   }
 
   /** Takes them out of the line, and gives them back. */

@@ -22,7 +22,8 @@ function agent(texts: string[]) {
   // stops: a stopped turn ends only with end(). lists: how the list was when
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity };
+  // refuses: words the browser keeps from the agent.
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "" };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -46,6 +47,10 @@ function agent(texts: string[]) {
     }
     if (method === "session/prompt") {
       assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
+      if (params.prompt[0].text === slow.refuses) {
+        out({ id, error: { code: -32603, message: "Not sent.", data: { reason: "not_sent" } } });
+        return undefined;
+      }
       turns.set(params.sessionId, id!);
       prompts.push(params);
       tell(params.sessionId, turns.size > slow.places ? "queued" : "running");
@@ -407,17 +412,26 @@ test("a hand-back that hasn't gone out yet isn't sent once its page is closed, a
   assert.deepEqual(prompts.map(params => params.sessionId), ["p2"]);
 });
 
+/** A hand-back that waits for the model, with a reply for this AI and one for the next. */
+async function twoReplies() {
+  const it = agent(["a"]);
+  Object.assign(it.items[0]!, { sessionId: "p1" });
+  await it.list.start();
+  let box = ""; // as shell.tsx does: before anything newer there
+  it.list.returned = (_id, text, shown) => { box = shown ? box || text : box ? `${text}\n\n${box}` : text; };
+  it.list.setModelState("loading");
+  return { ...it, box: () => box, reply() {
+    it.list.sendNext("i1", "one");
+    it.list.settingUp("otari");
+    it.list.sendNext("i1", "two");
+  } };
+}
+const sentTo = (prompts: Message["params"][]) => prompts.map(params => [params.prompt[0].text, params._meta?.choice ?? params.choice]);
+
 test("closing the page keeps every reply behind its hand-back, for each AI", async () => {
-  const { list, items, prompts, end } = agent(["a"]);
-  Object.assign(items[0]!, { sessionId: "p1" });
-  await list.start();
-  const back: string[] = [];
-  list.returned = (_id, text) => back.push(text);
-  list.setModelState("loading");
+  const { list, prompts, end, box, reply } = await twoReplies();
   void list.handBack("i1");
-  list.sendNext("i1", "one");
-  list.settingUp("otari");
-  list.sendNext("i1", "two");
+  reply();
   list.closedPage("i1");
   list.chose(1);
   list.setModelState("ready");
@@ -426,5 +440,57 @@ test("closing the page keeps every reply behind its hand-back, for each AI", asy
     if (prompts.length > n) end("p1");
   }
   await settle();
-  assert.deepEqual([prompts.map(params => params.prompt[0].text), back], [["one", "two"], []]);
+  assert.deepEqual([sentTo(prompts), box()], [[["one", 0], ["two", 1]], ""]);
+});
+
+test("a reply for an AI that isn't used after all goes back in the box, also behind one that waits for the model", async () => {
+  for (const closed of [true, false]) {
+    const { list, prompts, end, box, reply } = await twoReplies();
+    const how = closed ? "page closed" : "in the line";
+    if (closed) {
+      void list.handBack("i1");
+      reply();
+      list.closedPage("i1");
+    } else {
+      list.setModelState("ready");
+      void list.run("i1");
+      await settle();
+      reply();
+      list.setModelState("loading");
+      end("p1");
+      await settle();
+    }
+    list.stayed();
+    assert.equal(box(), "two", how);
+    list.setModelState("ready");
+    await settle();
+    end("p1");
+    await settle();
+    list.chose(1);
+    await settle();
+    assert.deepEqual([sentTo(prompts), box(), list.getSnapshot().next], [[...(closed ? [] : [["a", 0]]), ["one", 0]], "two", {}], how);
+  }
+});
+
+test("replies that never reached the agent go back in the box in order", async () => {
+  for (const closed of [true, false]) {
+    const { list, turns, prompts, slow, end, box, reply } = await twoReplies();
+    slow.refuses = "one";
+    if (closed) {
+      void list.handBack("i1");
+      reply();
+      list.closedPage("i1");
+    } else {
+      list.setModelState("ready");
+      void list.run("i1");
+      await settle();
+      reply();
+    }
+    list.chose(1);
+    list.setModelState("ready");
+    await settle();
+    if (!closed) end("p1");
+    await settle();
+    assert.deepEqual([box(), prompts.length, turns.size], ["one\n\ntwo", closed ? 0 : 1, 0], closed ? "page closed" : "in the line");
+  }
 });
