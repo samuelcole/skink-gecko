@@ -554,10 +554,11 @@ export class SkinkPageChild extends JSWindowActorChild {
       }
       // The words in the page's own menus. One in its header can greet the person.
       case "Skink:Menus": {
-        const parts = [];
+        // A role is a list of words, in any case.
+        const header = "header, [role~=banner i]", parts = [];
         let length = 0;
-        for (const menu of doc.querySelectorAll("nav, [role=navigation]")) {
-          if (menu.closest("header, [role=banner]") || menu.querySelector("header, [role=banner]")) continue;
+        for (const menu of doc.querySelectorAll("nav, [role~=navigation i]")) {
+          if (menu.closest(header) || menu.querySelector(header)) continue;
           const text = (menu.innerText ?? "").replace(/\s+/g, " ").trim();
           if (text) parts.push(text);
           length += text.length;
