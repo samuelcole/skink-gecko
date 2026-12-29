@@ -557,10 +557,13 @@ export function connect(window) {
 
   // A popup can replace the page between the agent's last look and the
   // answer. Stop that turn rather than answering on the person's behalf.
-  function stopHiddenQuestion(session) {
+  // With several tasks, Skink's own sign-in page over it stops nothing: the
+  // question waits until that closes, unless it's answered (`answered`) before.
+  function stopHiddenQuestion(session, answered = false) {
     const turn = turns.get(session);
     const question = turn?.question;
     if (!question) return false;
+    if (several && !answered && window.skinkPaneHost?.signingIn()) return false;
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
@@ -2473,7 +2476,7 @@ export function connect(window) {
       if (msg.id == null || !("result" in msg || "error" in msg) || !asked) return;
       const turn = turns.get(asked.params?.sessionId);
       if (turn?.question?.id === msg.id) {
-        if (stopHiddenQuestion(turn.session)) return;
+        if (stopHiddenQuestion(turn.session, true)) return;
         turn.allowedOn = several && msg.result?.outcome?.optionId === "allow"
           ? webDocument(turn.question.browser)?.global : null;
         turn.question = null;

@@ -109,7 +109,8 @@ A message that had to wait for an online AI is checked again as it's about to go
 the agent asks `_skink/may_send`, and the host answers it itself, from the sign-in,
 and whether that AI may store what it's sent. The yes it was sent with still
 counts after another AI is chosen. If the answer is no, the message ends as
-`"not_sent"`.
+`"not_sent"`. A question about a step on a page also stays while Skink's own
+sign-in page covers that page.
 
 While `skink.ui.siteLearning` is on, the host also says on every prompt whether
 its window is private (`_meta.privateBrowsing`). The bundle can't set it, and

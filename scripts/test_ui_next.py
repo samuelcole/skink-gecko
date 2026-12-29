@@ -18657,11 +18657,18 @@ sys.exit(proc.wait())
         def finishes():
             time.sleep(1)
             self.assertEqual(agents(), before, "the agent that both tasks share was ended")
-            self.assertNotIn(bob()["status"], ("Stopped.", "Ready"), "bob ended with the other's account")
+            self.assertTrue(self.at_work(m, bob()["name"]), "bob ended with the other's account")
             self.assertNotIn("Quit Skink", m.execute_script("return document.documentElement.innerText ?? document.documentElement.textContent"))
             gate.set()
-            self.wait(lambda: bob()["status"] == "Ready", "bob to finish", 30)
+            self.wait(lambda: not self.at_work(m, bob()["name"]), "bob to finish", 30)
+            self.assertIn(bob()["status"] or "", ("", "Ready"))  # it says so only if it isn't the one on show
+            self.assertIn("Opened 127.0.0.1", self.said_in(m, bob()["name"]))
         return finishes
+
+    def said_in(self, m, name):
+        self.open_row(m, name)
+        self.wait(lambda: next(row for row in self.rows(m) if row["name"] == name)["open"], "it on show")
+        return m.execute_script("return document.getElementById('conversation-root').innerText")
 
     def agent_pids(self):
         listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
