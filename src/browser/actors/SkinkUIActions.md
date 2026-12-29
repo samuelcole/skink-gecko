@@ -76,6 +76,8 @@ the old UI doesn't have:
 | --- | --- | --- | --- |
 | `settings.accounts` | — | `{provider, id, name, inUse, search}[]` | Every Otari server and ChatGPT account signed in to. An Otari `id` is the saved address in full, which signing out needs: its origin alone misses a sign-in from before Otari's API moved. |
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed. Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
+| `settings.sites` | `after` (last origin, or `null`) | `{sites, more} \| null` | Sites with saved notes, even if learning is off. Each row has only the HTTPS origin and whether a search is known. `null` while the agent is starting. |
+| `settings.removeSite` | `origin` | nothing | Remove the agent’s saved notes for that exact origin. Already absent counts as success. Neither action is available to a page or model. |
 | `settings.forgetMemory` | `id` of the selected memory | `boolean` | Only the person's window calls `memory_forget`. True confirms the mark, false means it failed. A lost reply is uncertain; never retry automatically. |
 | `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
@@ -96,6 +98,14 @@ as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
 record before opening a page again. On retries only, the host adds
 `_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
 its address or contents. Neither flag grants sharing or page permission.
+While `skink.ui.siteLearning` is on, the host also says on every prompt whether
+its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
+anything but `false` keeps the agent from using or learning a site's guide.
+The result of opening, reading or outlining an `https` page then also carries the
+words in that page's own menus, at most 8,000 characters
+(`_meta.skink.navigation`, beside the result and never in its text). Menus in
+the page's header are left out, and all of them in a private window. The agent
+only compares them with the words in an address.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
@@ -253,7 +263,7 @@ registry per session (`session/new`/`session/load` above), offering only
 `webpane_open` (http(s), no credentials, a null triggering principal, into
 this window's one pane via `skinkPaneHost.createPane`; a net error or an
 HTTP 4xx/5xx response is an error, not a success, and so is a local address
-the agent didn't mark `_meta.skink.typed`) and the visible pane's own
+the agent didn't mark `_meta.skink.typed`; with `search`, see below) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
 Tools are offered only while the pane is the shown one, and republished
@@ -277,6 +287,30 @@ Unless noted, `session` is a chat's session id and must be a non-empty
 string up to 256 characters; an action under `pane.`, `pages.` or `relay.`
 (other than `relay.active`) is routed to that session's own pane state and
 returns `null`/throws if no pane is attached.
+
+#### `webpane_open` with `search`
+
+Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`. Switched during a task, the offer changes at once.
+A results page that fails but stays on show comes back as any failed page does, with its address, title and status, so the
+agent can leave a bot check to the person.
+
+The site opens first, unless that page is on show already. Then `searchAddress()` in `SkinkPageChild` looks for one
+form marked as a search (`type=search`, `role=search` or `searchbox`, `<search>`,
+`enterkeyhint=search`), and the address it would lead to opens as any other page
+does. Nothing is typed on the page, no form is sent, and the page isn't told. So
+it needs no more permission than opening an address does. A `POST` form, a box
+with no form, and a page with two searches are left for `webpane_act`.
+
+The mark is the page's claim. A form that asks for more than the words, or leads
+to another site, isn't used. Known limit: a site can mark a newsletter or message
+box as its search, and Skink can't always tell. The search words then go to that
+form on the same site, as an address, and the site could treat them as a sign-up
+or a message. Hidden fields go along, to that site only. If the
+results fail to open, or lead to another site or a local address, the site's page
+comes back and the model is told to go on without `search`.
+
+skink-agent asks first in a chat that recalled a memory, and refuses more than
+200 bytes.
 
 ### Providers and setup
 
