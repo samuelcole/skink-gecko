@@ -8240,6 +8240,59 @@ class UINext(unittest.TestCase):
         self.assertTrue(m.execute_script("return Services.appinfo.accessibilityEnabled"))
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_look_right_after_a_press_shows_what_it_changed(self):
+        """Firefox tells its accessibility tree about a change a moment later.
+        Read before that, a press that worked looked as if it did nothing."""
+        class Counter(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = b"<!doctype html><title>Counter</title><button onclick='n.value++'>Next</button><output id=n>0</output>" \
+                    b"<button onclick='setTimeout(() => f.remove(), 5)'>Shut</button><iframe id=f srcdoc='<p>inner'></iframe>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Counter))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Open it. CALL " + json.dumps(
+            [dict(name="pages__webpane_open", arguments=dict(url=f"http://127.0.0.1:{server.server_port}/"))]))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the page")
+        seen = m.execute_async_script("""
+            const done = arguments[0];
+            (async () => {
+              const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+              const seen = [];
+              let {outline} = await actor.sendQuery("Skink:Outline", {});
+              for (let i = 1; i <= 30; i++) {
+                const ref = outline.match(/"Next".*\\[ref=(e\\d+)\\]/)[1];
+                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+                const pressed = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
+                ({outline} = await actor.sendQuery("Skink:Outline", {}));
+                seen.push([pressed.ok, new RegExp(`\\\\b${i}\\\\b`).test(outline.replace(/\\[ref=e\\d+\\]/g, ""))]);
+              }
+              // A frame that goes while the look waits doesn't hold it up.
+              const ref = outline.match(/"Shut".*\\[ref=(e\\d+)\\]/)[1];
+              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+              const before = outline.includes("inner");
+              const {ok} = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
+              const began = Date.now();
+              ({outline} = await actor.sendQuery("Skink:Outline", {}));
+              return {seen, outline, before, ok, ms: Date.now() - began};
+            })().then(done, error => done({error: String(error)}));""", script_timeout=60000)
+        print(seen)
+        self.assertEqual(seen.get("seen"), [[True, True]] * 30)
+        print(seen["ms"], "ms with a frame gone")
+        self.assertEqual((seen["before"], seen["ok"], "inner" in seen["outline"]), (True, True, False))
+        self.assertIn("Next", seen["outline"])
+        self.assertLess(seen["ms"], 400)
+
     def test_skink_clicks_and_types_within_the_limits(self):
         """The whole way from a model's call to the page: what's allowed, what
         asks and what's refused, at each limit, in the shipped agent's code."""
@@ -11491,11 +11544,12 @@ class UINext(unittest.TestCase):
 
         self.run_item(m, call("What does this page say?", ("pages__webpane_open", dict(url=base + "/pond.html")),
                               ("pages__webpane_read", {}), search, read))
-        self.wait(lambda: len(said()) == 1 and idle() and len(steps()) == 4, "the page's task", timeout=60)
+        self.wait(lambda: len(said()) == 1 and idle() and len(steps()) >= 2, "the page's task", timeout=60)
         shown = steps()
         self.screenshot(m, f"{self._testMethodName}-page")
-        self.assertEqual([step[1] for step in shown], ["completed", "completed", "failed", "failed"], shown)
-        self.assertIn("Couldn\u2019t look in your completed tasks", shown[2][2].replace("'", "\u2019"))
+        # The agent turns the page's search down before it becomes a step.
+        self.assertEqual([step[:2] for step in shown],
+                         [["pages__webpane_open", "completed"], ["pages__webpane_read", "completed"]], shown)
 
     def test_an_online_ai_asks_for_anothers_tasks(self):
         """A task done with one AI is completed. Another one, chosen later, is
@@ -12705,6 +12759,54 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, again=True)
         self.wait_agent_ready(m)
         self.wait_memory(m, "start", 30)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_message_lost_to_memory_is_said(self):
+        """The memory service can't store one message. The window says so, in
+        words that hold nothing of it, and goes on saying it."""
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in")
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "installed")
+        self.ask_scripted(m, "I like birch spoons.")
+        self.wait(lambda: len(self.facts()) == 1, "the first one to be remembered")
+        self.assertEqual(self.memory_line(m), ["installed", ""])
+        self.ask_scripted(m, "Forget the full disk.")
+        self.wait_memory(m, "saveFailed")
+        words = "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget."
+        for dark in (False, True):
+            for width in (1280, 390, 320):
+                self.look(m, width, 800, dark)
+                if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
+                    self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
+                # It fades in: having a height doesn't mean anyone can read it.
+                hidden = []
+                def readable():
+                    hidden[:] = [m.execute_script("""
+                        const line = document.querySelector('[data-testid=memory-state]');
+                        const words = document.createRange();
+                        words.selectNodeContents(line);
+                        const lines = [...words.getClientRects()];
+                        if (!lines.length) return "no height";
+                        for (let el = line; el; el = el.parentElement) {
+                          const style = getComputedStyle(el);
+                          if (Number(style.opacity) < 1 || style.visibility !== "visible") return `${style.visibility}, opacity ${style.opacity}`;
+                        }
+                        // What's cut off or covered isn't what the pointer finds there.
+                        for (const {left, right, top, bottom} of lines)
+                          for (const x of [left + 2, right - 2])
+                            if (!line.contains(document.elementFromPoint(x, (top + bottom) / 2))) return `not on show at ${x}, ${(top + bottom) / 2}`;
+                        return "";
+                    """)]
+                    return hidden == [""]
+                try:
+                    self.wait(readable, f"the notice to be readable at {width}, dark {dark}")
+                except AssertionError as error:
+                    self.screenshot(m, f"{self._testMethodName}-{width}-hidden")
+                    raise AssertionError(f"{error}: {hidden}") from None
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}")
+        self.ask_scripted(m, "I like maple bowls.")
+        self.wait(lambda: len(self.facts()) == 2, "the next one to be remembered")
+        self.assertEqual(self.memory_line(m), ["saveFailed", words])
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_nothing_waits_while_memory_starts(self):

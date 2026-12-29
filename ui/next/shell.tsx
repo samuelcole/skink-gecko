@@ -2032,7 +2032,7 @@ function useUnmoved(list: TaskList | null, now: ListState, choice: ModelChoice) 
 
 /** On a narrow screen New task takes the same route as ‹ List. Remember
  * which task to go back to, including how far its conversation was open. */
-function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState) {
+function useNewTask(list: TaskList | null, open: Item | undefined, state: ListState, hasDraft: boolean) {
   const narrow = useNarrow();
   const reading = useRef<Reading>({ up: null, earlier: false, news: false });
   const [back, setBack] = useState<{ item: Item; reading: Reading } | null>(null);
@@ -2052,13 +2052,14 @@ function useNewTask(list: TaskList | null, open: Item | undefined, state: ListSt
   }, [open, narrow, back, state.removing, state.unseen]);
   const wasNarrow = useRef(narrow);
   useLayoutEffect(() => {
-    // Keep the new-task box in reach, but leave address edits with their page.
+    // An empty box can get focus automatically when there's nothing to reply to.
+    // Keep a draft in reach, but leave address edits with their page.
     if (!wasNarrow.current && narrow && open) {
       const box = document.querySelector("[data-testid=add]");
-      if (box?.hasAttribute("data-over") || (!paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
+      if (box?.hasAttribute("data-over") || (hasDraft && !paneHost()?.address?.() && box?.matches(":focus-within"))) onNew();
     }
     wasNarrow.current = narrow;
-  }, [narrow, open, onNew]);
+  }, [narrow, open, onNew, hasDraft]);
   useEffect(() => {
     const mac = navigator.platform.startsWith("Mac");
     function goBack() {
@@ -2137,7 +2138,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
-  const { fresh, onNew, back, reading } = useNewTask(list, open, state);
+  const { fresh, onNew, back, reading } = useNewTask(list, open, state, draft !== "");
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
   const conversationShown = open !== undefined && !!agent && !!list;
@@ -2469,6 +2470,7 @@ function ListScreen({
 const MEMORY_WORDS = {
   installing: "Memory is downloading. Nothing is remembered yet.",
   installed: "", // Keep reporting the state, without a row or an announcement.
+  saveFailed: "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.",
   failed: "Memory didn’t download. Nothing is being remembered.",
   waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
   checking: "Memory is starting.",
@@ -2481,10 +2483,13 @@ const MEMORY_WORDS = {
  * whether Skink can remember, with Try again on a failure, inline. Never a
  * task (no check circle — there's nothing to complete), and never an empty
  * row: nothing at all when there's no model yet. `hidden` covers what's already said elsewhere
- * (a download in progress, an online model's own error). `about` is
+ * (a download in progress, an online model's own error), except that messages
+ * were lost: those are earlier ones, whatever goes on now. `about` is
  * whatever changes what there is to say. */
 function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
   const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
   const [tries, setTries] = useState(0);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2493,8 +2498,9 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       let next: typeof words = "";
       let asking = false;
       try {
-        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null };
+        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null; memorySaveFailed?: boolean };
         asking = known.asking === true;
+        if (!over && known.memorySaveFailed) setSaveFailed(true);
         // Between two tries it's neither, for a moment.
         if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
       } catch {
@@ -2511,7 +2517,8 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       clearTimeout(timer);
     };
   }, [wire, about, tries]);
-  const state = hidden ? "" : words;
+  const status = hidden ? "" : words;
+  const state = saveFailed && (!status || status === "installed") ? "saveFailed" : status;
   const shown = state === "installed" ? "" : state;
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
@@ -2532,6 +2539,7 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
       }} />
       <span role="status" data-testid="memory-state" data-state={state}>
         {shown && MEMORY_WORDS[shown]}
+        {shown && saveFailed && shown !== "saveFailed" && ` ${MEMORY_WORDS.saveFailed}`}
         {(shown === "failed" || shown === "room" || shown === "start" || shown === "unreadable") && (
           <>
             {" "}

@@ -3953,7 +3953,7 @@ class Native(e2e.Skink):
         self.connect_chatgpt()
         self.fixture("fixture.mode = 'drop'")
         self.send_question("Name a flower.")
-        note = "Something went wrong, so this turn didn't finish."
+        note = "Something went wrong, so this didn't finish. Try again."
         shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
         # Each hosted account has its own store.
         stores = lambda: list((self.root / "goose").rglob("chats.json"))
@@ -4082,7 +4082,7 @@ class Native(e2e.Skink):
             try:
                 self.wait(shown, "the refused question after a restart", 20)
                 self.wait(
-                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    lambda: ("This Mac" if e2e.MAC else "This device") + " ran short of memory. Close some apps and try again." in self.text(),
                     "the memory note after a restart",
                     20,
                 )
