@@ -21,8 +21,10 @@ made up and served from this computer.
 - test_switched_during_a_task: the model is offered search only while it's on.
 - test_stopped_before_it_opens: Stop never opens the page again.
 - test_taken_before_the_search: the model is told that the page is the person's.
-- test_a_remembered_site: "What should I make next?" leads to a site the person
+- test_a_remembered_site, test_no_remembered_site_without_its_setting:
+  "What should I make next?" leads to a site the person
   told Skink of in another chat, and to a search there for what someone wants.
+  Only with skink.ui.siteSuggestions on as well.
   The real local model and memory service: needs --model, SKINK_MEMORY_ARCHIVE_NEXT
   and an app with an agent that does this. Skipped without them.
 """
@@ -534,6 +536,13 @@ class UISiteSearch(UINext):
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs a Mac, --model and SKINK_MEMORY_ARCHIVE_NEXT")
     def test_a_remembered_site(self):
+        self.remembered_site(suggests=True)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs a Mac, --model and SKINK_MEMORY_ARCHIVE_NEXT")
+    def test_no_remembered_site_without_its_setting(self):
+        self.remembered_site(suggests=False)
+
+    def remembered_site(self, suggests):
         self.require_model()
         asked = []
 
@@ -563,7 +572,7 @@ class UISiteSearch(UINext):
         self.addCleanup(server.shutdown)
         port = server.server_port
         m = self.run_app(ui_next=True, model=True, memory=Path(os.environ["SKINK_MEMORY_ARCHIVE_NEXT"]).resolve(strict=True), extra_prefs={
-            "skink.ui.siteSearch": True, "network.dns.localDomains": "planbarn.example", "network.socket.forcePort": f"443={port}",
+            "skink.ui.siteSearch": True, **({"skink.ui.siteSuggestions": True} if suggests else {}), "network.dns.localDomains": "planbarn.example", "network.socket.forcePort": f"443={port}",
             "network.lna.address_space.public.override": f"127.0.0.1:{port}",
             # Nothing else is reached: nobody answers there.
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
@@ -588,6 +597,12 @@ class UISiteSearch(UINext):
         asked.clear()
         self.run_item(m, "What should I make next?")
         ready = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        if not suggests:
+            self.wait(lambda: not idle(), "it to start", 60)
+            self.wait(lambda: idle() or ready(), "the answer", 240)
+            self.assertFalse(ready(), "it asked to search a site they didn't name")
+            self.assertEqual(asked, [])
+            return
         self.wait(ready, "the question", 240)
         self.screenshot(m, f"{self._testMethodName}-asking")
         question = m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
