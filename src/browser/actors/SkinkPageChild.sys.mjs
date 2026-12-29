@@ -89,16 +89,23 @@ export class SkinkPageChild extends JSWindowActorChild {
     const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
     const dbg = new globalThis.Debugger();
     const page = dbg.addDebuggee(win);
-    const windows = [win];
+    if (!this.#keeper) {
+      this.#keeper = new globalThis.Debugger();
+      this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
+    }
+    // It gets the windows now: a frame can be another site's by the end.
+    const keeper = this.#keeper;
+    keeper.addDebuggee(win);
     // The site's own functions can live in a frame of the same origin.
     const contexts = [this.browsingContext];
     for (const context of contexts) {
       if (contexts.length + context.children.length > 64) break;
       contexts.push(...context.children);
-      const other = context.window;
+      // Another site's frame is in another process, and can't be looked into.
+      const other = context.currentWindowContext?.isInProcess && context.window;
       if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
         dbg.addDebuggee(other);
-        windows.push(other);
+        keeper.addDebuggee(other);
       }
     }
 
@@ -185,10 +192,6 @@ export class SkinkPageChild extends JSWindowActorChild {
       // tool's own code.
       try {
         if (source) {
-          const keeper = (this.#keeper ??= new globalThis.Debugger());
-          for (const one of windows) {
-            if (!Cu.isDeadWrapper(one)) keeper.addDebuggee(one);
-          }
           const stop = { hit: () => ({ return: undefined }) };
           for (const frame of own) {
             if (!frame.terminated) keeper.adoptFrame(frame).onStep = stop.hit;

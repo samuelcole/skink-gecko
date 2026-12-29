@@ -385,6 +385,39 @@ class UISavedTools(site_files.UISiteFiles):
             after = self.wait_took(m)
             print("the page's work, ms: fresh", fresh, "after a run", after)
             self.assertLess(after, 3 * fresh + 5)
+        with self.subTest("the page's WebAssembly after a run"):
+            self.open_site(m, "plain")
+            speed = """window.wasm = new Function(`setTimeout(() => {
+                const {w} = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,7,5,1,1,119,0,0,
+                  10,30,1,28,1,1,127,3,64,32,1,65,31,108,32,0,106,33,1,32,0,65,1,107,34,0,13,0,11,32,1,11]))).exports;
+                let best = 1e9; for (let k = 0; k < 8; k++) { const began = performance.now(); w(5e7); best = Math.min(best, performance.now() - began); }
+                window.took = best; }, 50)`); window.took = 0; window.wasm()"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertEqual(run("return 1")["text"], "1")
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's WebAssembly, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 1.5 * fresh + 5)
+        with self.subTest("the page's speed after a frame moved to another site"):
+            self.open_site(m, "plain")
+            speed = """window.work = new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); let n = 0; for (let i = 0; i < 3e7; i++) n = (n * 31 + i) | 0;
+                best = Math.min(best, performance.now() - began); } return best`);
+              window.took = 0; setTimeout(() => { window.took = work(); }, 50)"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertEqual(run("document.querySelector('iframe').src = 'https://other.example/inner'; await new Promise(r => setTimeout(r, 1500)); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's work, a frame moved, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 3 * fresh + 5)
+            self.assertEqual(now()["late"], 0, "it went on")
+        with self.subTest("beside a frame of another site"):
+            got = run("return 1")
+            print("beside a frame of another site", got)
+            self.assertEqual(got.get("text"), "1")
+        self.open_site(m, "plain")
         with self.subTest("the page's own function it started"):
             self.page_script(m, """window.slow = new Function(`return (async () => { await new Promise(r => setTimeout(r, 600));
                 const began = performance.now(); let n = 0; for (let i = 0; i < 2e6; i++) n = (n * 31 + i) | 0; window.took = performance.now() - began; })()`); window.took = 0; window.slow()""")
