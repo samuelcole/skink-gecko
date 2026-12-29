@@ -1771,10 +1771,6 @@ export function connect(window) {
           }
           if (parsed.method === undefined) {
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
-              if (visitWrites.delete(parsed.id)) {
-                if (parsed.result?.stored === true) Services.prefs.setBoolPref(usedVisits, true);
-                if (!visitWrites.size && !uncertainWrite) Services.prefs.clearUserPref(writingVisit);
-              }
               if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
                   episodePage()?.global === episode.global) {
                 episode.generation = parsed.result.generation;
@@ -2747,21 +2743,14 @@ export function connect(window) {
   let episode = null;
   const usedVisits = "skink.ui.browsingMemory.used";
   const clearing = "skink.ui.browsingMemory.cleared";
-  // If the window quits before the first acknowledgement, a later clear
-  // must still reach the store. A refused first save isn't proof of use.
-  const writingVisit = "skink.ui.browsingMemory.writing";
-  const uncertainWrite = Services.prefs.getBoolPref(writingVisit, false);
-  const visitWrites = new Set();
   const rememberVisits = () => mayObserve() && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) &&
     !Services.prefs.getBoolPref(clearing, false);
   const visits = browsingVisits(({origin, generation, ...observation}) => {
     if (!rememberVisits()) return;
-    const id = GUIDE + Services.uuid.generateUUID();
-    if (!Services.prefs.getBoolPref(usedVisits, false)) {
-      visitWrites.add(id);
-      Services.prefs.setBoolPref(writingVisit, true);
-    }
-    episodeRequest(id, {
+    // A save can reach disk even if its reply is lost. From the first
+    // attempt on, clearing history must also ask memory to erase visits.
+    Services.prefs.setBoolPref(usedVisits, true);
+    episodeRequest(GUIDE + Services.uuid.generateUUID(), {
       action: "observe", origin, generation, observation,
     });
   });
@@ -2860,7 +2849,7 @@ export function connect(window) {
   window.addEventListener("unload", () => Services.prefs.removeObserver(clearing, pendingChanged), {once: true});
   forgetWhenCleared(window, {
     async visits(what) {
-      if (!Services.prefs.getBoolPref(writingVisit, false) && !Services.prefs.getBoolPref(usedVisits, false)) return true;
+      if (!Services.prefs.getBoolPref(usedVisits, false)) return true;
       if (!proc || !memoryWorks) return false;
       const erased = await settingsCall({action: "call", name: "memory_clear_browsing", arguments: what});
       return Number.isInteger(erased?.removed);

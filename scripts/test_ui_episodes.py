@@ -38,7 +38,10 @@ AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
             out(id=m['id'], result={'generation': ''})
             continue
         with open(data + "/episodes", "a") as f: print(json.dumps(m["params"]), file=f)
-        out(id=m["id"], result={})
+        if m['params']['action'] == 'observe' and os.path.exists(data + '/lost-reply'):
+            out(id=m['id'], error={'code': -32603, 'message': 'lost reply'})
+        else:
+            out(id=m["id"], result={})
         continue''')
 
 
@@ -307,6 +310,17 @@ class Episodes(UISearches):
 
     def test_clear_guides_failed_erase(self):
         self.check_clear_without_memory('installed')
+
+    def test_clear_after_lost_visit_reply(self):
+        m = self.shop(visits=True)
+        (self.data_root / 'lost-reply').touch()
+        self.submit(m)
+        self.wait(lambda: any(e['action'] == 'observe' for e in self.episodes()), 'the visit', timeout=25)
+        # A second round trip ensures the failed save reply was read first.
+        self.click_page(m, '#next')
+        self.wait(lambda: any(s.get('name') == 'Next' for e in self.episodes() for s in e.get('steps', [])), 'next episode')
+        m.execute_script("Services.obs.notifyObservers(null, 'browser:purge-sessionStorage', null)")
+        self.wait(lambda: (self.data_root / 'tried-memory').exists(), 'erase even an unacknowledged visit', timeout=5)
 
     def test_search_remembered_separately(self):
         m = self.shop(visits=True)
