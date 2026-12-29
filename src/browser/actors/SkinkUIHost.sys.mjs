@@ -53,7 +53,7 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -1610,6 +1610,8 @@ export function connect(window) {
     memoryWorks = null;
     for (const call of memoryLists.values()) call.reject(new Error("Skink's AI stopped"));
     memoryLists.clear();
+    for (const answer of guideCalls.values()) answer(null);
+    guideCalls.clear();
     const pending = starting;
     starting = null;
     proc = null;
@@ -1674,7 +1676,11 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
-            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
+              guideCalls.get(parsed.id)?.(parsed.error ? null : asObject(parsed.result));
+              guideCalls.delete(parsed.id);
+              return;
+            }
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -2254,6 +2260,7 @@ export function connect(window) {
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
   const memoryLists = new Map(); // Settings reads, not chat requests
+  const guideCalls = new Map(); // what's asked about learned sites -> what waits for it
   // The saved copy failed its check, so the next try replaces it.
   let modelDamaged = false;
   function cancelModel() {
@@ -2618,6 +2625,32 @@ export function connect(window) {
       params: { action: "search", ...search } }) + "\n").catch(() => {});
   });
 
+  // The agent's answer, or null if it has none.
+  const askGuides = params => new Promise(resolve => {
+    if (!proc) return void resolve(null);
+    const id = GUIDE + Services.uuid.generateUUID();
+    guideCalls.set(id, resolve);
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/memory", params }) + "\n").catch(() => {
+      guideCalls.delete(id);
+      resolve(null);
+    });
+  });
+  forgetWhenCleared(window, async ({ host, under }) => {
+    if (!host) return !!await askGuides({ action: "site_search_clear" });
+    let page, after = "";
+    do {
+      page = await askGuides({ action: "site_search_list", after });
+      if (!Array.isArray(page?.sites)) return false;
+      for (const { origin } of page.sites) {
+        after = origin;
+        const site = new URL(origin).host;
+        if ((site === host || (under && site.endsWith("." + host))) &&
+            !await askGuides({ action: "site_search_remove", origin })) return false;
+      }
+    } while (page.more && page.sites.length);
+    return true;
+  });
+
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
@@ -2724,6 +2757,7 @@ export function connect(window) {
         emit({ channel: id, type: "open" });
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
+        removeCleared().catch(() => {}); // what was cleared while no agent ran
         showPick();
         if (defaultRoute?.provider === "Otari") void renewPick(liveProc, defaultRoute);
         return;

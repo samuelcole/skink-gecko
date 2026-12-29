@@ -115,7 +115,7 @@ class Sites(BaseHTTPRequestHandler):
 
 
 class UISiteFiles(UIPages):
-    def start(self, on=True):
+    def start(self, on=True, shot=True):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plain.example",
                         "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
@@ -133,7 +133,8 @@ class UISiteFiles(UIPages):
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
         })
-        self.addCleanup(lambda: self.screenshot(m, self._testMethodName))
+        if shot:
+            self.addCleanup(self.screenshot, m, self._testMethodName)
         # Skink's own opening goes nowhere on this computer, where these made-up
         # names lead. So its look-up answers as it would for a public site.
         m.execute_script("""
@@ -299,6 +300,74 @@ class UISiteFiles(UIPages):
                 for file in self.root.rglob(f"https-{name}.example.json") for section in json.loads(file.read_text())["guide"]["sections"])
             self.wait(lambda: len(addresses()) == 3, f"what it learned of {name}", timeout=40)
             self.assertEqual(addresses(), ["/hollis", "/list/openings", "/list/{name}"], name)
+
+    def learned(self):
+        """The sites with a saved guide, by the names of their files."""
+        return sorted(file.name.removeprefix("https-").split(".")[0] for file in self.root.rglob("https-*.example.json"))
+
+    def learn(self, m, *names):
+        for name in names:
+            self.run_item(m, f"TELL me about https://{name}.example/hours CALL " + json.dumps([
+                dict(name="pages__webpane_open", arguments=dict(url=f"https://{name}.example/hours")),
+                dict(name="pages__webpane_read", arguments={})]))
+            self.wait(lambda: name in self.learned(), f"what it learned of {name}", timeout=40)
+
+    def clear(self, m, how, *args):
+        self.assertTrue(m.execute_async_script("""
+            const [how, name, done] = arguments, flags = Ci.nsIClearDataService;
+            const principal = () => Services.scriptSecurityManager.createContentPrincipalFromOrigin(`https://${name}.example`);
+            const {PlacesUtils} = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            const told = {onDataDeleted: failed => done(!failed)};
+            ({
+              site: () => Services.clearData.deleteDataFromSite(`${name}.example`, {}, true, flags.CLEAR_COOKIES_AND_SITE_DATA, told),
+              itself: () => Services.clearData.deleteDataFromPrincipal(principal(), true, flags.CLEAR_COOKIES_AND_SITE_DATA, told),
+              all: () => Services.clearData.deleteData(flags.CLEAR_COOKIES_AND_SITE_DATA, told),
+              visit: () => PlacesUtils.history.insert({url: `https://${name}.example/hours`, visits: [{date: new Date()}]}).then(() => done(true)),
+              page: () => PlacesUtils.history.remove(`https://${name}.example/hours`).then(done),
+              history: () => PlacesUtils.history.clear().then(() => done(true)),
+            })[how]();""", script_args=[how, *(args or [None])]), how)
+
+    def test_clearing_a_site_removes_what_it_learned(self):
+        m = self.start()
+        self.learn(m, "menus", "member", "plain")
+        self.clear(m, "itself", "menus")  # as a site does at sign-out
+        self.clear(m, "visit", "plain")
+        self.clear(m, "visit", "member")
+        self.clear(m, "site", "menus")
+        self.wait(lambda: self.learned() == ["member", "plain"], "only that site to go", timeout=15)
+        self.clear(m, "page", "plain")
+        self.wait(lambda: self.learned() == ["member"], "the site with no history left to go", timeout=15)
+        self.wait(lambda: not m.execute_script("return Services.prefs.getBoolPref('skink.ui.siteGuides.cleared', false)"), "nothing left to clear")
+
+    def test_a_site_clearing_itself_removes_nothing(self):
+        m = self.start()
+        self.learn(m, "menus")
+        self.clear(m, "itself", "menus")
+        time.sleep(3)
+        self.assertEqual(self.learned(), ["menus"])
+
+    def test_clearing_everything_removes_all_it_learned(self):
+        m = self.start()
+        for how in ("all", "history"):
+            with self.subTest(how):
+                self.learn(m, "menus", "plain")
+                if how == "history":
+                    self.clear(m, "visit", "plain")
+                self.clear(m, how)
+                self.wait(lambda: self.learned() == [], "everything to go", timeout=15)
+
+    def test_what_was_cleared_as_it_quit_goes_at_the_next_start(self):
+        m = self.start(shot=False)  # this window is gone by the end
+        self.learn(m, "menus")
+        self.quit_app(m)
+        with open(self.root / "profile" / "prefs.js", "a") as prefs:
+            prefs.write('user_pref("skink.ui.siteGuides.cleared", true);\n')
+        self.assertEqual(self.learned(), ["menus"])
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.learned() == [], "everything to go", timeout=15)
+        self.wait(lambda: not m.execute_script("return Services.prefs.getBoolPref('skink.ui.siteGuides.cleared', false)"), "nothing left to clear")
 
     def test_off_it_asks_for_nothing(self):
         m = self.start(on=False)
