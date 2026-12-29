@@ -43,6 +43,7 @@ GUIDE = "# Lantern library\n\nOpening hours are on the page called Quillfeather.
 WORD = "Quillfeather"
 MENUS = """<!doctype html><title>{title}</title><header><nav>Greetings Hollis</nav></header>
 <nav>Home <a href="/openings">Openings</a> Marlowe</nav><div role="banner"><div role="navigation">Hello Hollis</div></div>
+<div role="banner "><nav>Welcome Hollis</nav></div><div role="none BANNER"><nav>Dear Hollis</nav></div>
 <div role="navigation">Catalogue</div><p>Open until eight."""
 SITES = ("plain", "moved", "page", "missing", "big", "slow", "home")
 MOVERS = ("leaving", "away", "short", "menus", "member")
