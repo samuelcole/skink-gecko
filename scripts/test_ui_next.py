@@ -19943,14 +19943,14 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
                 inputSchema: {type: "object", properties: {day: {type: "string"}}, required: ["day"]},
                 execute({day}) { asked.push(day); return {content: [{type: "text", text: `Closes at 9 p.m. on ${day}`}]}; }});
         </script>""")
-        base = self.pages_server(folder)
-        host = urlsplit(base).netloc
-        tool = f"pages__{host.replace('.', '_').replace(':', '_')}_page__closing"
+        host = "library.example.com"
+        base = self.pages_server(folder, host)
+        closing = f"{host.replace('.', '_')}_page__closing"
+        tool = "pages__" + closing
         server = self.stand_in(Scripted)
-        closing = tool.removeprefix("pages__")
         server.script = [f"{base}/hours.html", (closing, {"day": "Tuesday"}), "It closes at 9 p.m.",
                          (closing, {"day": "Friday"}), "I didn't look."]
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs=self.public_prefs)
         self.sign_in(m, server, "chat-key", use="chat")
         self.choose_in_old_ui(m, server)
         m = self.restart(m)
@@ -19968,13 +19968,14 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.wait(lambda: texts()[-1:] == [words] and not prompt(), f"the answer {words!r}", timeout=60)
 
         self.run_item(m, "When does the library close on Tuesday?")
-        self.wait(lambda: len(sent()) == 2, "the page to be opened", timeout=60)
+        self.wait(lambda: len(sent()) >= 2, "the page to be opened", timeout=60)
         offered = {t["function"]["name"]: t["function"]["description"] for t in sent()[1].get("tools", [])}
         self.assertIn(tool, offered, "the model must be offered the page's own tool")
         self.assertEqual(offered[tool], "The site's words, not Skink's: When the library closes on a day.")
         self.assertNotIn(tool, [t["function"]["name"] for t in sent()[0].get("tools", [])], "no page was open yet")
         self.wait(prompt, "the question before the tool runs", timeout=60)
-        self.assertIn(f"closing on {host}", prompt())
+        self.assertIn(f"Let Skink send this to {host}?", prompt())
+        self.assertIn("Tuesday", prompt())
         self.screenshot(m, f"{self._testMethodName}-asks")
         time.sleep(1)
         self.assertEqual((ran(), len(sent())), ([], 2), "nothing may run before the answer")
@@ -19984,7 +19985,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
 
         self.real_type(m, "[data-testid=composer-input]", "And on Friday?" + Keys.ENTER)
         self.wait(prompt, "the question again: a yes counts once", timeout=60)
-        self.assertIn(f"closing on {host}", prompt())
+        self.assertIn(f"Let Skink send this to {host}?", prompt())
         self.assertIn("Friday", prompt())
         self.assertEqual(ran(), ["Tuesday"])
         answers("permission-deny", "I didn't look.")
