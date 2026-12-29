@@ -9,7 +9,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). Worker briefs: [roles](.
 
 ## Plan
 
-Read the routed docs and the actual code. Write the smallest complete path to acceptance, with a named consumer and no speculative foundation.
+Read the routed docs and the actual code. Write the smallest complete path to acceptance, with a named consumer and no speculative foundation. Include the [design check](../../../docs/agent-workflow.md#design-check) here before substantial work.
 
 - One coherent unit stays inline.
 - Split only at real boundaries: Skink's window and its actors, the agent's link to the browser, the services the app starts, the React renderer, Firefox's own files (`patches/skink.patch`), docs. Record each unit's outcome, files, dependencies and owner.
