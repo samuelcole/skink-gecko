@@ -128,6 +128,14 @@ const device = navigator.platform.startsWith("Mac") ? "this Mac" : "this device"
 export const NO_SPACE = `Skink couldn’t save that. Free up some space on ${device}, then try again.`;
 const MAX_TEXT_BYTES = 4096; // the agent's own limit
 
+function recovery(error: AcpError, ai: string): Refusal | undefined {
+  const kind = REFUSALS.get(error.reason ?? "");
+  return kind !== "key" ? kind
+    : ai === "ChatGPT" ? { place: "chatgpt", server: null }
+    : ai === "Otari" ? { place: "otari", server: error.otariOrigin ?? "" }
+    : "request";
+}
+
 function readable(error: unknown, ai = "", action: "save" | "remove" = "save"): string {
   if (error instanceof AcpError) {
     const refusal = REFUSALS.get(error.reason ?? "");
@@ -480,13 +488,7 @@ export class TaskList {
     } catch (caught) {
       const ai = (caught instanceof AcpError && caught.provider) || this.ai;
       error = readable(caught, ai);
-      if (caught instanceof AcpError) {
-        const kind = REFUSALS.get(caught.reason ?? "");
-        refusal = kind !== "key" ? kind
-          : ai === "ChatGPT" ? { place: "chatgpt", server: null }
-          : ai === "Otari" ? { place: "otari", server: caught.otariOrigin ?? "" }
-          : "request";
-      }
+      if (caught instanceof AcpError) refusal = recovery(caught, ai);
     }
     if (refusal || error !== (this.#state.runErrors[id] ?? null)) {
       const runErrors = { ...this.#state.runErrors };
@@ -579,7 +581,7 @@ export class TaskList {
       const visiting = has(this.#state.visiting?.identifier ?? null) ? null : this.#state.visiting;
       const open = has(this.#state.open) || visiting ? this.#state.open : null;
       const suggestions = this.#state.suggestions.filter(({ identifier }) => !this.#accepted.has(identifier));
-      this.#set({ items: this.#asked(items), found, visiting, open, suggestions });
+      this.#set({ ...this.#restoreStops(items), items: this.#asked(items), found, visiting, open, suggestions });
     } catch (error) {
       if (turn === this.#refreshes && !keepError) this.#set({ error: readable(error) });
     }
@@ -599,6 +601,28 @@ export class TaskList {
     // One can have gone back on the list meanwhile.
     const found = answer.filter(item => item.state === "archived" && !this.#state.items?.some(other => other.identifier === item.identifier));
     this.#set({ found, foundFor: this.#query });
+  }
+
+  // Only on first seeing a task. A refresh after signing back in must not
+  // put the old prompt back before the person can press Try again.
+  #restoreStops(items: Item[]): Partial<ListState> {
+    const stopped = items.filter(item => item.status === "failed" && item.stopReason && !this.#state.items?.some(old => old.identifier === item.identifier));
+    if (!stopped.length) return {};
+    const runErrors = { ...this.#state.runErrors };
+    const refusals = { ...this.#state.refusals };
+    for (const { identifier, stopReason } of stopped) {
+      const { provider, reason } = stopReason!;
+      if (provider !== "ChatGPT" && provider !== "Otari") continue;
+      if (reason !== "signed_out" && reason !== "key_refused" && reason !== "sign_in_changed") continue;
+      // The live host calls a replaced sign-in signed_out; the saved code
+      // distinguishes replacement from an explicit sign-out.
+      const error = reason === "sign_in_changed"
+        ? new AcpError(`Stopped, because your ${provider} sign-in changed. Send your message again.`, "signed_out", provider)
+        : new AcpError("", "key_refused", provider);
+      runErrors[identifier] = readable(error, provider);
+      refusals[identifier] = recovery(error, provider)!;
+    }
+    return { runErrors, refusals };
   }
 
   /** First read of the list. Items ticked off just before the last close

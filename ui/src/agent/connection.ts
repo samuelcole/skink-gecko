@@ -243,6 +243,7 @@ export interface Item {
   sessionId?: string;
   taskIdentifier?: string;
   status?: TaskStatus;
+  stopReason?: { provider: "ChatGPT" | "Otari"; reason: "signed_out" | "key_refused" | "sign_in_changed" };
   result?: string;
   /** From `findItems`: who said the words it was found by, and a few of
    * them. Missing when its own name has them. */

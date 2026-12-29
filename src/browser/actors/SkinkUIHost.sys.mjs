@@ -492,6 +492,8 @@ export function connect(window) {
   // and kills one it already started but nobody wants anymore.
   let starting = null;
   let proc = null;
+  let initializing;
+  let savesStopReason = false;
   let channel = null;
   let attempt = null;
   let stopping = Promise.resolve();
@@ -1801,6 +1803,10 @@ export function connect(window) {
               if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
               removals.delete(parsed.id);
             }
+            if (initializing !== undefined && parsed.id === initializing) {
+              initializing = undefined;
+              savesStopReason = parsed.result?._meta?.skink?.stopReason === true;
+            }
             const { items, item } = asObject(parsed.result);
             if (typeof item?.identifier === "string" && !item.sessionId && !addresses.has("item:" + item.identifier)) {
               const page = viewing === null ? window.skinkPaneHost?.selected() : null;
@@ -2054,8 +2060,10 @@ export function connect(window) {
     if (known && proc) {
       lent.delete(lentKey(route));
       const liveProc = proc;
+      // Older agents reject a leave with any extra fields.
+      const reason = why === "changed" ? "sign_in_changed" : why === "refused" ? "key_refused" : "signed_out";
       liveProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: LEAVE + Services.uuid.generateUUID(), method: "_skink/leave",
-        params: { api: known.api, account: route.account } }) + "\n").catch(() => {
+        params: { api: known.api, account: route.account, ...(savesStopReason && { reason }) } }) + "\n").catch(() => {
         if (proc === liveProc) closeAgent();
       });
     }
@@ -2101,7 +2109,7 @@ export function connect(window) {
     const grant = agreedToUse(route);
     if (!grant || attempt !== token) return null;
     const start = gateway =>
-      startAgent("--gateway", gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
+      startAgent("--gateway", several ? { ...gateway, provider: route.provider } : gateway, { browserApprovals: false, onlineMemory: true, onSpawn, grant }).catch(error => {
         throw ["SkinkNotEnoughMemory", "SkinkInUse"].includes(error?.name) ? error : new NotStarted();
       });
     if (route.provider === "Otari") {
@@ -2324,13 +2332,13 @@ export function connect(window) {
           params.route = "local";
         } else if (route.provider === "Otari") {
           const { destination: api, model } = route;
-          params.route = { api, model, key: gatewayCredentials(api).key, account: route.account };
+          params.route = { api, model, key: gatewayCredentials(api).key, account: route.account, ...(savesStopReason && { provider: route.provider }) };
           lent.set(lentKey(route), { route, api });
         } else {
           const service = await chatGPTFor(route.account, liveProc);
           current();
           // Its key says which model, and which turn.
-          params.route = service.forTurn(mine);
+          params.route = { ...service.forTurn(mine), ...(savesStopReason && { provider: route.provider }) };
           mine.key = params.route.key;
           lent.set(lentKey(route), { route, api: params.route.api });
         }
@@ -2506,6 +2514,7 @@ export function connect(window) {
       return;
     }
     const params = rebuildParams(msg.method, msg.params);
+    if (several && msg.method === "initialize") initializing = msg.id;
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
     const turn = msg.method === "session/cancel" && turns.get(params.sessionId);
     if (turn && !turn.sent) {
@@ -3072,6 +3081,8 @@ export function connect(window) {
         if (attempt !== token) return; // superseded; disconnectAgent() is stopping it
         attempt = null;
         const liveProc = proc = started.proc;
+        initializing = undefined;
+        savesStopReason = false;
         agentRoute = defaultRoute = started.route;
         routes.set(-id, defaultRoute);
         // Chosen while no agent ran, ChatGPT's model wasn't known until now.
