@@ -129,6 +129,10 @@ class Release(harness.UINext):
             self.wait(listed, "the task, after the update")
         self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.test.kept', '')"), "yes")
         self.screenshot(m, f"{self._testMethodName}-after")
+        # The loopback override in user.js must not mask a broken shipped feed.
+        self.assertEqual(m.execute_script("""
+            return Services.prefs.getDefaultBranch("").getStringPref("skink.update.feed");
+        """), FEED, "the new app's default update feed")
         # Idle alone also means the updater was off or couldn't identify the app.
         before = self.requests.count("/releases") if feed != FEED else None
         last = checked(60)
