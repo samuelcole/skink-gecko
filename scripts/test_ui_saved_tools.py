@@ -119,6 +119,13 @@ class UISavedTools(site_files.UISiteFiles):
             b.messageManager.addMessageListener("check:ran", function ran() { b.messageManager.removeMessageListener("check:ran", ran); done(); });
         """, [code], script_timeout=20000)
 
+    def frame_moved(self, m):
+        """The page's frame shows the other site's page, in a process of its own."""
+        got = m.execute_script("""
+            const top = window.skinkPaneHost.selected().browsingContext, frame = top.children[0].currentWindowGlobal;
+            return [frame.documentURI.spec, frame.osPid !== top.currentWindowGlobal.osPid];""")
+        self.assertEqual(got, ["https://away.example/inner", True])
+
     def wait_took(self, m):
         took = lambda: m.execute_async_script("""
             const done = arguments[0], b = window.skinkPaneHost.selected();
@@ -399,6 +406,18 @@ class UISavedTools(site_files.UISiteFiles):
             after = self.wait_took(m)
             print("the page's WebAssembly, ms: fresh", fresh, "after a run", after)
             self.assertLess(after, 1.5 * fresh + 5)
+        with self.subTest("the page's errors after code that can't be read"):
+            self.open_site(m, "plain")
+            speed = """window.took = 0; setTimeout(new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); for (let i = 0; i < 2e5; i++) { try { throw i; } catch {} }
+                best = Math.min(best, performance.now() - began); } window.took = best + 0.01;`), 50)"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertIn("couldn't be read", run("return (")["error"])
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's errors, ms: fresh", fresh, "after code that can't be read", after)
+            self.assertLess(after, 1.5 * fresh + 5)
         with self.subTest("the page's speed after a frame moved to another site"):
             self.open_site(m, "plain")
             speed = """window.work = new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
@@ -407,13 +426,15 @@ class UISavedTools(site_files.UISiteFiles):
               window.took = 0; setTimeout(() => { window.took = work(); }, 50)"""
             self.page_script(m, speed)
             fresh = self.wait_took(m)
-            self.assertEqual(run("document.querySelector('iframe').src = 'https://other.example/inner'; await new Promise(r => setTimeout(r, 1500)); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
+            self.assertEqual(run("document.querySelector('iframe').src = 'https://away.example/inner'; await new Promise(r => setTimeout(r, 1500)); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
+            self.frame_moved(m)
             self.page_script(m, speed)
             after = self.wait_took(m)
             print("the page's work, a frame moved, ms: fresh", fresh, "after a run", after)
             self.assertLess(after, 3 * fresh + 5)
             self.assertEqual(now()["late"], 0, "it went on")
         with self.subTest("beside a frame of another site"):
+            self.frame_moved(m)
             got = run("return 1")
             print("beside a frame of another site", got)
             self.assertEqual(got.get("text"), "1")

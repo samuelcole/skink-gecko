@@ -89,13 +89,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
     const dbg = new globalThis.Debugger();
     const page = dbg.addDebuggee(win);
-    if (!this.#keeper) {
-      this.#keeper = new globalThis.Debugger();
-      this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
-    }
-    // It gets the windows now: a frame can be another site's by the end.
-    const keeper = this.#keeper;
-    keeper.addDebuggee(win);
+    const windows = [win];
     // The site's own functions can live in a frame of the same origin.
     const contexts = [this.browsingContext];
     for (const context of contexts) {
@@ -105,7 +99,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       const other = context.currentWindowContext?.isInProcess && context.window;
       if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
         dbg.addDebuggee(other);
-        keeper.addDebuggee(other);
+        windows.push(other);
       }
     }
 
@@ -158,6 +152,15 @@ export class SkinkPageChild extends JSWindowActorChild {
     try {
       const made = page.executeInGlobal(wrapped(given.code), { url: "skink-saved-tool.js" });
       dbg.onNewScript = undefined;
+      if (source) {
+        if (!this.#keeper) {
+          this.#keeper = new globalThis.Debugger();
+          this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
+        }
+        // It gets the windows before the tool starts: a frame can be another
+        // site's by the end. Code that can't be read leaves nothing to stop.
+        for (const one of windows) this.#keeper.addDebuggee(one);
+      }
       if (!made?.return?.callable || !source) {
         return { error: "The tool's code couldn't be read as JavaScript.", fault: true };
       }
@@ -192,6 +195,7 @@ export class SkinkPageChild extends JSWindowActorChild {
       // tool's own code.
       try {
         if (source) {
+          const keeper = this.#keeper;
           const stop = { hit: () => ({ return: undefined }) };
           for (const frame of own) {
             if (!frame.terminated) keeper.adoptFrame(frame).onStep = stop.hit;
