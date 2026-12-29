@@ -18885,7 +18885,7 @@ sys.exit(proc.wait())
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
     def test_a_task_names_its_ai_only_when_the_corner_differs(self):
-        task = "Find a room that can hold twenty"
+        task = "Find a meeting room near the station with a projector that can hold twenty"
         m, server, finishes = self.otari_beside_the_local_ai(task=task)
         # Give the scripted page task a readable name for the pictures.
         m.execute_script("""
@@ -18906,7 +18906,10 @@ sys.exit(proc.wait())
                     range.selectNodeContents(el);
                     const r = range.getBoundingClientRect();
                     const box = el.closest('[data-testid=item], [data-testid=conversation]').getBoundingClientRect();
-                    return r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
+                    const line = el.parentElement.getBoundingClientRect();
+                    const status = el.previousElementSibling.getBoundingClientRect();
+                    const aligned = Math.abs(r.right - line.right) < 1 && (innerWidth > 390 || r.top >= status.bottom);
+                    return aligned && r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
                         ? el.innerText : 'clipped';
                 });
             """, script_args=[where])
@@ -18932,6 +18935,16 @@ sys.exit(proc.wait())
         self.wait(lambda: "Otari" in self.model_line(m), "Otari again", 30)
         self.assertEqual(names("task"), [])
         self.assertEqual(names("item"), ["Using this Mac’s AI"])
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                if width == 390 and not dark:
+                    self.real_click(m, "[data-testid=to-list]")
+                    time.sleep(0.5)
+                    self.real_click(m, "[data-testid=add-input]")
+                self.screenshot(m, f"local-ai-{width}-{'dark' if dark else 'light'}")
+                self.assertEqual(names("item"), ["Using this Mac’s AI"])
+        self.look(m, 1280, 800)
         self.let_go(server, "twenty")
         finishes()
         self.assertEqual(names("item"), [])
