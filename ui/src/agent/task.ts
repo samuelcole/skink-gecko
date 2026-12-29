@@ -13,7 +13,7 @@
 // produce an equal `TaskView`, which is what lets this device and another
 // one watching the same task agree after either reconnects.
 
-import type { ChunkContent, HandBack, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
+import type { ChunkContent, HandBack, Passage, PermissionOutcome, StepPart, SessionUpdate, TaskNotification, TaskStatus, TaskWaiting } from "./connection.ts";
 
 export interface ToolCallView {
   id: string;
@@ -27,6 +27,8 @@ export interface ToolCallView {
   left?: boolean;
   /** What a call that does several things has done so far, in order. */
   steps?: StepPart[];
+  /** The page's own words that it marked. */
+  passage?: Passage;
 }
 
 export interface TurnView {
@@ -229,7 +231,7 @@ function applyToolCallUpdate(
   turns: TurnView[],
   toolCallId: string,
   status: string | undefined,
-  { permission, step, left, steps }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[] } = {},
+  { permission, step, left, steps, passage }: { permission?: PermissionOutcome; step?: string; left?: boolean; steps?: StepPart[]; passage?: Passage } = {},
 ): TurnView[] {
   return updateToolCallFields(turns, toolCallId, current => ({
     ...current,
@@ -238,5 +240,17 @@ function applyToolCallUpdate(
     ...(step !== undefined ? { step } : {}),
     ...(left === true ? { left } : {}),
     ...(steps !== undefined ? { steps } : {}),
+    ...(passage !== undefined ? { passage } : {}),
   }));
+}
+
+/** The passages an answer pointed at, in order, each shown once: a call that
+ * was tried again can mark the same words. */
+export function turnPassages(turn: TurnView): Passage[] {
+  const seen = new Map<string, Passage>();
+  for (const { passage } of turn.toolCalls) {
+    const key = passage && JSON.stringify([passage.text, passage.site, passage.url]);
+    if (key && !seen.has(key)) seen.set(key, passage);
+  }
+  return [...seen.values()];
 }

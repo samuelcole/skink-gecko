@@ -2,12 +2,12 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. It runs when the user asks to end it, or once all of the session's work has merged.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
 
 | Skill | Outcome |
 | --- | --- |
 | [start](../.agents/skills/start/SKILL.md) | One ready SKK issue, a recorded claim, an isolated worktree, a scope ledger |
-| [start-session](../.agents/skills/start-session/SKILL.md) | A new Rex tab for each issue the maintainer names, with a fresh session running start in it |
+| [start-session](../.agents/skills/start-session/SKILL.md) | Start each requested issue in a separate session, optionally managed through [Rex Fleet](../.agents/skills/start-session/fleet.md) |
 | [orchestrate](../.agents/skills/orchestrate/SKILL.md) | Thin units built red then green, and integrated on the feature branch |
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
 | [approve](../.agents/skills/approve/SKILL.md) | The maintainer's approval of one PR recorded at its exact commit, for a later merge-all |
@@ -17,11 +17,15 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | [release](../.agents/skills/release/SKILL.md) | A signed, tested build published with release notes, once the maintainer says so |
 | [pre-close](../.agents/skills/pre-close/SKILL.md) | Work preserved, everything left recorded where `/start` finds it, unmerged work merged or explicitly parked by the maintainer, claims released, owned resources stopped |
 
-The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md).
+The rules are stated here once, and the skills point back to them. Worker roles are in [roles](../.agents/roles/README.md), and their harness bindings are in [harness-agents](harness-agents.md). A session that manages the others for the maintainer follows [managing](managing.md). Before choosing words, scope or behavior that people will see, read [what Skink is, and how to decide](product.md).
 
 "The maintainer" means Skink's lead, Sam.
 
 ## Portable execution
+
+Rex and Rex Fleet are optional. Use `start` directly for a single ticket. For a manager with one tab per ticket, ask `start-session` to use [Rex Fleet with OpenCode, Pi or native Claude Code](../.agents/skills/start-session/fleet.md). Its agent messages carry no maintainer authority, except a [relayed answer](managing.md#passing-on-the-maintainers-answers), which settles only the question it quotes and never approves a PR or a merge.
+
+OpenCode v2 reads [opencode.json](../opencode.json) for the same Linear endpoint as `.mcp.json`. Keep the server name and URL in sync. Sign in to `linear-server-mozilla` through `/mcps` in OpenCode when working on tracked issues.
 
 Use a skill by name if your harness discovers it. Otherwise read its `SKILL.md`. No particular vendor, model, MCP server or hook is required. Without workers, run the same passes one after another and call the review a self-review. Tooling changes how the work is done, never the bar for evidence.
 
@@ -54,6 +58,12 @@ The server's tools take exact field names, and every guess costs a failed call a
 - Pass `--repo samuelcole/skink-gecko` to every `gh pr` and `gh issue` command.
 - The repo holds only Skink's changes. Firefox's own files change only through `patches/skink.patch`, which stays as small as it can, so moving to a new Firefox release stays cheap. Moving to one is a normal SKK issue that changes `firefox.txt` and the patch.
 - Pinned builds: `agent.txt` names the skink-agent commit and `goose.txt` the goose commit the React renderer is built from. A change to either project itself is made in its own repo, by that repo's rules; this repo only moves the pin.
+
+## Early drafts
+
+At the first coherent, safe commit on the ticket branch, the owning session immediately pushes and opens a draft to `main` with `gh pr create --repo samuelcole/skink-gecko --base main --draft`. Don't wait for checks or review. First check the diff, commits and PR text against [public repo rules](#public-repo-internal-tracker). Respect no-push instructions and all publication, deployment and human gates. Open required companion PRs first and name them as dependencies. If blocked, preserve the local commit and record the blocker instead.
+
+Use the normal title and `Fixes SKK-<n>` rules. Say what's done and which checks are pending or failed. Link the URL and head to the active claim in the private ledger; keep the issue In Progress and the session open. Look up the branch's existing PR before creating one. Update the same PR as work continues. Before pushing a revision to a ready PR, return it to draft with `gh pr ready <number> --undo`, verify draft state and invalidate stale readiness in the ledger. If uncertain, stop before pushing. A draft is not READY or approval. Finalize still gates review readiness at the exact head.
 
 ## Ownership
 
@@ -94,7 +104,7 @@ Each Linear **project** is one stream of work: a goal, the issues that reach it,
 
 Two standing projects never complete: **Upkeep** (flakes, small bugs, docs pitfalls, workflow fixes), which stays In Progress, and **Offer upstream** (Upstream issues), which stays Planned until the maintainer starts offering them. Neither counts as stalled.
 
-**Filing an issue.** Any session may file known work; starting it is what needs authorization. Before filing, search for an existing issue. Then:
+**Filing an issue.** Any session may file known work. Starting it takes the maintainer's request, or the [manager's choice](managing.md#following-a-workstream). Before filing, search for an existing issue. Then:
 
 - **Put it in a project.** Pick the stream it moves forward. If none fits, create a project in **Planned** with a one-line goal and a "done when", and name it in your report so the maintainer can rename, merge or cancel it. A one-off goes in Upkeep.
 - **Set its state.** Backlog, unless it's the obvious next step of its project and ready to start (nothing blocking, no question for the maintainer): then Todo.
@@ -189,6 +199,20 @@ Gecko's own pitfalls are in `AGENTS.md`. These are about the process, and each h
 - **Write test data from what the running app reports, not from another source's names.** Log the real values (labels, titles, paths, tool names) from the packaged app before writing a fixture for them.
 - **Read a model check's actual prompts before trusting its results.** A prompt built from a missing value reads `undefined`, and the model's "wrong" answer may be the right one.
 - **Check a non-default base for divergence from `origin/main` before opening a PR.** Told to base a branch on a local rehearsal branch rather than `origin/main`, one session found it 225 commits ahead with its own versions of every file the ticket touched. `gh pr create --base main` would have shown all 225 as part of the diff, and a cherry-pick onto `origin/main` wasn't safe either, since `origin/main` lacked the already-rehearsed changes to those same files. Run `git log origin/main..<base>` and a `--stat` diff on the files you'll touch before trusting any base but `origin/main`; if it's diverged, ask the maintainer how the PR should land rather than guessing.
+
+## Design check
+
+Before a substantial change, trace one operation in the plan. Who owns the state and decides policy? Which side calls which, through what interface? Compare the simplest alternative, including reusing or removing a path, and name a test that would catch a boundary violation. A small edit that moves a decision across a boundary counts; a local correction needs no extra write-up.
+
+Explore with rough, reversible changes. Say what you're trying to learn and when you'll discard or consolidate the experiment. Before readiness, remove temporary paths and check the surviving design again.
+
+For model work, plan held-out variants and have the reviewer inspect misses as well as passes. Even in prototypes, hold changes that infer intent or repair answers with magic words, semantic regexes or branches tailored to a task or evaluation. Parsing a documented format is fine. Keep the original failures, report unassisted model results separately from system results and disclose retries and fallbacks. Never weaken tests or scoring to turn a miss into a pass.
+
+Use the same path for every publisher's declared capabilities and explicitly learned behavior. Block demo-site exceptions, tool-name fingerprints, host-specific prompt hints and privileged defaults. Before claiming generality, repeat the check with renamed tools and on an unrelated site.
+
+Before readiness, the independent reviewer follows the operation in the resulting system, across unchanged callers and companion changes too. Check the plan against the code and tests. Could one path now bypass a decision or keep a stale copy? Would removing a layer leave the same guarantees? Moving code into more files proves nothing about who owns it.
+
+Hold even a green change for a material design regression. In the existing finding, show where the change causes harm, the simplest remedy you see and what test or inspection would clear the hold. For example, if two panes now decide when a grant expires, show how they can disagree; have both ask the existing owner and verify revocation in both. Taste, line counts and a preference for another abstraction aren't grounds to block. Recheck the remedy and affected paths only. Take a disputed tradeoff to the maintainer rather than reopening the design each round.
 
 ## Leave it better than you found it
 

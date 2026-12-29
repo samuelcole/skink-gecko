@@ -28,6 +28,16 @@ if [ "$(uname)" = Darwin ] && [ -z "${SKINK_FIREFOX_DIR:-}${SKINK_BUILD_LOCKED:-
   SKINK_BUILD_LOCKED=1 exec lockf -k .agent-build/build.lock "$PWD/scripts/build.sh" "$@"
 fi
 
+# Check the pin before touching a Firefox tree or copying a packaged app.
+# Windows builds the agent separately from a Visual Studio developer prompt.
+case "$(uname)" in
+  MINGW* | MSYS*) ;;
+  *)
+    SKINK_AGENT_SOURCE=$(scripts/build-agent.sh --resolve-source)
+    export SKINK_AGENT_SOURCE
+    ;;
+esac
+
 # Copy a finished app that fits this worktree to $stage, or fail. Copied before
 # the slow steps, so that another session's save can't delete it meanwhile.
 take_base() {
@@ -55,7 +65,7 @@ elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && take_base; then
   fi
   rm -rf dist && mkdir dist
   mv "$stage/Skink Gecko.app" dist/
-  SKINK_SHARED_AGENT=1 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
+  scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin" --shared
   if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
     scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
   fi

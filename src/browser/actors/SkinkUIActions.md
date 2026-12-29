@@ -46,9 +46,22 @@ It checks its argument, so it guards against mistakes, not against other
 chrome code; content can't import the module.
 
 It serves `config`, `open`, `send`, `close`, `selectChatModel`, `nextLink`, `link`,
-`pane.place`, `pane.close`, `chooseProvider`, `cancelModel`, `chatModel`,
+`pane.place`, `pane.close`, `pane.point`, `chooseProvider`, `cancelModel`, `chatModel`,
 `otari.chatServers`, `permissions.load` and `permissions.save`; every other action
 still rejects with `"<action>" is not available in the new UI yet`.
+Here `pane.point` is a click on a passage under an answer, and its `target` is
+`{text, url?, site?}`. The agent supplies `_meta.skink.passage` for an exact
+match to the words it asked to mark. It drops fragments and omits the entire
+URL when there's a query. A pop-up in front prevents the click from navigating
+the page behind it. If the task's page is the passage's (the same address
+without "?" and "#", or the same site when it has no `url`), the words are marked
+there. Otherwise `url` is opened in the task's own pane first. It answers
+`"notFound"` if the words aren't all there, `"many"` if they're there more than
+once, and `"cantOpen"` if there's no `url` to open, the page doesn't open or it
+leads to another site. Then nothing new is marked, and the last mark stays.
+A later quotation click in the task, or leaving the task, ends one
+that's still loading with `"stale"`. The person asked for it, so it needs no
+agent and no question, and the page is theirs afterwards, as after any click in it.
 `permissions.load`/`permissions.save` reach the same agent-side policy store
 as `SkinkUIParent`'s own cases below, through `permissionRequest`'s
 short-lived `--setup` process — never through this host's own, much smaller
@@ -76,7 +89,12 @@ skink-agent process per shell window, started (and read) with
 off, so the agent itself asks before every site-tool call. Every model gets
 the one memory service, and the host turns memory on before the agent starts. The bundle says
 which prompts were typed in this window (`typed` on `session/prompt`, passed on
-as `_meta.skinkTyped`), and only those are looked up and saved. `handBack` on
+as `_meta.skinkTyped`), and only those are looked up and saved. Try again adds
+`retry` (passed on as `_meta.skinkRetry`), so the agent can check its own
+record before opening a page again. On retries only, the host adds
+`_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
+its address or contents. Neither flag grants sharing or page permission.
+`handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
 `look` (passed on as `_meta.skinkLook`) is the same button with nothing left to go
@@ -88,13 +106,18 @@ has the page on show is `skinkPaneHost.holder()`, `{who: "skink" | "you", since}
 or null, and a `skink-holder` event whenever that changes. As it ends an answer
 the agent asks the page server `skink/page_used`: whether the person has used
 the page since their message. If so, the page can be handed back. The host answers
-the agent's `_skink/recalled` itself. `memory.getState` answers
-with `{enabled, install}`, and downloads this release's service once a model
+the agent's `_skink/recalled` itself. `memory.getState(again?)` answers
+with `{enabled, asking?, install, memorySaveFailed?}`, and downloads this release's service once a model
 is chosen (after the local model's own download) if the service isn't there; the shell asks every second during a download.
+`again` re-checks a service that has failed, instead of waiting for the next message to try it;
+`asking` is true while that re-check, or the original start, is still under way.
 `install.state` is `installing`, `checking` (the agent is starting the
 service; messages go ahead meanwhile), `installed`, `failed` (with `reason: "room"` when
-the disk is too full, or `"start"` when the service can't run), or `waiting` for an agent that started without memory,
+the disk is too full, `"unreadable"` when the memories are there but can't be read, or `"start"` for any other failure to run), or `waiting` for an agent that started without memory,
 which the shell replaces once no task is running.
+The agent's notification `_skink/memory` with `memorySaveFailed: true` says that
+a message was lost to memory. It holds no words, task or account. The flag stays
+set until the window closes, also if the list wasn't open yet.
 `memory.retryInstall` tries again. `backgroundLoad` is on for a local model only
 (an online one sends no model state at all, which already reads as ready), so
 `startAgent` sets `SKINK_BACKGROUND_LOAD=1`: the agent answers `initialize`
@@ -112,9 +135,24 @@ file exists at all — a missing or oversized one is the agent's own
 background load to report, through the model state above and, if something
 is run before it's loaded, a `session/prompt` that fails in-band with
 `error.data.reason` `"memory"`, `"model_missing"` or `"turn_failed"` (an online
-AI's service that says no gives `"model_refused"`, or `"key_refused"` when it's
-the key it doesn't take, passed on as they are); this
-host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
+AI's service that says no gives `"model_refused"`, `"key_refused"` when it's
+the key it doesn't take, or `"limit_reached"` when the plan itself won't take
+more requests right now). On those refusals the host adds the turn's
+`error.data.provider`, since the default can change before the reply.
+For an Otari `key_refused`, the host also gives the window
+`error.data.otariOrigin` from that turn’s route, not from the error message.
+Despite its name, this includes the origin and any recognized API path
+(`/v1` or `/api/v1`), without credentials, query or fragment. An unreadable
+or unsupported address gives `null` to leave the sign-in field blank.
+Only on an Otari turn, the host translates `"model_refused"` with
+`error.data.refusal` `"otari_credit"` to reason `"otari_credit"`. Older hosts
+ignore the extra field and still offer another AI.
+`"context_too_long"` means even the newest turn would not fit. The window
+asks the person to ask for less. The ChatGPT bridge signals an explicit
+`context_length_exceeded` with that fixed code and status 400 in its error
+frame, not OpenAI's message. The agent can retry with fewer earlier turns
+before it shows an error; the saved conversation stays complete.
+The host rewrites a `"memory"` or `"model_missing"` failure's `error.message`
 into plain language the same way, and in the same place, as the forwarding
 note below already did for `"memory"` alone. An online model starts, and a
 conversation moves to one, only after a yes (see "Online models" below); `open`
@@ -243,13 +281,14 @@ returns `null`/throws if no pane is attached.
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
 | `hasOtari` | — | `boolean` | Only while choosing a provider. |
-| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. A third is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
+| `chooseProvider` | `provider` (`"local"\|"chatgpt"\|"otari"`), `account?` | provider-defined | `account` is only read for `"chatgpt"`. In the new UI the second argument is Otari's server address, and the choice applies from the next message, with no restart. Closing the last sign-in page in the new UI returns `"cancelled"`, so the shell stops waiting without asking again. A third argument is the shell's own number for the choice. `session/prompt` carries the number that was chosen when the message was sent (`choice`), and goes to that model; one the host doesn't know isn't sent. |
 | `resetProvider` | — | — | Clears the saved provider choice and reloads into setup, as **Manage providers…** does. |
 | `chatGPTAccounts` | — | `unknown[]` | |
 | `cancelChatGPT` | — | — | |
 | `signOutChatGPT` | `id` | provider-defined | |
 | `modelCached` | — | `boolean` | Nemotron already downloaded and verified. |
-| `cancelModel` | — | provider-defined | Cancels a running Nemotron download. |
+| `unsureServer` | `address` | `string \| null` | What to ask about the Otari server at this address, if Skink can't tell what it stores and has yet to ask. `chooseProvider` refuses that server until its fourth argument, `anyway`, says yes, which is remembered. New UI only. |
+| `cancelModel` | — | provider-defined | Cancels a running Nemotron download or, in the new UI, a sign-in. |
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to the open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
@@ -304,7 +343,7 @@ All but `relay.active` (see below) take `session` as their first argument.
 | `pane.prepare` | `origin`, `ref`, `batchId` | `boolean` | Highlights the next queued action's target. |
 | `pane.act` | `origin`, `step`, `batchId` | `{ok:true} \| {ok:false, reason}` | `step` must match the prepared action exactly. |
 | `pane.navigation` | — | `{url, text}` | |
-| `pane.point` | `target` (`{ref} \| {text}`), `origin` | `{ok:true} \| {ok:false, reason}` | |
+| `pane.point` | `target` (`{ref} \| {text}`; the new UI's is above), `origin` | `{ok:true} \| {ok:false, reason}` | |
 | `pane.callTool` | `binding`, `id`, `name`, `input` | `{text, isError?}` | Requires a current permissions check; `binding` must match the page's current tool binding. |
 
 `PageInfo` is `{url, title, canGoBack, status?, shown?}`.
@@ -336,7 +375,7 @@ treated as `unknown`.
 
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
-| `memory.getState` | — | `{enabled, server, install, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
+| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
 | `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
 | `memory.retryInstall` | — | memory host's own | |
 | `memory.forget` | `query` (non-empty, ≤900 chars) | a sentence to show the user | Requires memory to be on. Saves the request as a memory; deletes nothing. |
@@ -383,10 +422,12 @@ is `{channel, type, text}`.
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
 | `modelProgress` | `[text]` | Nemotron download progress. |
-| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's address, or null. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
-| `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; null once that's answered or over. New UI only. |
+| `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
+| `shareQuestion` | `[{id, session, provider}]` or `[null]` | A message waits for a yes to share its conversation with `provider`; optional `instead` gives a storage warning in its place (`custom` for a custom server). Null once that's answered or over. New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
+| `modelRenewed` | `[warning]` | The automatic pick or its storage warning changed. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
+| `memorySaveFailed` | `[]` | A message was lost to memory. New UI only. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |
 | `pane.event` | `[{sessionId, type, ...fields}]` | The open pane's lifecycle. `type` is one of `document`, `navigated`, `documentGone`, `loaded`, `tools`, `mcpServer`, `closed`, `userActed`, `liveDispatch`; fields vary by `type`. |
 | `pages.call` | `[session, id, name, args, binding]` | A page-tool call to run; answer with `pages.result`. |

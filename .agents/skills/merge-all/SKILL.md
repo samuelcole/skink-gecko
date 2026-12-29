@@ -7,7 +7,7 @@ description: Land every Skink Gecko PR the maintainer has approved, or was just 
 
 Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The maintainer typing `/merge-all` is consent for exactly the PRs in step 1, at those commits. It authorizes no release.
 
-1. **Fix the batch.** It holds:
+1. **Fix the batch.** Exclude drafts and superseded READY verdicts even with prior approval. Recheck these exclusions immediately before landing. The batch holds:
    - every PR the last review-all **in this session** showed as Ready or Approved, if its head and its dependencies' heads are still the ones shown. Read the saved list, not your memory, and check that it names this session: another session's list, or one from before the maintainer's last look, is no consent;
    - every other PR with a current approval, as [review-all](../review-all/SKILL.md) step 2 defines it.
 
@@ -24,7 +24,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The m
 3. **Build the candidate.** Fetch, and add a detached worktree at `origin/main`. Order the batch so that dependencies come first, then the PRs that touch the least. For each PR, `git merge --squash <head>` and commit, and record the commit: these are the steps `main` should go through.
    - **Conflicts.** You may resolve one only when both sides' lines are kept as written, such as two entries added to the same list or paragraph in docs, or two new tests. Anything else changes what somebody approved: abort that PR's merge and drop it.
    - **`agent.txt`.** If the batch moves the pin, build one agent candidate the same way in a skink-agent worktree: current `main` plus the batch's agent PRs. Pin the gecko candidate to its commit, and build with `SKINK_AGENT_SOURCE` set to that repo. Run that repo's own tests on it. If you're back here after some agent PRs have landed, they're part of that repo's `main` now: start from it, add only the agent PRs still open, and if none are, pin its landed commit.
-4. **Test it once.** Build the candidate, then run the final gates in `AGENTS.md` on its package, plus each PR's own check from its ledger. Read the tests that two PRs both touch.
+4. **Test it once.** Check new interactions on this candidate against the [design check](../../../docs/agent-workflow.md#design-check), including companion repos and changes on `main`. Carry forward any unresolved combination findings. Treat a material regression as a failure in step 5 even if tests pass; report the affected heads and what clears it. Build the candidate, then run the final gates in `AGENTS.md` on its package, plus each PR's own check from its ledger. Read the tests that two PRs both touch.
    - If the batch changes nothing that goes into the package or its build and test scripts (docs and skills only), skip the build and run the docs checks.
    - A check that can't run here, such as another system's package, keeps its result from finalize only if nothing else in the batch touches the files it covers. Otherwise name it as untested.
 5. **Drop what fails.** Find the PR behind a failure from its own check, the files involved, or by taking it out. Drop it and anything that depends on it, rebuild the candidate without it, and test again. Rule out a flake by running the failing check on `main`'s build before blaming a PR. If the culprit isn't clear, or the same failure is on `main`, land nothing: go to step 9 and tell the maintainer.
@@ -45,8 +45,8 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The m
 9. **Finish, whatever happened.** Release the lock if you still hold it (step 2), and remove the candidate worktrees you made. Report what landed, what was dropped, left out or not reached and why, what wasn't tested, and `main`'s new commit. PRs that weren't reached keep their approval, so the next `/merge-all` picks them up.
 
    Then say what the maintainer can do with each session. The ones still open wake when their PR lands and run pre-close, so give them up to five minutes, then read each landed PR's issue for the comment pre-close leaves:
-   - **Safe to exit:** `session closed, safe to exit`. Name the tab or session as the claim does.
+   - **Safe to exit:** a current `session closed, safe to exit` from that session after the merge, with all [closure checks](../../../docs/managing.md#closing-a-session) satisfied. Name the tab or session as the claim does. Treat open PRs, stale evidence or uncertainty as still open.
    - **Needs you:** `session still open:`, with its reason, and every session whose PR was dropped.
    - **No answer:** no comment since the merge. The session may have ended already, still be closing, or not be watching. Say so, and that running pre-close there settles it.
 
-   Don't end sessions or close tabs unless the maintainer asks.
+   Don't end sessions or close tabs unless the maintainer asks and pre-close has succeeded.

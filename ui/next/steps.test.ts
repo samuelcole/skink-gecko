@@ -91,8 +91,42 @@ const act = (statuses: string[], over: Partial<ToolCallView> = {}) =>
   call("webpane_act", { step: "Clicking “Pay”", steps: statuses.map((status, index) => ({ text: `Step ${index + 1}`, status })), ...over });
 const lines = (one: ToolCallView) => eachStep([one]).map(({ step }) => step);
 
+test("a failed page action folds after a fresh snapshot and a successful retry", () => {
+  const first = failed("webpane_act", { step: "Couldn't use the page" });
+  const snapshot = call("webpane_snapshot");
+  const retry = act(["completed"], { permission: "allowed" });
+  const calls = [first, snapshot, retry];
+  const { folded, shown } = sortSteps(calls);
+  assert.deepEqual(shown, []);
+  assert.deepEqual(folded, eachStep(calls));
+  assert.equal(summary(folded), "Read the page and 1 more step");
+  const again = failed("webpane_act");
+  assert.deepEqual(sortSteps([first, snapshot, again, snapshot, retry]).shown, []);
+});
+
+test("a page action stays when the retry is uncertain or only partly worked", () => {
+  const first = failed("webpane_act");
+  const snapshot = call("webpane_snapshot");
+  const retry = act(["completed"]);
+  for (const later of [
+    [snapshot], [retry], [retry, snapshot], [failed("webpane_snapshot"), retry],
+    [call("webpane_open"), snapshot, retry], [snapshot, failed("webpane_open"), retry],
+    [snapshot, act(["completed", "failed"], { status: "failed" })],
+    [snapshot, act(["completed"], { status: "in_progress" })],
+    [snapshot, act(["completed"], { permission: "denied" })],
+    [snapshot, act(["skipped"])], [snapshot, call("webpane_act")],
+    [snapshot, failed("webpane_snapshot"), retry], [snapshot, failed("webpane_act"), retry],
+  ]) assert.ok(shown(first, ...later).includes(first));
+  for (const over of [{ permission: "denied" }, { permission: "expired" }, { left: true }] as Partial<ToolCallView>[]) {
+    const refused = failed("webpane_act", over);
+    assert.deepEqual(shown(refused, snapshot, retry), [refused]);
+  }
+  const partial = act(["completed", "failed"], { status: "failed" });
+  assert.deepEqual(shown(partial, snapshot, retry), [eachStep([partial])[1]]);
+});
+
 test("a call that did several things is a line for each", () => {
-  const { folded, shown } = sortSteps(eachStep([call("webpane_open"), act(["completed", "completed", "failed", "skipped"], { status: "failed" })]));
+  const { folded, shown } = sortSteps([call("webpane_open"), act(["completed", "completed", "failed", "skipped"], { status: "failed" })]);
   assert.equal(summary(folded), "Opened a page and 2 more steps");
   assert.deepEqual(shown.map(({ step }) => step), ["Step 3", "Step 4"]);
   const ids = [...folded, ...shown].map(each => each.id);
