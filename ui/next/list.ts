@@ -382,7 +382,9 @@ export class TaskList {
     const left = [...this.#tickets].filter(([, { choice }]) => choice === NEXT_AI).map(([id]) => id);
     for (const id of left) this.stop(id);
     if (left.length) this.#set({ runErrors: { ...this.#state.runErrors, ...Object.fromEntries(left.map(id => [id, NO_MODEL])) } });
-    for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !held) this.takeBack(id);
+    // Behind something that waits for the next AI too, they go when that does: see #findModel.
+    const waits = (id: string) => !this.#state.together || this.#modelWaitingEntries.some(entry => entry.id === id && entry.choice === NEXT_AI);
+    for (const [id, { choice, held }] of [...this.#next]) if (choice === NEXT_AI && !(held && waits(id))) this.takeBack(id);
     for (const [id, entry] of this.#next) {
       const words = entry.later.filter(other => other.choice === NEXT_AI);
       if (!words.length) continue;
@@ -1055,6 +1057,8 @@ export class TaskList {
     const { [id]: _, ...asking } = this.#state.asking;
     this.#set({ running: this.#state.running.filter(other => other !== id), asking, unseen: unseen ? [...this.#state.unseen, id] : this.#state.unseen });
     const sent = prompted ? ran : null;
+    // What was to follow goes back first: each goes before what's in the box.
+    if (sent === null && this.#state.together && this.#state.runErrors[id]) this.takeBack(id);
     if (unopened && !sent) this.returned?.(id, unopened, true);
     return sent;
   }

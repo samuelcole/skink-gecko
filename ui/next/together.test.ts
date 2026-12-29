@@ -22,7 +22,8 @@ function agent(texts: string[]) {
   // stops: a stopped turn ends only with end(). lists: how the list was when
   // asked, each sent only when the test calls it. places: a turn beyond them
   // waits in the agent's line, and is never said to run before its turn.
-  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity };
+  // refuses: words that are answered with an error, before any turn.
+  const slow = { stops: false, lists: null as (() => void)[] | null, places: Infinity, refuses: "" };
   const loads: string[] = [];
   let sessions = 0;
   const out = (message: object) => deliver(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -46,6 +47,10 @@ function agent(texts: string[]) {
     }
     if (method === "session/prompt") {
       assert.ok(!turns.has(params.sessionId), "a second turn in one chat");
+      if (slow.refuses && params.prompt[0].text === slow.refuses) {
+        out({ id, error: { code: -32000, message: "No", data: { reason: "not_sent" } } });
+        return undefined;
+      }
       turns.set(params.sessionId, id!);
       prompts.push(params);
       tell(params.sessionId, turns.size > slow.places ? "queued" : "running");
@@ -169,6 +174,47 @@ test("replies for two AIs all go back in the box in order, or only those for one
     await settle();
     assert.deepEqual(prompts.map(params => params.prompt[0].text), how === "stayed" ? ["a", "one"] : ["a"], how);
   }
+});
+
+test("a reply for an AI that isn't used after all goes back in the box, also behind one that waits for the model", async () => {
+  const { list, words, end } = agent(["a"]);
+  const back: string[] = [];
+  list.returned = (_id, text) => back.push(text);
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "one");
+  list.settingUp("otari");
+  list.sendNext("i1", "two");
+  list.setModelState("loading");
+  end("s1");
+  await settle();
+  list.stayed();
+  assert.deepEqual(back, ["two"]);
+  list.setModelState("ready");
+  await settle();
+  end("s1");
+  list.chose(1);
+  await settle();
+  assert.deepEqual([words(), back, list.getSnapshot().next], [["a", "one"], ["two"], {}]);
+});
+
+test("replies that never reached the agent go back in the box in order", async () => {
+  const { list, slow, words, end } = agent(["a"]);
+  let box = ""; // as shell.tsx does: before anything newer there
+  list.returned = (_id, text, shown) => { box = shown ? box || text : box ? `${text}\n\n${box}` : text; };
+  await list.start();
+  void list.run("i1");
+  await settle();
+  list.sendNext("i1", "one");
+  list.settingUp("otari");
+  list.sendNext("i1", "two");
+  list.chose(1);
+  list.setModelState("ready");
+  slow.refuses = "one";
+  end("s1");
+  await settle();
+  assert.deepEqual([words(), box], [["a"], "one\n\ntwo"]);
 });
 
 test("Stop reaches a new task whose chat the list hasn't shown yet", async () => {
