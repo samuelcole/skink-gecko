@@ -232,7 +232,8 @@ A folded-in fix is never hidden inside the main change. Record each one in the l
 
 Ask before, not after:
 
-- new product scope, or a lasting new subsystem;
+- medium and big product choices: new scope, a new screen, setting or default, a noticeable change in what people see or can do, what Skink keeps or sends, or adding or dropping something from a release;
+- medium and big architecture choices: a new component, service, protocol or stored format, moving a job between the window, the agent and memory, or anything costly to undo;
 - what pages may reach, the memory or permission model, or the agent's link to the browser;
 - anything touching another project, an account or an external service;
 - merging, publishing a build or release, or moving a pin (`firefox.txt`, `agent.txt`, `goose.txt`) beyond what the issue asks;
@@ -241,7 +242,7 @@ Ask before, not after:
 - whether something may be cited publicly;
 - a human act (a decision, a credential, a sign-in).
 
-Everything else inside the claimed scope proceeds without re-asking, across skill boundaries.
+Small choices, such as wording tweaks, spacing within an approved design, test setup and the order of work, are the agent's. Everything else inside the claimed scope proceeds without re-asking, across skill boundaries.
 
 ## Approval and merge
 
