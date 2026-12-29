@@ -86,7 +86,7 @@ class Release(harness.UINext):
         m.execute_script("""
             Services.prefs.setStringPref("skink.test.kept", "yes");
             Services.prefs.savePrefFile(null);""")
-        listed = lambda: m.execute_script("return document.documentElement.textContent.includes(arguments[0])", script_args=[TASK])
+        listed = lambda: any(row["name"] == TASK for row in self.rows(m))
         has_list = update.build_of(self.older) >= 4  # the window with the list came with release 4
         self.assertEqual(m.execute_script("return document.documentURI").endswith("next/shell.xhtml"), has_list, "the window it opens")
         if has_list:
@@ -129,8 +129,17 @@ class Release(harness.UINext):
             self.wait(listed, "the task, after the update")
         self.assertEqual(m.execute_script("return Services.prefs.getStringPref('skink.test.kept', '')"), "yes")
         self.screenshot(m, f"{self._testMethodName}-after")
+        # Idle alone also means the updater was off or couldn't identify the app.
+        before = self.requests.count("/releases") if feed != FEED else None
         last = checked(60)
-        self.assertEqual((last["state"], last["error"]), ("idle", None), "nothing newer is left")
+        self.assertEqual(last, {"state": "idle", "app": str(app), "error": None}, "nothing newer is left")
+        identity = m.execute_script(f"""
+            const {{ SkinkUpdate }} = {update.MODULE};
+            return [SkinkUpdate.enabled, SkinkUpdate.build, !!SkinkUpdate.requirement,
+                    Services.prefs.getStringPref('skink.update.feed')];""")
+        self.assertEqual(identity, [True, update.build_of(self.newer), True, feed], "the new app's updater")
+        if before is not None:
+            self.assertGreater(self.requests.count("/releases"), before, "the new app must request the release list")
 
     def test_memory_from_github(self):
         """The app as it was signed gets its memory from its own release,
@@ -149,7 +158,10 @@ class Release(harness.UINext):
         self.run_item(m, "My preferred wood for bookshelves is cedar. Reply only OK.")
         self.wait(lambda: len(self.typed_turns()) == 1, "an answer", 120)
         self.assertRegex(self.typed_turns()[0]["assistant"].strip(), r"(?i)^ok\b")
-        self.wait(lambda: self.kept("cedar"), "it to be saved", 120)
+        # The search index can contain the words before recall can read them.
+        self.wait(lambda: any("cedar" in path.read_text(encoding="utf-8")
+                              for path in self.data_root.rglob("memory/**/canonical.json")),
+                  "the preference to reach the canonical memory store", 240)
         self.run_item(m, "Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
         self.wait(lambda: len(self.typed_turns()) == 2, "the answer in a new task", 120)
         self.screenshot(m, f"{self._testMethodName}-remembered")
