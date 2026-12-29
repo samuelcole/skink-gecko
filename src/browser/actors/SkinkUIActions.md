@@ -288,8 +288,10 @@ it needs no more permission than opening an address does. A `POST` form, a box
 with no form, and a page with two searches are left for `webpane_act`.
 
 The mark is the page's claim. A form that asks for more than the words, or leads
-to another site, isn't used. A newsletter marked as a search gets the words as an
-address on its own site. Its hidden fields go along, to that site only. If the
+to another site, isn't used. Known limit: a site can mark a newsletter or message
+box as its search, and Skink can't always tell. The search words then go to that
+form on the same site, as an address, and the site could treat them as a sign-up
+or a message. Hidden fields go along, to that site only. If the
 results fail to open, or lead to another site or a local address, the site's page
 comes back and the model is told to go on without `search`.
 
