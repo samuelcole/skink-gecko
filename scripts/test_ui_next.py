@@ -18996,8 +18996,32 @@ sys.exit(proc.wait())
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_of_chatgpt_ends_only_its_tasks(self):
         """The same with ChatGPT, which is the AI in use when it's signed out of."""
-        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
+        m = self.sign_out_during_chatgpt_task()
+        self.screenshot(m, self._testMethodName)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_signing_out_is_still_explained_after_a_restart(self):
+        m = self.sign_out_during_chatgpt_task()
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.row(m, "ann"), "ann back on the list")
+        reason = "ChatGPT needs you to sign in again."
+        self.assertEqual(self.row(m, "ann")["status"], reason)
+        self.assertIsNone(self.row(m, "ann")["run"])
+        self.open_row(m, "say ann")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") == reason, "the same reason in the conversation")
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                self.screenshot(m, f"signed-out-{width}-{'dark' if dark else 'light'}")
+                self.assertEqual(m.execute_script("""
+                    return [...document.querySelectorAll('[data-testid=conversation] :is([data-testid=item-choose-ai], [data-testid=item-run])')].map(b => b.innerText);
+                """), ["Sign in again"])
+
+    def sign_out_during_chatgpt_task(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
         self.wait_agent_ready(m)
         self.wait_memory(m, "installed", 30)
         finishes = self.local_beside(m)
@@ -19020,6 +19044,7 @@ sys.exit(proc.wait())
         m.execute_script("document.querySelector('[data-testid=settings-done]')?.click()")
         self.still_says_why(m)
         self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
+        return m
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_again_ends_the_tasks_left_here(self):

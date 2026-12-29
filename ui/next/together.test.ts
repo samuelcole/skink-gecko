@@ -253,6 +253,30 @@ test("a task whose account was signed out of says so until that one is chosen ag
   assert.deepEqual(says(), [undefined, undefined]);
 });
 
+test("reopening restores only known account failures, without reviving a refusal after sign-in", async () => {
+  const { list, items, prompts } = agent(["a", "b", "c", "d", "e"]);
+  for (const [i, stopReason] of [
+    { provider: "ChatGPT", reason: "signed_out" },
+    { provider: "Otari", reason: "key_refused" },
+    { provider: "Otari", reason: "sign_in_changed" },
+    { provider: "unknown", reason: "signed_out" },
+    { provider: "Otari", reason: "unknown" },
+  ].entries()) Object.assign(items[i]!, { sessionId: `s${i}`, status: "failed", stopReason });
+  await list.start();
+  assert.deepEqual(list.getSnapshot().runErrors, {
+    i1: "ChatGPT needs you to sign in again.", i2: "Otari needs you to sign in again.",
+    i3: "Stopped, because your Otari sign-in changed. Send your message again.",
+  });
+  assert.deepEqual(list.getSnapshot().refusals, {
+    i1: { place: "chatgpt", server: null }, i2: { place: "otari", server: "" }, i3: "changed",
+  });
+  list.chose(1, "chatgpt");
+  await list.refresh();
+  assert.equal(list.getSnapshot().refusals.i1, undefined);
+  assert.equal(list.getSnapshot().refusals.i3, "changed");
+  assert.deepEqual(prompts, []);
+});
+
 test("a task whose sign-in changed says so, whichever AI is chosen, until it's sent again", async () => {
   const { list, slow, end } = agent(["a"]);
   slow.refuses = "a";
