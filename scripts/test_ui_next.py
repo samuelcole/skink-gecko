@@ -18919,6 +18919,8 @@ sys.exit(proc.wait())
                 if width == 390:
                     self.real_click(m, "[data-testid=to-list]")
                     time.sleep(0.5)
+                    # The pointer over the first row would show Stop and Edit instead of status.
+                    self.real_click(m, "[data-testid=add-input]")
                     self.screenshot(m, label + "-list")
                 self.assertEqual(names("item"), ["Using Otari"])
                 if width == 390:
