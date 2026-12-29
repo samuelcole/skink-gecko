@@ -6,10 +6,21 @@
 // (choice.test.ts). A download outlives the question, so this keeps its
 // state, not the component that shows it.
 
+import type { SignedInAccount } from "../src/wire/client.ts";
 import type { Unsubscribe } from "../src/agent/connection.ts";
 import { HOSTED_OTARI_ADDRESS, HOSTED_OTARI_EU_ADDRESS, otariRequestApi, parseOtariAddress } from "../src/skink/otari/otariAddress.ts";
 
 export type Place = "local" | "otari" | "chatgpt";
+
+/** The default for new tasks, not an individual conversation's model. */
+export function choiceNote(place: Place, accounts: SignedInAccount[] | null, model: string): string {
+  if (!accounts) return "";
+  if (place === "local") return model === "On this Mac" || model === "On this device" ? "Using now" : "";
+  const provider = place === "otari" ? "Otari" : "ChatGPT";
+  const signedIn = accounts.filter(account => account.provider === provider);
+  if (signedIn.some(account => account.inUse)) return "Using now";
+  return signedIn.length ? "Signed in" : "";
+}
 
 /** Where to sign in again, and Otari's server if it's known. */
 export interface SignIn {
