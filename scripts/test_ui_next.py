@@ -18847,7 +18847,8 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
                     const {actor, tools} = SkinkAgent.page(window.skinkPaneHost.selected());
                     const {version} = tools.find(tool => tool.name === name);
                     actor.sendQuery("PageActions:Call", {id: name, tool: name, input: {n: 1}, version}).then(done, e => done(String(e)));
-                """, script_args=[name]), {"ok": True, "result": {"name": name, "input": {"n": 1}}})
+                """, script_args=[name]), {"ok": True, "playbackStarted": False,
+                                          "result": {"name": name, "input": {"n": 1}}})
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_runs_a_tool_offered_with_a_promise(self):
