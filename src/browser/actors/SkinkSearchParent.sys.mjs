@@ -157,25 +157,35 @@ export function learnSearches(window, learn) {
 // once an agent is there. A window gives remove(what), which says whether it's
 // done. what is {host}, {host, under: true} for the addresses under it too, or
 // {} for everything.
-const CLEARED = "skink.ui.siteGuides.cleared";
+// A failed memory purge must not keep a search guide around, or vice versa.
+const jobs = {
+  guides: { pref: "skink.ui.siteGuides.cleared" },
+  visits: { pref: "skink.ui.browsingMemory.cleared" },
+};
 const PURGED = "browser:purge-sessionStorage";
 const removers = new Set();
-let toClear = null;
 
-export async function removeCleared() {
-  for (const what of [...toClear ?? []]) {
+async function drain(kind, job) {
+  for (const what of [...job.pending]) {
     for (const remove of removers) {
-      if (!await remove(what).catch(() => false)) continue;
-      toClear = toClear.filter(other => other !== what);
+      if (!await remove[kind](what).catch(() => false)) continue;
+      job.pending.delete(what);
       break;
     }
   }
-  if (toClear && !toClear.length) Services.prefs.clearUserPref(CLEARED);
+  if (!job.pending.size) Services.prefs.clearUserPref(job.pref);
+}
+
+export function removeCleared() {
+  return Promise.all(Object.entries(jobs).map(([kind, job]) => drain(kind, job)));
 }
 
 function clear(what) {
-  toClear = what.host ? [...toClear, what] : [what];
-  Services.prefs.setBoolPref(CLEARED, true);
+  for (const job of Object.values(jobs)) {
+    if (!what.host) job.pending.clear();
+    job.pending.add(what);
+    Services.prefs.setBoolPref(job.pref, true);
+  }
   removeCleared().catch(() => {});
 }
 
@@ -202,8 +212,10 @@ function dataCleared(subject, topic, data) {
 export function forgetWhenCleared(window, remove) {
   removers.add(remove);
   window.addEventListener("unload", () => removers.delete(remove), { once: true });
-  if (toClear) return;
-  toClear = Services.prefs.getBoolPref(CLEARED, false) ? [{}] : [];
+  if (jobs.guides.pending) return;
+  for (const job of Object.values(jobs)) {
+    job.pending = new Set(Services.prefs.getBoolPref(job.pref, false) ? [{}] : []);
+  }
   Services.obs.addObserver(dataCleared, PURGED);
   lazy.PlacesUtils.observers.addListener(["history-cleared", "page-removed"], events => {
     historyRemoved(events).catch(error => console.error("Skink: clearing", error?.name));

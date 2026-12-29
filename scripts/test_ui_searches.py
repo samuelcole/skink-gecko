@@ -295,6 +295,14 @@ class UISearches(UIPages):
                 };
                 b.loadURI(Services.io.newURI("https://get.example/"), {triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({})});
                 await loaded("front");
+                const page = b.browsingContext.currentWindowGlobal.getActor("SkinkPage");
+                const receivePage = page.receiveMessage;
+                told[kind].observed = false;
+                page.receiveMessage = function(message) {
+                  if (message.name === "Skink:Observed") told[kind].observed = true;
+                  return receivePage.call(this, message);
+                };
+                await page.sendQuery("Skink:Observe", {enabled: true, episode: "fixture", visits: true});
                 const actor = b.browsingContext.currentWindowGlobal.getActor("SkinkSearch");
                 const receive = actor.receiveMessage;
                 told[kind].submits = 0;
@@ -316,8 +324,8 @@ class UISearches(UIPages):
             })().then(value => done(value), error => done(String(error)));
         """, script_timeout=60000)
         self.assertEqual(told, {
-            "ordinary": {"isPrivate": False, "submits": 1, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
-            "private": {"isPrivate": True, "submits": 0, "searches": []},
+            "ordinary": {"isPrivate": False, "observed": True, "submits": 1, "searches": [{"site": "https://get.example", "path": "/catalog/search", "key": "query"}]},
+            "private": {"isPrivate": True, "observed": False, "submits": 0, "searches": []},
         })
 
     def test_a_search_skink_makes_teaches_the_same(self):

@@ -428,7 +428,7 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#observing = enabled;
         for (const type of ["click", "change", "submit"]) {
           const op = enabled ? "addEventListener" : "removeEventListener";
-          this.contentWindow[op](type, this, {capture: true, mozSystemGroup: !episode});
+          this.contentWindow?.[op](type, this, {capture: true, mozSystemGroup: !episode});
         }
         return;
       }

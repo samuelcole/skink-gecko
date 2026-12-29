@@ -1771,6 +1771,10 @@ export function connect(window) {
           }
           if (parsed.method === undefined) {
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
+              if (visitWrites.delete(parsed.id)) {
+                if (parsed.result?.stored === true) Services.prefs.setBoolPref(usedVisits, true);
+                if (!visitWrites.size && !uncertainWrite) Services.prefs.clearUserPref(writingVisit);
+              }
               if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
                   episodePage()?.global === episode.global) {
                 episode.generation = parsed.result.generation;
@@ -2742,13 +2746,22 @@ export function connect(window) {
   // listening so Forget invalidates even a run still buffered in the window.
   let episode = null;
   const usedVisits = "skink.ui.browsingMemory.used";
-  const clearing = "skink.ui.siteGuides.cleared";
+  const clearing = "skink.ui.browsingMemory.cleared";
+  // If the window quits before the first acknowledgement, a later clear
+  // must still reach the store. A refused first save isn't proof of use.
+  const writingVisit = "skink.ui.browsingMemory.writing";
+  const uncertainWrite = Services.prefs.getBoolPref(writingVisit, false);
+  const visitWrites = new Set();
   const rememberVisits = () => mayObserve() && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) &&
     !Services.prefs.getBoolPref(clearing, false);
   const visits = browsingVisits(({origin, generation, ...observation}) => {
     if (!rememberVisits()) return;
-    Services.prefs.setBoolPref(usedVisits, true);
-    episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+    const id = GUIDE + Services.uuid.generateUUID();
+    if (!Services.prefs.getBoolPref(usedVisits, false)) {
+      visitWrites.add(id);
+      Services.prefs.setBoolPref(writingVisit, true);
+    }
+    episodeRequest(id, {
       action: "observe", origin, generation, observation,
     });
   });
@@ -2838,34 +2851,36 @@ export function connect(window) {
     visits.discard();
     endEpisode(false);
     const pending = Services.prefs.getBoolPref(clearing, false);
-    if (proc && Services.prefs.getBoolPref(usedVisits, false)) {
+    if (proc) {
       settingsCall({action: "browsing_pending", pending}).catch(() => {});
     }
     if (!pending) watchPage();
   }
   Services.prefs.addObserver(clearing, pendingChanged);
   window.addEventListener("unload", () => Services.prefs.removeObserver(clearing, pendingChanged), {once: true});
-  forgetWhenCleared(window, async what => {
-    if (!proc) return false;
-    const {host, under} = what;
-    if (Services.prefs.getBoolPref(usedVisits, false)) {
-      if (!memoryWorks) return false;
+  forgetWhenCleared(window, {
+    async visits(what) {
+      if (!Services.prefs.getBoolPref(writingVisit, false) && !Services.prefs.getBoolPref(usedVisits, false)) return true;
+      if (!proc || !memoryWorks) return false;
       const erased = await settingsCall({action: "call", name: "memory_clear_browsing", arguments: what});
-      if (!Number.isInteger(erased?.removed)) return false;
-    }
-    if (!host) return !!await settingsCall({action: "site_search_clear"});
-    let page, after = "";
-    do {
-      page = await settingsCall({action: "site_search_list", after});
-      if (!Array.isArray(page?.sites)) return false;
-      for (const {origin} of page.sites) {
-        after = origin;
-        const url = new URL(origin);
-        const matches = under ? url.hostname === host || url.hostname.endsWith("." + host) : url.host === host;
-        if (matches) await settingsCall({action: "site_search_remove", origin});
-      }
-    } while (page.more && page.sites.length);
-    return true;
+      return Number.isInteger(erased?.removed);
+    },
+    async guides({host, under}) {
+      if (!proc) return false;
+      if (!host) return !!await settingsCall({action: "site_search_clear"});
+      let page, after = "";
+      do {
+        page = await settingsCall({action: "site_search_list", after});
+        if (!Array.isArray(page?.sites)) return false;
+        for (const {origin} of page.sites) {
+          after = origin;
+          const url = new URL(origin);
+          const matches = under ? url.hostname === host || url.hostname.endsWith("." + host) : url.host === host;
+          if (matches) await settingsCall({action: "site_search_remove", origin});
+        }
+      } while (page.more && page.sites.length);
+      return true;
+    },
   });
   learnSearches(window, search => {
     proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",

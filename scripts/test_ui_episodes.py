@@ -22,7 +22,13 @@ AGENT = SCRIPTED_AGENT.replace('    method = m.get("method")', '''
         open(data + "/leak", "w").close()
     method = m.get("method")
     if method == "_skink/memory":
-        if os.path.exists(data + '/offline'):
+        if m['params'].get('action') == 'site_search_clear':
+            open(data + '/cleared-guides', 'w').close()
+            out(id=m['id'], result={})
+        elif m['params'].get('name') == 'memory_clear_browsing':
+            open(data + '/tried-memory', 'w').close()
+            out(id=m['id'], error={'code': -32603, 'message': 'failed clear'})
+        elif os.path.exists(data + '/offline'):
             out(id=m['id'], error={'code': -32603, 'message': 'offline'})
         elif not os.path.exists(data + '/pending'):
             out(id=m["id"], result={})
@@ -215,7 +221,7 @@ class Episodes(UISearches):
         self.check_next_page(True)
 
     def test_private_search_stays_in_page(self):
-        self.check_private_search(self.shop())
+        self.check_private_search(self.shop(visits=True))
 
     def test_only_the_persons_steps(self):
         m = self.shop()
@@ -271,10 +277,10 @@ class Episodes(UISearches):
         self.assertFalse(m.execute_script("return window.messages.some(([name]) => name === 'Skink:Observed')"))
 
     def test_memory_unavailable(self):
-        self.no_observation(memory='offline')
+        self.no_observation(memory='offline', visits=True)
 
     def test_memory_unknown(self):
-        self.no_observation(memory='pending')
+        self.no_observation(memory='pending', visits=True)
 
     def test_switch_off(self):
         self.no_observation(enabled=False)
@@ -285,6 +291,22 @@ class Episodes(UISearches):
         self.wait(lambda: self.value(m, '#box') == self.words, 'typed in the search box')
         self.click_page(m, '#go')
         self.wait(lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle') == 'Results', 'trusted submit')
+
+    def check_clear_without_memory(self, memory):
+        m = self.shop(memory=memory, visits=True)
+        m.execute_script('''Services.prefs.setBoolPref('skink.ui.browsingMemory.used', true);
+            Services.obs.notifyObservers(null, 'browser:purge-sessionStorage', null);''')
+        self.wait(lambda: (self.data_root / 'cleared-guides').exists(), 'guide clearing despite memory failure', timeout=5)
+        if memory == 'installed':
+            self.wait(lambda: (self.data_root / 'tried-memory').exists(), 'attempted memory removal')
+        self.wait(lambda: not m.execute_script("return Services.prefs.getBoolPref('skink.ui.siteGuides.cleared', false)"), 'guides cleared')
+        self.assertTrue(m.execute_script("return Services.prefs.getBoolPref('skink.ui.browsingMemory.cleared', false)"))
+
+    def test_clear_guides_offline(self):
+        self.check_clear_without_memory('offline')
+
+    def test_clear_guides_failed_erase(self):
+        self.check_clear_without_memory('installed')
 
     def test_search_remembered_separately(self):
         m = self.shop(visits=True)
