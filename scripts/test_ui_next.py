@@ -18894,7 +18894,9 @@ sys.exit(proc.wait())
             return [row.querySelector("[data-testid=item-status]")?.innerText, row.querySelector("[data-testid=item-choose-ai], [data-testid=item-run]")?.innerText];
         """)
         said = offers()
-        self.real_click(m, "[data-testid=model-change]")
+        # After a sign-out from Settings, Skink can be asking already.
+        if not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"):
+            self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the choice to be made", 30)
         time.sleep(3)
