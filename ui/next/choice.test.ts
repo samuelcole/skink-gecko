@@ -35,6 +35,23 @@ test("tasks started before there's a model share one question and its answer", a
   assert.equal(choice.getSnapshot().asking, false);
 });
 
+test("ChatGPT's question stays until its sign-in page is in this window", async () => {
+  const { choice, calls } = setup();
+  const answer = choice.ask();
+  const chosen = choice.choose("chatgpt");
+  assert.equal(choice.getSnapshot().asking, true);
+  calls[0].progress("Waiting for you to sign in");
+  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", error: null });
+  calls[0].end.reject(new Error("Couldn't sign in."));
+  await chosen;
+  assert.equal(choice.getSnapshot().asking, true);
+  calls.length = 0;
+  const again = choice.choose("chatgpt");
+  calls[0].end.resolve(true);
+  await again;
+  assert.equal(await answer, true);
+});
+
 test("a download closes the question, reports progress, and holds later tasks too", async () => {
   const { choice, calls } = setup();
   const first = choice.ask();
@@ -150,6 +167,15 @@ test("a download the person started and lost says why when they try again", asyn
 
 test("the server offered is the last one, and Otari's own is at its new address", () => {
   assert.equal(offeredServer([]), "https://api.otari.ai");
+  for (const prefix of ["/v1", "/api/v1"]) {
+    const api = "https://otari.example" + prefix;
+    assert.equal(offeredServer([api + "/"]), api);
+    assert.equal(offeredServer(["https://otari.ai" + prefix]), "https://api.otari.ai");
+    for (const hosted of ["https://api.otari.ai", "https://eu.api.otari.ai"]) {
+      assert.equal(offeredServer([hosted + prefix]), hosted);
+    }
+  }
+  assert.equal(offeredServer(["https://user:pass@otari.example/v1?query#fragment"]), "");
   assert.equal(offeredServer(["https://otari.ai"]), "https://api.otari.ai");
   for (const server of ["https://api.otari.ai", "https://eu.api.otari.ai", "http://localhost:8000", "https://otari.example"]) {
     assert.equal(offeredServer(["https://otari.ai", server]), server);
@@ -180,6 +206,61 @@ test("signing in again waits for what's already under way", async () => {
   assert.deepEqual([choice.getSnapshot().asking, choice.getSnapshot().working, choice.at], [false, "local", null]);
   calls[0].end.resolve(true);
   await chosen;
+});
+
+test("a server to ask about first gets nothing until the yes", async () => {
+  const chosen: unknown[] = [];
+  const choice = new ModelChoice({
+    choose: async (place, _progress, address, _number, anyway) => { chosen.push([place, address, anyway]); return true; },
+    cancel() {},
+    unsure: async address => address.includes("otari.example") ? "https://otari.example" : null,
+  });
+  choice.change();
+  assert.equal(await choice.connect("otari.example"), "https://otari.example");
+  assert.deepEqual([chosen, choice.getSnapshot().asking], [[], true]);
+  await choice.choose("otari", "otari.example", true);
+  assert.deepEqual(chosen, [["otari", "otari.example", true]]);
+  assert.equal(await choice.connect("https://api.otari.ai"), null);
+  assert.deepEqual(chosen[1], ["otari", "https://api.otari.ai", undefined]);
+});
+
+test("no AI that's marked: another choice or a yes, and nothing carries over", async () => {
+  const chosen: unknown[] = [];
+  const choice = new ModelChoice({
+    choose: async (place, _progress, address, _number, anyway) => {
+      chosen.push([place, address, anyway]);
+      if (place === "otari" && !anyway) throw Object.assign(new Error("May store."), { unmarked: true });
+      return true;
+    },
+    cancel() {},
+  });
+  const server = "https://api.otari.ai";
+  choice.change();
+  await choice.choose("otari", server);
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().error, choice.getSnapshot().asking], [server, "May store.", true]);
+  choice.another();
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().error, choice.getSnapshot().asking], [null, null, true]);
+  await choice.choose("otari", server);
+  choice.cancel();
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().asking], [null, false]);
+  choice.change();
+  await choice.choose("otari", server);
+  await choice.choose("otari", choice.unmarked!, true);
+  assert.deepEqual([choice.unmarked, choice.getSnapshot().asking], [null, false]);
+  assert.deepEqual(chosen.map(one => (one as unknown[])[2]), [undefined, undefined, undefined, true]);
+});
+
+test("a question about a server takes the place of an earlier error", async () => {
+  const choice = new ModelChoice({
+    choose: async () => { throw new Error("Could not connect."); },
+    cancel() {},
+    unsure: async address => address.includes("otari.example") ? "Use it anyway?" : null,
+  });
+  choice.change();
+  await choice.choose("otari", "https://api.otari.ai");
+  assert.equal(choice.getSnapshot().error, "Could not connect.");
+  assert.equal(await choice.connect("otari.example"), "Use it anyway?");
+  assert.equal(choice.getSnapshot().error, null);
 });
 
 test("it's told when there won't be another AI after all, and not while the question is up", async () => {

@@ -317,7 +317,8 @@ export const SkinkAgent = {
   userInput(browser, kind) {
     const input = { pointerdown:"click", mousedown:"click", keydown:"type", wheel:"scroll",
       touchstart:"touch", address:"address", back:"back", forward:"forward", reload:"reload" }[kind];
-    if (input && browser.skinkTask !== undefined) {
+    // What the person does to sign in is nothing to a task.
+    if (input && browser.skinkTask !== undefined && !browser.skinkHeld?.signIn) {
       // Skink may never have seen a pop-up, so only its site is kept, not its path.
       const { scheme, prePath, filePath } = browser.currentURI;
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");

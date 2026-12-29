@@ -11,7 +11,7 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
 
 1. **Fix the scope.** Fetch, then find the last published build (`git ls-remote --tags origin 'refs/tags/build-*'`) and list what's new: `git log build-<last>..origin/main`. Name what's in, what's still waiting to merge, and any known bug that should hold the release. Each PR still needs its own approval through **merge**. Other sessions may be building or running local models: tell them what you need and when they can carry on.
 2. **Draft the notes** while the builds run, as [below](#release-notes), in `~/.skink-dev/evidence/release-<N>/notes.md`. Draft a short team announcement beside it (`slack.md`) for the maintainer to post: the link, anything from **Before you update**, how to get the build, and the few changes people will notice most. Show the maintainer both before asking to publish.
-3. **Sign without publishing.** From a clean worktree at the release commit on `origin/main`, with goose fetched, the maintainer runs this in a terminal with Full Disk Access, since it needs their 1Password:
+3. **Sign without publishing.** From a clean worktree at the release commit on `origin/main`, with goose fetched, the maintainer opens the 1Password app, then runs this in a terminal with Full Disk Access. With 1Password closed, the command waits without a word and looks as if it's building, so check that `scripts/release.sh` itself is running soon after they approve the prompt:
 
    ```sh
    op run --env-file ~/.config/skink/notary.env -- scripts/release.sh

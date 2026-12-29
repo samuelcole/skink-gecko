@@ -172,10 +172,15 @@
   overflow-wrap: anywhere;
 }
 
-.skink-link {
-  display: inline;
+.skink-link,
+.skink-quote > span:first-child,
+.skink-steps button span {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.skink-link {
+  display: inline;
   overflow-wrap: anywhere;
 }
 
@@ -881,6 +886,12 @@
   color: var(--ink);
 }
 
+/* The next line can hold the pressed Edit button. Keep the focus ring
+   inside the field rather than under that button. */
+.skink-pane-root .skink-item-edit textarea:focus-visible {
+  outline-offset: -1px;
+}
+
 .skink-item-second {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -907,7 +918,7 @@
 }
 
 /* What a row can do takes its status line's place while you point at it. */
-/* Three of them fit on one line in the narrowest list by starting a little
+/* They fit on one line in the narrowest list by starting a little
    further left, under the circle, only as far as they need. With larger text
    they take another line. */
 .skink-item-actions {
@@ -928,9 +939,7 @@
   margin-inline-end: calc(-1 * var(--between));
 }
 
-/* Remove's question takes the place of what was there: each word is held to the
-   width of the one before it, so Keep is under a pointer that pressed Remove.
-   Delete is wider than Edit, and grows to the left. */
+/* Keep stays under the pointer that pressed Remove. */
 .skink-in-place {
   position: relative;
   font-weight: 500;
@@ -992,7 +1001,39 @@
   white-space: nowrap;
 }
 
-.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover {
+/* Leave room for Start or Try again so Edit stays under the pointer.
+   Stop, when present instead, is still needed. */
+.skink-item-body:has(.skink-item-edit) [data-testid="item-run"] {
+  visibility: hidden;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed] {
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+
+.skink-pane-root .skink-item-actions [aria-pressed="true"] {
+  position: relative;
+  text-decoration: underline 2px;
+  text-underline-offset: 2px;
+}
+
+.skink-item-actions [aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0 0;
+  z-index: -1;
+  background: var(--press);
+  border-radius: 4px;
+}
+
+@media (forced-colors: active) {
+  .skink-item-actions [aria-pressed="true"]::before {
+    border: 1px solid ButtonText;
+  }
+}
+
+.skink-pane-root :is(.skink-item-actions, .skink-item-head) button:hover:not([aria-pressed="true"]) {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -1182,7 +1223,7 @@
 }
 
 /* There, your own tasks are what the screen is about, and the rest is quiet. */
-:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) .skink-item-name {
+:root .skink-list[data-home] .skink-item:not([data-state="done"], [data-state="archived"]) :is(.skink-item-name, .skink-item-edit) {
   font-weight: 500;
 }
 
@@ -1251,6 +1292,10 @@
       margin-block-start: 18px;
       padding-inline-start: 24px;
       font-size: 13px;
+    }
+
+    & .skink-may-store {
+      padding-inline: 52px;
     }
 
     & .skink-row-memory {
@@ -1426,6 +1471,10 @@
 .skink-transcript {
   flex: 1;
   min-height: 0;
+  /* Room for the keyboard's ring round a button in it, which would be cut off
+     at the sides. The words stay in line with everything else. */
+  margin-inline: -4px;
+  padding-inline: 4px;
   overflow-y: auto;
   scrollbar-width: thin;
   /* The scrollbar's room is always held. Otherwise it appears when the words
@@ -1535,54 +1584,42 @@
   border-inline-start: 1px solid var(--field-line);
 }
 
-/* The page's own words, and the site they came from: a button that goes back
-   to them. With data-gone, they aren't on the page any more. It keeps its
-   size, so nothing moves when that turns out. */
+/* The page's own words, and the site they came from: a button that goes back to
+   them. The second line says so if they can't be shown. Two lines and the room
+   around them are 44px, enough for a finger. */
 .skink-pane-root .skink-quote {
   display: block;
   width: 100%;
-  margin: 10px 0 0;
-  padding: 2px 0 2px 12px;
+  height: auto;
+  margin: 3px 0 -4px;
+  padding: 4px 0;
   border: 0;
-  border-inline-start: 1px solid var(--field-line);
-  border-radius: 0;
+  border-radius: 4px;
   background: none;
   font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
   text-align: start;
-  color: var(--ink);
+  white-space: normal;
+  color: var(--quiet);
   overflow-wrap: anywhere;
 }
 
-.skink-pane-root .skink-quote:hover:not(:disabled, [data-gone]) {
-  border-inline-start-color: var(--ink);
-  background: var(--press);
+.skink-pane-root .skink-quote + .skink-visually-hidden + .skink-quote {
+  margin-top: 7px;
 }
 
-.skink-pane-root .skink-quote:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.skink-pane-root .skink-quote:hover {
+  color: var(--ink);
 }
 
-.skink-quote-words {
+.skink-quote span {
   display: block;
-  font-family: var(--serif);
 }
 
-/* The site, or that the words are gone. One line, held even when
-   it's empty, so nothing below moves if the words turn out to be gone. */
+/* Held when it's empty, so nothing below moves once it says something. */
 .skink-quote-site {
-  display: block;
-  min-height: 18px;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--quiet);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.skink-quote[data-gone] .skink-quote-words {
-  color: var(--quiet);
+  min-height: 1.5em;
 }
 
 /* What it did, in small print under the answer. */
@@ -1756,6 +1793,26 @@
   font: 13px / 18px var(--sans);
 }
 
+/* A site's own labels sit apart from Skink's question and the values. */
+.skink-site-values {
+  display: grid;
+  grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 3px 14px;
+  margin: 10px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-site-values dt {
+  color: var(--quiet);
+}
+
+.skink-site-values dd {
+  margin: 0;
+}
+
 /* What Skink wants to do on a page. */
 .skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
   font-weight: 600;
@@ -1924,6 +1981,10 @@
 
 :root[open]:not([beside]) :is(.skink-transcript, .skink-permission, .skink-item-head) {
   padding-inline: 24px;
+}
+
+:root[open]:not([beside]) .skink-transcript {
+  margin-inline: 0;
 }
 
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {
@@ -2131,6 +2192,28 @@
   font-weight: 500;
 }
 
+/* A message is held until this is answered. */
+.skink-rows > .skink-may-store,
+.skink-permission .skink-may-store {
+  color: var(--needs-you);
+  font-weight: 600;
+}
+/* In line with the rows' words, with as much room on the right. */
+.skink-rows > .skink-may-store {
+  padding-inline: 32px;
+}
+#skink-choice-unmarked {
+  margin: 0;
+  font: 17px / 24px var(--serif);
+  color: var(--needs-you);
+}
+#skink-choice-unsure {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--needs-you);
+  overflow-wrap: anywhere;
+}
 .skink-choice-server label {
   display: block;
   font-size: 14px;
@@ -2404,6 +2487,12 @@
       box-shadow: inset 0 0 0 2px var(--focus);
     }
 
+    /* Empty, it also has Go's place (64px and the 12px before it), which shows
+       nothing until there's a word: larger text needs it for the hint. */
+    & [data-testid="add"] textarea:placeholder-shown {
+      width: calc(100% + 76px);
+    }
+
     & [data-testid="add"] .skink-main {
       width: 64px;
       height: 44px;
@@ -2417,6 +2506,10 @@
       min-height: 30px;
       margin-block-start: 8px;
       font-size: 13px;
+    }
+
+    & .skink-rows > .skink-may-store {
+      padding-inline: 50px;
     }
 
     & .skink-row-memory {
@@ -2544,8 +2637,16 @@
       padding: 0 var(--side) 16px;
     }
 
-    & :is(.skink-transcript, .skink-permission, .skink-item-head) {
+    & :is(.skink-permission, .skink-item-head) {
       padding-inline: 0;
+    }
+
+    /* Keep the keyboard's ring room (above) in a narrow window too: the
+       conversation's own side padding doesn't give the transcript's own
+       clipping box any slack of its own. */
+    & .skink-transcript {
+      margin-inline: -4px;
+      padding-inline: 4px;
     }
 
     /* Try again is as easy to press as the rest, and its words stay on the
@@ -2630,6 +2731,12 @@
       font-size: 15px;
     }
 
+    /* A question needs the height more: Deny has to be on show. */
+    & .skink-panel-in:has(.skink-permission) .skink-panel-actions [data-testid="to-list"] {
+      flex: 0 1 auto;
+      white-space: normal;
+    }
+
     & .skink-panel-actions {
       flex: none;
       display: flex;
@@ -2651,6 +2758,11 @@
 
       & button:disabled {
         visibility: hidden;
+      }
+
+      & [data-testid="to-list"] {
+        flex: none;
+        white-space: nowrap;
       }
 
       /* As wide with either of its words, so nothing in the row moves. */
@@ -2775,6 +2887,11 @@
 
       & [data-testid="composer"] .skink-field {
         margin-inline-end: calc(76px + 40em / 17);
+      }
+
+      /* At double size in a 320px window the hint takes three lines. */
+      &[data-bar="up"] .skink-field:has(:placeholder-shown) {
+        max-height: max(115px, 3lh);
       }
 
       & .skink-under-reply {
