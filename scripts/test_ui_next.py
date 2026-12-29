@@ -8005,6 +8005,71 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", "a task")
         presses("add")
 
+    def line_round_button(self, m, what):
+        """Fails if Skink's line is off the reply's button. Returns the button's place."""
+        self.columns_settled(m)
+        time.sleep(1)
+        for _ in range(8):  # as it goes round
+            # How far the line reaches past the button, and the button's place.
+            got = m.execute_script("""
+                const b = document.querySelector(".skink-work").getBoundingClientRect();
+                const all = [...document.querySelectorAll(".skink-work-round path")].map(p => p.getBoundingClientRect()).filter(r => r.width || r.height);
+                const past = all.length ? Math.max(...all.map(r => Math.max(b.left - r.left, r.right - b.right, b.top - r.top, r.bottom - b.bottom))) : null;
+                return {past, button: [b.left, b.top, b.right, b.bottom].map(Math.round)};
+            """)
+            if got["past"] is None or got["past"] > 8:
+                self.screenshot(m, f"{self._testMethodName}-{what}")
+                self.fail(f"{what}: " + ("there's no line" if got["past"] is None else f"the line is {got['past']:.0f} px off the button"))
+            time.sleep(0.2)
+        self.screenshot(m, f"{self._testMethodName}-{what}")
+        return got["button"]
+
+    def test_the_line_is_round_the_button_of_a_new_task(self):
+        """Sent from the box in the middle, with other tasks on the list, and
+        from the box over another task's page: the conversation is a new width
+        as Stop appears."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text("<!doctype html><title>A</title>a page")
+        url = self.pages_server(folder).rstrip("/") + "/a.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        m.set_window_rect(width=1280, height=850)
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "1280px")
+        self.wait_agent_ready(m)
+        (self.data_root / "go").touch()
+        for name in ("say soups", "say walks", "say books"):
+            self.add_item(m, name)
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=item]')].map(row => row.dataset.status).join()") == "idle,idle,idle", "three finished tasks", 20)
+        self.assertEqual([row["open"] for row in self.rows(m)], [False] * 3)
+        where = lambda: m.execute_script("return document.querySelector('[data-testid=item]').getBoundingClientRect().left")
+        self.columns_settled(m)
+        middle = where()
+        self.screenshot(m, f"{self._testMethodName}-before")
+        (self.data_root / "go").unlink()
+        self.run_item(m, "say boots")
+        self.wait((self.data_root / "held").exists, "the turn to be held")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
+        with self.subTest("from the middle"):
+            self.line_round_button(m, "middle")
+            self.assertLess(where(), middle - 50, "the list has to move from the middle to the left")
+        with self.subTest("from over a page"):
+            (self.data_root / "go").touch()
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "it to finish", 20)
+            self.real_click(m, "[data-testid=new-task]")
+            self.run_item(m, "open " + url)
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url and
+                      not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the page to open", 20)
+            self.columns_settled(m)
+            width = lambda: m.execute_script("return document.querySelector('[data-testid=composer]').getBoundingClientRect().width")
+            beside = width()
+            (self.data_root / "go").unlink()
+            (self.data_root / "held").unlink()
+            self.real_click(m, "[data-testid=new-task]")
+            self.run_item(m, "say shoes")
+            self.wait((self.data_root / "held").exists, "the turn to be held")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Stop")
+            self.line_round_button(m, "over-a-page")
+            self.assertGreater(width(), beside + 200, "the reply's box has to get wider")
+
     def test_the_line_stays_round_the_button(self):
         """The reply's box gets wider or narrower while Skink works: a page
         closes, one opens, the window changes. The line goes with the button."""
@@ -8016,24 +8081,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=composer-input]", "say slow" + Keys.ENTER)
         self.wait((self.data_root / "held").exists, "the turn to be held")
         self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-work-round path')"), "the line round the button")
-        # How far the line reaches past the button, and the button's place.
-        read = lambda: m.execute_script("""
-            const b = document.querySelector(".skink-work").getBoundingClientRect();
-            const all = [...document.querySelectorAll(".skink-work-round path")].map(p => p.getBoundingClientRect()).filter(r => r.width || r.height);
-            const past = Math.max(...all.map(r => Math.max(b.left - r.left, r.right - b.right, b.top - r.top, r.bottom - b.bottom)));
-            return {past, button: [b.left, b.top, b.right, b.bottom].map(Math.round)};
-        """)
-        def settled(what):
-            self.columns_settled(m)
-            time.sleep(1)
-            for _ in range(8):  # as it goes round
-                got = read()
-                if got["past"] > 8:
-                    self.screenshot(m, f"{self._testMethodName}-{what}")
-                    self.fail(f"{what}: the line is {got['past']:.0f} px off the button")
-                time.sleep(0.2)
-            self.screenshot(m, f"{self._testMethodName}-{what}")
-            return got["button"]
+        settled = lambda what: self.line_round_button(m, what)
         places = [settled("page")]
         with self.subTest("the page closes"):
             self.real_click(m, "[data-testid=close-page]")
