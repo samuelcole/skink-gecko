@@ -151,6 +151,26 @@ export interface SignOutResult {
   lost: boolean;
 }
 
+/** One thing Skink remembers, as skink-memory's CONTRACT.md has it. */
+export interface Memory {
+  id: string;
+  content: string;
+  provenance?: { source?: string; chat_id?: string; at?: string; site?: string | null } | null;
+  /** An AI looked for passwords in it. Online AIs get no others. */
+  checked?: true;
+}
+export interface KnownSite {
+  origin: string;
+  search: boolean;
+}
+
+export interface MemoryPage {
+  memories: Memory[];
+  /** All that match, on this page or not. */
+  total: number;
+  more: boolean;
+}
+
 export interface AppProxy {
   url: string;
   secret: string;
@@ -507,6 +527,10 @@ export class SkinkWireClient {
     accounts: (): Promise<SignedInAccount[]> => this.request("settings.accounts"),
     signOut: (provider: SignedInAccount["provider"], id: string): Promise<SignOutResult> =>
       this.request("settings.signOut", provider, id),
+    /** null while Skink's AI isn't running. */
+    sites: (after: string | null): Promise<{ sites: KnownSite[]; more: boolean } | null> => this.request("settings.sites", after),
+    removeSite: (origin: string): Promise<void> => this.request("settings.removeSite", origin),
+    memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),

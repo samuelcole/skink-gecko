@@ -251,12 +251,15 @@ async function handle(method, path, headers, body) {
           msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
+        // For the agent alone: preserve siteMenus() alongside browser observations.
+        const skink = {};
+        if (result.navigation) skink.navigation = result.navigation;
+        if (!result.isError && expected) skink.observedEffect = observedEffect;
+        if (!result.isError && playbackStarted !== undefined) skink.playbackStarted = playbackStarted;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
-          ...(!result.isError && (expected || playbackStarted !== undefined) && {
-            _meta: { skink: { ...(expected && { observedEffect }), playbackStarted } },
-          }),
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
-            { structuredContent: structured }) });
+            { structuredContent: structured }),
+          ...(Object.keys(skink).length && { _meta: { skink } }) });
       } finally {
         inflight.delete(key);
       }
@@ -265,6 +268,9 @@ async function handle(method, path, headers, body) {
     // answered. The agent asks as it ends an answer, to offer to go on.
     case "skink/page_used":
       return reply({ used: binding.pageUsed?.() === true });
+    // The open site's own guide. Never a tool, so no model is offered it.
+    case "skink/site_file":
+      return reply(await binding.siteFile?.(msg.params?.origin, msg.params?.path) ?? {});
     default:
       return json(200, {
         jsonrpc: "2.0",
@@ -276,12 +282,12 @@ async function handle(method, path, headers, body) {
 
 export const SkinkPagesServer = {
   // A chat can open its first pane before there is a tab to bind.
-  bindRegistry(registry, frame, openPage, pageUsed) {
+  bindRegistry(registry, frame, openPage, pageUsed, siteFile) {
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
     const binding = {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      registry, frame, openPage, pageUsed, tools: [], listed: new Map(), streams: new Set(),
+      registry, frame, openPage, pageUsed, siteFile, tools: [], listed: new Map(), streams: new Set(),
       cleanup() {
         for (const stream of this.streams) {
           try { stream.close(); } catch { /* client already disconnected */ }
