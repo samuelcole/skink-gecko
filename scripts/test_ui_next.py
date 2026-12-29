@@ -18879,6 +18879,47 @@ sys.exit(proc.wait())
         self.wait(lambda: (status() or "") in ("", "Ready"), "it to run once this Mac's AI is free", 60)
         self.assertFalse(any("Name a walk" in r["body"] for r in server.requests), "it moved to the online AI")
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_a_task_names_its_ai_only_when_the_corner_differs(self):
+        m, server, finishes = self.otari_beside_the_local_ai()
+        self.open_row(m, "hold ann")
+        self.wait(lambda: self.row(m, "ann")["open"], "ann on show")
+
+        def names(where):
+            return m.execute_script("""
+                return [...document.querySelectorAll(`[data-testid=${arguments[0]}-ai]`)].map(el => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    const r = range.getBoundingClientRect();
+                    const box = el.closest('[data-testid=item], [data-testid=conversation]').getBoundingClientRect();
+                    return r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
+                        ? el.innerText : 'clipped';
+                });
+            """, script_args=[where])
+
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                label = f"task-ai-{width}-{'dark' if dark else 'light'}"
+                self.screenshot(m, label)
+                self.assertEqual(names("task"), ["Otari"])
+                if width == 390:
+                    self.real_click(m, "[data-testid=to-list]")
+                    time.sleep(0.5)
+                    self.screenshot(m, label + "-list")
+                self.assertEqual(names("item"), ["Otari"])
+                if width == 390:
+                    self.open_row(m, "hold ann")
+        self.look(m, 1280, 800)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari again", 30)
+        self.assertEqual(names("task"), [])
+        self.assertEqual(names("item"), ["On this Mac"])
+        self.let_go(server, "ann")
+        finishes()
+        self.assertEqual(names("item"), [])
+
     def only_ann_ends(self, m, server, finishes, before):
         self.wait(lambda: not self.at_work(m, "hold ann"), "ann to end", 15)
         finishes()
