@@ -277,6 +277,31 @@ test("reopening restores only known account failures, without reviving a refusal
   assert.deepEqual(prompts, []);
 });
 
+test("undo and restarting the agent respect a sign-in made after the task stopped", async () => {
+  for (const reason of ["signed_out", "key_refused"]) {
+    const { list, items } = agent(["a"]);
+    Object.assign(items[0]!, { sessionId: "s1", status: "failed", stopReason: { provider: "ChatGPT", reason } });
+    list.ai = "Otari";
+    await list.start();
+    await list.tick("i1", true);
+    await list.tick("i1", false);
+    assert.equal(list.getSnapshot().runErrors.i1, "ChatGPT needs you to sign in again.");
+    list.chose(1, "chatgpt");
+    list.ai = "ChatGPT";
+    await list.tick("i1", true);
+    await list.tick("i1", false);
+    assert.equal(list.getSnapshot().refusals.i1, undefined);
+
+    // A replacement agent gives the window a fresh list with the same saved task.
+    const next = agent(["a"]);
+    Object.assign(next.items[0]!, items[0]);
+    next.list.ai = list.ai;
+    await next.list.start();
+    assert.equal(next.list.getSnapshot().refusals.i1, undefined);
+    assert.equal(next.list.getSnapshot().runErrors.i1, undefined);
+  }
+});
+
 test("a task whose sign-in changed says so, whichever AI is chosen, until it's sent again", async () => {
   const { list, slow, end } = agent(["a"]);
   slow.refuses = "a";

@@ -18822,9 +18822,10 @@ sys.exit(proc.wait())
         listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
         return [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line.split(None, 1)[1].split(" --")[0]]
 
-    def otari_beside_the_local_ai(self, *more, task="hold ann"):
+    def otari_beside_the_local_ai(self, *more, task="hold ann", restarting=False):
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.tasks.several": True})
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        if not restarting:
+            self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         server = self.stand_in(Errands)
         server.issues, server.gates, server.thinking = "first-key", {}, set()
@@ -18974,6 +18975,25 @@ sys.exit(proc.wait())
         self.wait(lambda: self.setting(m, "otari")[0] == "Not signed in", "the sign-out", 30)
         self.real_click(m, "[data-testid=settings-done]")
         self.only_ann_ends(m, server, finishes, before)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_new_sign_in_still_counts_after_reopening(self):
+        m, server, finishes = self.otari_beside_the_local_ai(restarting=True)
+        self.open_settings(m)
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(lambda: self.setting(m, "otari")[0] == "Not signed in", "the sign-out", 30)
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(lambda: not self.at_work(m, "hold ann"), "the task to stop")
+        finishes()
+        self.assertEqual(self.row(m, "ann")["status"], "Otari needs you to sign in again.")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "signed back in", 30)
+        self.assertEqual(self.row(m, "ann")["run"], "Try again")
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: "Otari" in self.model_line(m) and self.row(m, "ann"), "Otari in use again", 30)
+        self.assertEqual(self.row(m, "ann")["run"], "Try again")
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_replaced_sign_in_ends_only_its_own_tasks(self):
