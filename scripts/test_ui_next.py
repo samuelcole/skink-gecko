@@ -1057,7 +1057,8 @@ class Errands(StandIn):
     """An Otari server that several tasks use at once. A task's words say what
     its model does, for the name in them: "visit" opens that name's page and
     reads it, "press" presses the button there, "hold" does neither. Then all but
-    "press" wait for let_go(name), and the answer is what the task found."""
+    "press" wait for let_go(name), and the answer is what the task found. "shut"
+    opens the page, waits, and then closes it."""
 
     def do_POST(self):
         if "/oauth/" in self.path:
@@ -1073,9 +1074,14 @@ class Errands(StandIn):
             return self.stream({"content": json.dumps({"keep": True, "facts": [], "secrets": []})})
         if "Answer with one word" in task:
             return self.stream({"content": "no"})
-        what, name = re.findall(r"\b(visit|press|hold|say) (\w+)", task)[-1]
+        what, name = re.findall(r"\b(visit|press|hold|say|shut) (\w+)", task)[-1]
         done = [plain(message) for message in messages[asked:] if message["role"] == "tool"]
-        page = {"visit": ["webpane_open", "webpane_read"], "press": ["webpane_open", "webpane_snapshot", "webpane_act"]}.get(what, [])
+        page = {"visit": ["webpane_open", "webpane_read"], "press": ["webpane_open", "webpane_snapshot", "webpane_act"],
+                "shut": ["webpane_open", "webpane_close"]}.get(what, [])
+        if what == "shut" and len(done) == 1:
+            server.thinking.add(name)
+            server.gates.setdefault(name, threading.Event()).wait(120)
+            server.thinking.discard(name)
         if len(done) < len(page):
             tool = page[len(done)]
             args = {"url": f"{server.site}/{name}.html"} if tool == "webpane_open" else {}
@@ -19890,6 +19896,126 @@ sys.exit(proc.wait())
         self.wait(lambda: "For ann: ann keeps herons." in self.conversation(m, "ann"), "ann's own answer", 30)
         self.assertEqual(self.page_on_show(m), f"{server.site}/ann.html")
         self.only_its_own(server)
+
+    def pages_open(self, m):
+        return sorted(m.execute_script("return window.skinkPaneHost.list().map(p => p.url.split('/').at(-1))"))
+
+    def test_close_page_of_one_of_several_tasks(self):
+        """Three at work, one of them waiting for an answer about its page.
+        Closing a page ends that task's work and its question, and no other's."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText ?? ''")
+        self.run_item(m, "press cat")
+        self.wait(lambda: "Press cat" in prompt(), "cat's question", 60)
+        self.run_item(m, "visit ann")
+        self.wait(lambda: "ann" in server.thinking, "ann at work", 60)
+        self.add_item(m, "visit bob")
+        self.wait(lambda: "bob" in server.thinking, "bob at work", 60)
+        self.conversation(m, "ann")
+        self.wait(lambda: self.page_on_show(m) == f"{server.site}/ann.html", "ann's page")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: self.pages_open(m) == ["bob.html", "cat.html"], "only ann's page to close", 10)
+        self.wait(lambda: self.row(m, "ann")["status"] == "Stopped.", "ann's work on it to stop", 10)
+        time.sleep(1)
+        self.assertIn("bob", server.thinking)
+        self.assertEqual(self.row(m, "cat")["status"], "Needs your answer")
+        self.conversation(m, "cat")
+        self.wait(lambda: "Press cat" in prompt(), "cat's question, still there")
+        self.real_click(m, "[data-testid=close-page]")
+        self.wait(lambda: self.pages_open(m) == ["bob.html"], "cat's page to close", 10)
+        self.wait(lambda: self.row(m, "cat")["status"] == "Stopped." and prompt() == "", "the question about it to go", 10)
+        self.assertIn("bob", server.thinking)
+        self.let_go(server, "bob")
+        self.wait(lambda: "For bob: bob keeps tortoises." in self.conversation(m, "bob"), "bob's answer", 30)
+        self.assertEqual(self.page_on_show(m), f"{server.site}/bob.html")
+        self.assertEqual(pressed, [])
+
+    # Refuses to save the person's close for as long as "refuse" is there, and
+    # notes each time it's told. All else goes to the packaged agent.
+    REFUSES_CLOSE = """#!PYTHON -u
+import json, os, subprocess, sys, threading
+cmd = [PACKAGED_AGENT, *sys.argv[1:]]
+data = 'DATA'
+lock = threading.Lock()
+def out(line):
+    with lock: sys.stdout.write(line); sys.stdout.flush()
+with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    def said():
+        for line in child.stdout: out(line)
+    threading.Thread(target=said, daemon=True).start()
+    for i, line in enumerate(sys.stdin):
+        message = json.loads(line)
+        if i and (message.get('params') or {}).get('closedPage'):
+            with open(data + '/told', 'a') as f: f.write('x')
+            if os.path.exists(data + '/refuse'):
+                out(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32603, 'message': 'save failed'}}) + '\\n')
+                continue
+        child.stdin.write(line); child.stdin.flush()
+    child.stdin.close()
+"""
+
+    def test_close_page_unsaved_beside_other_tasks(self):
+        """A close the agent refused is tried again as if its task were the only
+        one: another task's work neither holds it up nor sets it off."""
+        m, server, _ = self.errands(agent=self.REFUSES_CLOSE)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        told = lambda: (self.data_root / "told").stat().st_size if (self.data_root / "told").exists() else 0
+        close = lambda name: (self.conversation(m, name), self.wait(lambda: self.page_on_show(m) == f"{server.site}/{name}.html", f"{name}'s page"),
+                              self.real_click(m, "[data-testid=close-page]"))
+        (self.data_root / "refuse").touch()
+        for name in ("ann", "cat"):
+            (self.add_item if name == "cat" else self.run_item)(m, f"visit {name}")
+            self.wait(lambda: name in server.thinking, f"{name} at work", 60)
+            self.let_go(server, name)
+            self.wait(lambda: f"For {name}: {name} keeps" in self.conversation(m, name), f"{name}'s answer", 30)
+        self.add_item(m, "hold bob")
+        self.wait(lambda: "bob" in server.thinking, "bob at work", 30)
+        # ann isn't at work, so all four tries are made while bob is.
+        close("ann")
+        self.wait(lambda: told() == 4, "all the tries, though bob is at work", 10)
+        # cat is, on something else than its page: told once, until that ends.
+        self.conversation(m, "cat")
+        self.real_type(m, "[data-testid=composer-input]", "hold dan" + Keys.ENTER)
+        self.wait(lambda: "dan" in server.thinking, "cat at work again", 30)
+        close("cat")
+        self.wait(lambda: told() == 5, "cat's close to be told", 10)
+        self.let_go(server, "bob")
+        self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
+        time.sleep(3)  # longer than all the tries take
+        self.assertEqual(told(), 5, "told again while cat is at work")
+        self.assertIn("dan", server.thinking, "closing the page stopped work that wasn't on it")
+        (self.data_root / "refuse").unlink()
+        self.let_go(server, "dan")
+        self.wait(lambda: told() == 6, "cat's close, once its own work ends", 20)
+        self.assertEqual(self.pages_open(m), [])
+
+    def test_close_page_asked_for_by_one_of_several_tasks(self):
+        """Skink closes only the page of the task that asked, and only while
+        it's on show. Keeping one open is no answer for another."""
+        m, server, _ = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        asking = lambda: m.execute_script("return !!document.querySelector('[data-testid=keep-page]')")
+        for name in ("ann", "bob", "cat"):
+            (self.add_item if name != "ann" else self.run_item)(m, f"shut {name}")
+            self.wait(lambda: name in server.thinking, f"{name} at work", 60)
+        shows = lambda name: (self.conversation(m, name), self.wait(lambda: self.page_on_show(m) == f"{server.site}/{name}.html", f"{name}'s page"))
+        shows("bob")
+        self.let_go(server, "ann")
+        self.wait(lambda: self.row(m, "ann")["status"] == "Ready", "ann to end without closing anything", 30)
+        self.assertFalse(asking())
+        self.assertEqual(self.pages_open(m), ["ann.html", "bob.html", "cat.html"])
+        self.let_go(server, "bob")
+        self.wait(asking, "the question about bob's page", 20)
+        self.real_click(m, "[data-testid=keep-page]")
+        self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
+        self.assertEqual(self.pages_open(m), ["ann.html", "bob.html", "cat.html"])
+        shows("cat")
+        self.let_go(server, "cat")
+        self.wait(asking, "a question of its own for cat's page", 20)
+        self.real_click(m, "[data-testid=confirm-close-page]")
+        self.wait(lambda: self.pages_open(m) == ["ann.html", "bob.html"], "cat's page to close", 10)
+        self.wait(lambda: "For cat: done." in self.conversation(m, "cat"), "cat's answer", 30)
 
     def test_several_tasks_ask_about_storage(self):
         """Three tasks each wait for an answer about an AI that may store what
