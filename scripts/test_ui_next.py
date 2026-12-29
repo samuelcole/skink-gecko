@@ -13276,8 +13276,12 @@ class UINext(unittest.TestCase):
         self.sign_in(m, server, "first-key")
         self.use_otari(m, server)
         self.real_click(m, "[data-testid=model-change]")
-        self.wait(lambda: "Quick" in self.model_line(m), "both Otari choices")
+        self.wait(lambda: "Deep" in self.model_line(m) and "This is where you start." in self.model_line(m), "both Otari choices")
+        self.assertTrue(self.model_line(m).startswith("Otari · Quick"))
         self.photograph_answer_choices(m, "Otari")
+        self.real_click(m, '[data-stop="Deep"]')
+        self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "the chosen Deep offering")
+        self.assertNotIn("This is where you start.", self.model_line(m))
         self.real_click(m, "[data-testid=model-change]")
         server.catalog[deep] = [("old:kimi", False), ("new:kimi", True)]
         self.real_click(m, "[data-testid=model-change]")
@@ -13305,29 +13309,31 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.sign_in(m, server, "first-key")
         self.use_otari(m, server)
-        self.wait(lambda: "Deep" in self.model_line(m), "Otari · Deep")
+        self.wait(lambda: "Quick" in self.model_line(m), "Otari · Quick")
         self.ask_online(m, server, "I like cedar.")
-        self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "safe:kimi")
+        self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "safe:flash")
         self.real_click(m, "[data-testid=model-change]")
-        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Quick]:enabled')"), "the checked Quick offering")
-        self.real_click(m, '[data-stop="Quick"]')
-        self.wait(lambda: self.model_line(m).startswith("Otari · Quick"), "Otari · Quick")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the checked Deep offering")
+        self.real_click(m, '[data-stop="Deep"]')
+        self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari · Deep")
         self.real_click(m, "[data-testid=model-change]")
         before = len(self.chats(server))
         self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
         self.wait(lambda: len(self.chats(server)) > before, "the next turn", 30)
         body = json.loads(self.chats(server)[-1]["body"])
-        self.assertEqual(body["model"], "safe:flash")
+        self.assertEqual(body["model"], "safe:kimi")
         self.assertIn("I like cedar.", json.dumps(body["messages"]))
         m = self.restart(m, env)
         self.wait_agent_ready(m)
-        self.wait(lambda: "Quick" in self.model_line(m), "the saved choice")
+        self.wait(lambda: "Deep" in self.model_line(m), "the saved choice")
 
     def test_otari_upgrades_its_own_previous_pick(self):
         large, deep = "mistralai/mistral-large-4", "moonshotai/kimi-k3.1-pro"
         server = self.stand_in()
         server.issues, server.lists = "first-key", large
-        server.catalog = {large: [("mistral:large", True)], deep: [("other:kimi", False), ("safe:kimi", True)]}
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server.catalog = {large: [("mistral:large", True)], deep: [("safe:kimi", True)],
+                          quick: [("other:flash", False), ("safe:flash", True)]}
         env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
         m = self.run_app(ui_next=True, extra_env=env)
         self.wait_agent_ready(m)
@@ -13335,13 +13341,13 @@ class UINext(unittest.TestCase):
         self.use_otari(m, server)
         old = dict(api=server.api, name=large, model="mistral:large", version=1, checked=True)
         m.execute_script('Services.prefs.setStringPref("skink.agent.gateway", arguments[0])', script_args=[json.dumps(old)])
-        server.model_ids = [large, deep]
+        server.model_ids = [large, deep, quick]
         m = self.restart(m, env)
         self.wait_agent_ready(m)
-        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "safe:kimi",
-                  "Skink to move its old default to the checked Deep offering")
+        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "safe:flash",
+                  "Skink to move its old default to the checked Quick offering")
         self.ask_online(m, server, "I like walnut.")
-        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"safe:kimi"})
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"safe:flash"})
 
     def test_a_model_release_5_picked_is_looked_at_again(self):
         """Release 5 saved the model it picked with no word on who keeps data.

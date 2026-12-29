@@ -44,11 +44,11 @@ const large = [offering("mistral:mistral-large-4", true)];
 
 const DEEP = "moonshotai/kimi-k3.1-pro", QUICK = "deepseek/deepseek-v4.1-flash-1214";
 
-test("a new Otari sign-in and Skink's previous pick both start on the checked Deep offering", async () => {
+test("a new Otari sign-in and Skink's previous pick both start on the checked Quick offering", async () => {
   const models = { [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false), offering("c:kimi", true)] };
   server(models);
   const first = await pickModel(globalThis, API);
-  assert.equal(first.model, "c:kimi");
+  assert.equal(first.model, "a:flash");
   saved = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
   try {
     await pickAgain(globalThis);
@@ -59,9 +59,21 @@ test("a new Otari sign-in and Skink's previous pick both start on the checked De
   }
 });
 
-test("if Deep has no marked offering, prefer checked Quick to the old default", async () => {
-  server({ [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false)] });
-  assert.equal((await pickModel(globalThis, API)).model, "a:flash");
+test("if Quick has no marked offering, prefer checked Deep to the old default", async () => {
+  server({ [LARGE]: large, [QUICK]: [offering("a:flash", false)], [DEEP]: [offering("b:kimi", true)] });
+  assert.equal((await pickModel(globalThis, API)).model, "b:kimi");
+});
+
+test("only an automatic Deep pick moves to Quick on upgrade", async () => {
+  const before = saved;
+  try {
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", true)] });
+    for (const stop of [undefined, "Deep"]) {
+      saveGateway({ api: API, name: DEEP, model: "b:kimi", version: 2, checked: true, stop });
+      await pickAgain(globalThis);
+      assert.equal(JSON.parse(saved).model, stop ? "b:kimi" : "a:flash");
+    }
+  } finally { saved = before; }
 });
 
 test("only named, marked options appear; a removed Quick stays blocked rather than becoming Deep", async () => {
@@ -256,7 +268,7 @@ test("what's saved stays when nothing will do, or the server doesn't say", async
   assert.equal(saved, old);
 });
 
-const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 2, checked: true });
+const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 3, checked: true });
 
 test("a pick whose mark still holds is looked at on its own, and kept", async () => {
   saved = PINNED;

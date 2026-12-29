@@ -117,8 +117,8 @@ export async function checkMovedSignIn(win, api) {
 // number with any change to the order, and Skink picks again.
 const PREVIOUS = ["mistralai/mistral-large-4", "z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash", "mistralai/mistral-small-4"];
 const STOPS = { Quick: "deepseek/deepseek-v4.1-flash-1214", Deep: "moonshotai/kimi-k3.1-pro" };
-const PREFERRED = [STOPS.Deep, STOPS.Quick, ...PREVIOUS];
-const PICK_VERSION = 2;
+const PREFERRED = [STOPS.Quick, STOPS.Deep, ...PREVIOUS];
+const PICK_VERSION = 3;
 // Where one provider offers a model in several ways, the only one Skink takes.
 // Bedrock's other name for this one lets any AWS region in the world have it.
 const EXACT = { "amazon/ergo-1.0": "bedrock:us.amazon.ergo-1.0" };
