@@ -1782,6 +1782,78 @@ class UINext(unittest.TestCase):
                          "a load during a save must not answer with the policy from before it")
         self.assertEqual(result["next"], "saved")
 
+    def test_page_fullscreen(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'index.html').write_text('''<!doctype html><title>Movie</title>
+            <video style="background:teal"></video>
+            <script>onclick = () => document.querySelector('video').requestFullscreen()</script>''')
+        url = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/index.html'
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, f'open {url}')
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'movie page')
+        tab = str(m.execute_script(self.PAGE)['id'])
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), 'opening turn finished')
+
+        def panes():
+            return m.execute_script('''
+                return ['root', 'panes', 'conversation-root'].map(id => {
+                    const r = document.getElementById(id).getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height];
+                });
+            ''')
+
+        for width in (1280, 390):
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script('return innerWidth') == width, 'window width')
+            self.wait(lambda: m.execute_script('return Services.focus.activeWindow === window'), 'active window')
+            self.settled(panes, 'pane layout')
+            before = panes()
+            self.press_page(m)
+            self.wait(lambda: m.execute_script('return window.fullScreen'), 'window full screen')
+            print('Before / fullscreen:', before, panes(), self.ui_in_pane(m, tab, '''
+                const r = document.querySelector('video').getBoundingClientRect();
+                return {video: [r.width, r.height], screen: [screen.width, screen.height]};
+            '''), flush=True)
+            self.screenshot(m, f'fullscreen-{width}')
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                const v = document.querySelector('video'), r = v.getBoundingClientRect();
+                return document.fullscreenElement === v && !r.x && !r.y &&
+                    r.width === screen.width && r.height === screen.height;
+            '''), 'video fills the screen')
+            self.wait(lambda: m.execute_script('''
+                const warning = document.querySelector('#fullscreen-warning');
+                return warning?.hasAttribute('onscreen') && warning.textContent.includes('127.0.0.1') &&
+                    /esc/i.test(warning.textContent) && warning.getBoundingClientRect().height > 0;
+            '''), 'site and Escape warning')
+            if width == 1280:
+                m.execute_script('return document.activeElement').send_keys(Keys.ESCAPE)
+            else:
+                self.ui_in_pane(m, tab, 'document.exitFullscreen()')
+            self.wait(lambda: not m.execute_script('return window.fullScreen') and panes() == before,
+                      'all panes restored')
+
+        # Keep a real click's activation until the task goes into the background.
+        m.set_window_rect(width=1280, height=800)
+        self.ui_in_pane(m, tab, '''
+            window.onclick = () => {
+                document.title = 'armed';
+                document.onvisibilitychange = () => {
+                    if (!document.hidden) return;
+                    document.title = navigator.userActivation.isActive ? 'active' : 'expired';
+                    document.querySelector('video').requestFullscreen().then(
+                        () => document.title += ':entered', () => document.title += ':denied');
+                };
+            };
+        ''')
+        self.press_page(m)
+        self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'armed', 'page click')
+        self.new_task_key(m)
+        self.run_item(m, 'open ' + url + '?second')
+        self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'active:denied',
+                  'background request denied while click was still active')
+        self.assertFalse(m.execute_script('return window.fullScreen'))
+
     def test_video_stays_in_the_page(self):
         # Run from the Firefox tree with mach python. Its eight-second test
         # clip needs a shorter minimum than Firefox's usual 45 seconds.
