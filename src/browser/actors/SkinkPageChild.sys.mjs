@@ -114,6 +114,11 @@ export function searchAddress(doc, words) {
   return found.size === 1 ? [...found][0] : null;
 }
 
+// Firefox remembers that an input was masked even after “Show password”.
+function masked(el) {
+  return el?.localName === "input" && (el.type === "password" || el.hasBeenTypePassword);
+}
+
 // A tool Skink wrote for a site: see #runTool().
 const TOOL_STRETCH_MS = 250; // each stretch in which the page can do nothing else
 const TOOL_MS = 20000;
@@ -293,15 +298,63 @@ export class SkinkPageChild extends JSWindowActorChild {
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
-  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  #noteEdit = event => {
+    if (!event.isTrusted) return;
+    this.#changed = true;
+    if (event.type !== "input" || !this.#episode) return;
+    for (const fields of [this.#episode.typed, this.#episode.searches]) {
+      if (!fields) continue;
+      if (this.#acting || masked(event.target)) fields.delete(event.target);
+      else fields.add(event.target);
+    }
+  };
   get #edited() {
     if (this.#changed) return true;
     return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
       listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
   }
 
+  #episode = null;
+
+  #observeStep(event) {
+    if (this.document.hidden || this.browsingContext.usePrivateBrowsing !== false) return;
+    if (masked(this.document.activeElement)) return;
+    const {clickTarget, resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    const type = event.type === "change";
+    const el = type ? event.target : event.type === "submit" ? event.submitter : clickTarget(event.target);
+    if (event.type === "submit" && this.#episode.searches && this.contentWindow.windowUtils.isHandlingUserInput) {
+      const form = event.target;
+      const field = [...form.elements].find(input => input.localName === "input" &&
+        (input.type === "search" || (input.type === "text" && form.getAttribute("role") === "search")) &&
+        !masked(input) && this.#episode.searches.delete(input) && input.checkVisibility({opacityProperty: true, visibilityProperty: true}));
+      if (field && ![...form.elements].some(masked)) {
+        const {searchWords} = ChromeUtils.importESModule("resource:///actors/SkinkSearchChild.sys.mjs");
+        const search = searchWords(form);
+        if (search && search === field.value.replace(/\s+/g, " ").trim()) {
+          this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id, search});
+        }
+      }
+    }
+    if (!el || masked(el)) return;
+    const role = elementRole(el);
+    if (type) {
+      if (!this.#episode.typed.delete(el) || el.localName !== "input" || !["text", "search"].includes(el.type)) return;
+    } else {
+      if (!["button", "link"].includes(role)) return;
+      // The submit event covers keyboard submission as well as a click.
+      if (event.type === "click" && el.form && el.type === "submit") return;
+      if (event.type === "submit" && !this.contentWindow.windowUtils.isHandlingUserInput) return;
+    }
+    // clickLabel uses an input's value, even for an input acting as a button.
+    const name = el.localName === "input" ? resolveLabel(el) : clickLabel(el);
+    if (!name || name.length > 80 || /[\d@\r\n]/.test(name)) return;
+    this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id,
+      step: {do: type ? "type" : "click", role, name}});
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
+    if (this.#episode) return this.#observeStep(event);
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
       collectFormFields} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     const target = event.target;
@@ -535,11 +588,17 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#installPermissions();
         return;
       case "Skink:Observe": {
-        if (this.#observing === data.enabled) return;
-        this.#observing = data.enabled;
+        // Read the control before its handler can rename it. The system
+        // group runs after page handlers. Remove from the same group on stop.
+        const episode = !!(data.episode || this.#episode);
+        this.#episode = data.episode && !this.browsingContext.parent && this.browsingContext.usePrivateBrowsing === false
+          ? {id: data.episode, typed: new WeakSet(), searches: data.visits ? new WeakSet() : null} : null;
+        const enabled = data.enabled && (!data.episode || !!this.#episode);
+        if (this.#observing === enabled) return;
+        this.#observing = enabled;
         for (const type of ["click", "change", "submit"]) {
-          const op = data.enabled ? "addEventListener" : "removeEventListener";
-          this.contentWindow[op](type, this, {capture:true, mozSystemGroup:true});
+          const op = enabled ? "addEventListener" : "removeEventListener";
+          this.contentWindow?.[op](type, this, {capture: true, mozSystemGroup: !episode});
         }
         return;
       }
@@ -608,7 +667,9 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
       }
       case "Skink:ActStep": {
-        const hidden = () => data.finishAfterSwitch !== true && doc.hidden;
+        // Both exceptions come from chrome. Losing the front page sends
+        // ActStop even when doc.hidden was already true before the preview.
+        const hidden = () => data.finishAfterSwitch !== true && data.aside !== true && doc.hidden;
         if (hidden()) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;

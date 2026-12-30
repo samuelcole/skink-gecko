@@ -550,17 +550,18 @@ export class AcpClient {
     return this.#closed;
   }
 
-  #send(method: string, params?: unknown): number {
-    const id = ++this.#nextId;
-    this.#transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    return id;
-  }
-
   #request<T>(method: string, params?: unknown): Promise<T> {
     if (this.#closed) return Promise.reject(new AcpError("the connection is closed"));
-    const id = this.#send(method, params);
+    const id = ++this.#nextId;
     return new Promise<T>((resolve, reject) => {
+      // An in-process host can refuse the request before send returns.
       this.#pendingOutgoing.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      try {
+        this.#transport.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      } catch (error) {
+        this.#pendingOutgoing.delete(id);
+        reject(error);
+      }
     });
   }
 

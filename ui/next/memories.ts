@@ -30,8 +30,13 @@ const closed: MemoriesState = {
   pending: null, notice: null, checking: false, reasonAI: undefined,
 };
 
-export function memoryLine({ provenance, checked }: Memory, online: string): string {
-  if (online && !checked) return "Not brought up with an online AI";
+export function memoryLine({ provenance, checked, browsing, visits }: Memory, online: string): string {
+  if (browsing && visits?.length) {
+    // The saved offset belongs to the visit, not to the computer showing it now.
+    const times = visits.slice(-3).reverse().map(at => at.slice(0, 16).replace("T", " "));
+    return `${visits.length === 1 ? "First visit" : `First visits on ${visits.length} days`} · ${times.join(" · ")}`;
+  }
+  if (online && !checked && !browsing) return "Not brought up with an online AI";
   const at = new Date(provenance?.at ?? "");
   if (Number.isNaN(at.getTime())) return "";
   const day = at.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });

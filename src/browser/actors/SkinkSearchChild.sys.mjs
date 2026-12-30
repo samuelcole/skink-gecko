@@ -18,7 +18,8 @@ export function searchWords(form) {
   let words = null;
   for (const field of form.elements) {
     if (!["input", "textarea"].includes(field.localName)) continue;
-    if (PERSONAL.has(field.type)) return null;
+    // hasBeenTypePassword is Firefox's own: "Show password" makes one plain text.
+    if (PERSONAL.has(field.type) || field.hasBeenTypePassword) return null;
     // Firefox's own reading of autocomplete: a name, an address, a card.
     if (!["", "on", "off"].includes(field.getAutocompleteInfo?.()?.fieldName ?? "")) return null;
     if (FILLED.has(field.type) && field.value !== field.defaultValue) return null;
@@ -37,6 +38,8 @@ export class SkinkSearchChild extends JSWindowActorChild {
   handleEvent(event) {
     // requestSubmit() fires a trusted event too, even from a page's timer.
     if (event.type !== "submit" || !event.isTrusted || !this.contentWindow.windowUtils.isHandlingUserInput) return;
+    // A private search must stay in the page, even before the parent checks it.
+    if (this.browsingContext.usePrivateBrowsing !== false) return;
     const form = event.target;
     if (form?.localName !== "form") return;
     // Without words too: an earlier search on this page isn't waited for any more.

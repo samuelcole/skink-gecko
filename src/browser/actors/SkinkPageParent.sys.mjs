@@ -138,6 +138,11 @@ export class SkinkPageParent extends JSWindowActorParent {
     }
     if (name === "Skink:Observed") {
       const chat = browser.skinkChat;
+      if (chat?.observeStep) {
+        if (this.manager === browser.browsingContext.currentWindowGlobal &&
+            browser.browsingContext.usePrivateBrowsing === false) chat.observeStep(this.manager, data);
+        return;
+      }
       if (!chat?.owner?.localMemory || this.manager !== browser.browsingContext.currentWindowGlobal ||
           chat.documentId !== String(this.manager.innerWindowId) ||
           JSON.parse(Services.prefs.getStringPref("skink.ui.skinkMemory", "null"))?.backend !== "milamem") return;

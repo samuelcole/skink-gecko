@@ -53,11 +53,11 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
-  "skink/items", "skink/suggestions", "skink/drafts"]);
+  "skink/items", "skink/suggestions", "skink/drafts", "skink/preferences"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -572,11 +572,15 @@ export function connect(window) {
     const turn = turns.get(session);
     const question = turn?.question;
     if (!question) return false;
-    if (several && !answered && window.skinkPaneHost?.signingIn()) return false;
+    const open = question.browser === panes.get(session)?.browser;
+    if (several && !answered && open && window.skinkPaneHost?.signingIn()) return false;
+    // The person may still let the edge go back to the page it's about.
+    if (!answered && window.skinkPaneHost?.tryingAside?.(session) && question.browser && open &&
+        question.browser === window.skinkPaneHost.frontOf(session)) return false;
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
-        question.browser === window.skinkPaneHost?.selected()) return false;
+        (question.browser === window.skinkPaneHost?.selected() || asideDocument(session, question.browser))) return false;
     pendingAgentRequests.delete(question.id);
     turn.question = null;
     void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
@@ -590,6 +594,13 @@ export function connect(window) {
     } catch {
       // The page is gone, and the step with it.
     }
+  }
+
+  function onAside(session) {
+    // Putting the page away again isn't a new request to see it.
+    if (window.skinkPaneHost.selected() === panes.get(session)?.browser) clearAttention(panes.get(session));
+    stopActing(session);
+    if (viewing === session) stopHiddenQuestion(session);
   }
 
   function revokeRegistries(...maps) {
@@ -665,6 +676,60 @@ export function connect(window) {
   const addresses = new Map();
   let leaving = null; // the session whose pages are closing because its item left the list
   let failing = null; // the session whose page is closing because nothing was there
+  // The agent replaces a whole preferences document. Only this host sees
+  // the other clients' keys; the window reads and patches two sides.
+  const layoutRequests = new Map();
+  let preferences = null;
+  const layoutKeys = ["layout.tasks", "layout.conversation"];
+  function sideChoice(value) {
+    const { width, hidden } = asObject(value);
+    if (typeof hidden !== "boolean" || !(width === null || (typeof width === "number" && width > 0 && width < 1))) return null;
+    return { width, hidden };
+  }
+
+  async function layoutRequest(id, params) {
+    const request = `layout-${Services.uuid.generateUUID()}`;
+    const patch = {};
+    if (Object.keys(asObject(params)).length) {
+      const changes = Object.entries(asObject(params.values));
+      if (!preferences || params.revision !== preferences.revision || !changes.length ||
+          changes.some(([key, value]) => !layoutKeys.includes(key) || !sideChoice(value))) {
+        replyToBundle(id, { error: { code: -32602, message: "Invalid layout or revision" } });
+        return;
+      }
+      patch.revision = preferences.revision;
+      patch.values = { ...preferences.values };
+      for (const [key, value] of changes) patch.values[key] = sideChoice(value);
+    }
+    layoutRequests.set(request, id);
+    try {
+      await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: request, method: "skink/preferences", params: patch }) + "\n");
+    } catch (error) {
+      layoutRequests.delete(request);
+      throw error;
+    }
+  }
+
+  function layoutReply({ id, result, error }, text) {
+    const original = layoutRequests.get(id);
+    layoutRequests.delete(id);
+    if (error || !Number.isSafeInteger(result?.revision) || asObject(result.values) !== result.values) {
+      replyToBundle(original, { error: { code: -32000, message: "Layout unavailable" } });
+      return;
+    }
+    // The agent can hold 64-bit integers. Retain each number's original
+    // spelling for the next replace rather than round it through a JS Number.
+    const lossless = JSON.parse(text, (_key, value, context) =>
+      typeof value === "number" ? JSON.rawJSON(context.source) : value);
+    preferences = { revision: result.revision, values: lossless.result.values };
+    const values = {};
+    for (const key of layoutKeys) {
+      const choice = sideChoice(result.values[key]);
+      if (choice) values[key] = choice;
+    }
+    replyToBundle(original, { result: { revision: result.revision, values } });
+  }
+
   const saving = new Map(); // id of our own request to the agent -> its record
 
   function addressOf(session) {
@@ -680,7 +745,7 @@ export function connect(window) {
     // Its pages were opened before it had a session to keep them by.
     if (session && !moved.has(key)) {
       // A sign-in belongs to the window, not the agent's pane map.
-      if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key)) adoptPage(key, session);
+      if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key) || window.skinkPaneHost?.keepsAside?.(key)) adoptPage(key, session);
       moved.set(key, session);
       if (added?.key === key) added = null;
       addresses.delete(key);
@@ -722,6 +787,9 @@ export function connect(window) {
   }
 
   function onFront(session, uri) {
+    const pane = panes.get(session);
+    updateAttention(pane);
+    if (viewing === session) stopHiddenQuestion(session);
     if (session === leaving) return;
     if (!uri && session === failing) {
       // Nobody closed a page here, so the one from before can still come back.
@@ -862,19 +930,28 @@ export function connect(window) {
           selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
         }
       },
+      observeStep(global, data) {
+        observed(pane, global, data);
+      },
       report() {
+        updateAttention(pane);
+        watchPage();
         offerTools(pane.task);
       },
       event(type) {
         if (type === "closed") {
           this.browser = null;
           panes.delete(this.task);
+          stopHiddenQuestion(this.task);
           this.report();
         }
       },
       userActed(input) {
+        clearAttention(this);
         // SkinkAgent keeps how the page was last used; inUse() asks it.
         this.onUse?.(input);
+        // SkinkAgent updates the hand-input timestamp just after this callback.
+        if (episode?.pane === this && episode.visits && !episode.stayTimer) Promise.resolve().then(watchStay);
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -891,12 +968,17 @@ export function connect(window) {
     const host = window.skinkPaneHost;
     check(host);
     host.onFront = onFront;
+    host.attentionFor = task => task === viewing ? currentAttention(panes.get(task)) : null;
+    host.onAside = onAside;
     const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
     return pane;
   }
 
   function view(session) {
+    // A step relying solely on the person's choice to put the page aside
+    // can't finish in another task. A yes to finish after a switch is separate.
+    if (session !== viewing && panes.get(viewing)?.actingAside) stopActing(viewing);
     viewing = session;
     const host = window.skinkPaneHost;
     if (!host) return;
@@ -1043,7 +1125,7 @@ export function connect(window) {
     // be had is never an error: the page is read instead.
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
-    if (kept?.parts[args.part - 1]) return { text: partReply(kept, args.part) };
+    if (kept?.parts[args.part - 1]) return { source: kept.global, text: partReply(kept, args.part) };
     const page = await askPage(shown.global, "Skink:Outline", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
@@ -1066,13 +1148,21 @@ export function connect(window) {
       ? webDocument(browser) : null;
   }
 
+  // A popup breaks the match. This changes where a page step can run, not
+  // which steps need a yes. A site's own tools still require visibility.
+  function asideDocument(session, browser) {
+    const host = window.skinkPaneHost;
+    return browser && viewing === session && browser === panes.get(session)?.browser &&
+      !browser.skinkCovered && host?.asidePage(session) === browser && !host.tryingAside(session) ? webDocument(browser) : null;
+  }
+
   // Only looks: the agent asks before it decides anything, and again before each step.
   // A task in the background may ask about its own page: the question waits, and
   // nothing is pressed until that page is in front. One behind its own popup may not.
   async function describeTargets(session, { refs }, signal) {
     const page = () => {
       const browser = panes.get(session)?.browser;
-      if (viewing === session) return visibleDocument(browser);
+      if (viewing === session) return visibleDocument(browser) ?? asideDocument(session, browser);
       return browser && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser ? webDocument(browser) : null;
     };
     const shown = page();
@@ -1083,7 +1173,7 @@ export function connect(window) {
     if (!found || page()?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
   }
 
   // One step, already decided by the agent for the document and the target it
@@ -1099,8 +1189,11 @@ export function connect(window) {
     // standing permission. A sensitive step still needs its own approval.
     const page = webDocument(browser);
     const finishAfterSwitch = several && order.finishAfterSwitch === true && !!page &&
-      turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser;
-    const shown = finishAfterSwitch ? page : visibleDocument(browser);
+      turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser &&
+      !window.skinkPaneHost.tryingAside(session) &&
+      (!window.skinkPaneHost.isAside(session) || window.skinkPaneHost.asidePage(session) === browser);
+    const aside = !finishAfterSwitch && asideDocument(session, browser);
+    const shown = finishAfterSwitch ? page : aside ?? visibleDocument(browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
@@ -1112,13 +1205,59 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
-    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, finishAfterSwitch }, signal);
+    pane.actingAside = !!aside;
+    let done;
+    try {
+      done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, finishAfterSwitch, aside: !!aside }, signal);
+    } finally {
+      pane.actingAside = false;
+    }
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
     return result(done.ok === true, done.reason);
+  }
+
+  // A cue belongs to one document, not to whatever happens to have the same
+  // site or title later. Only the host reads the address and chooses the icon.
+  function currentAttention(pane) {
+    const cue = pane?.attention;
+    if (!cue) return null;
+    const page = webDocument(pane.browser);
+    return page?.global === cue.global && page.uri.spec === cue.url && !pane.browser.skinkCovered &&
+      window.skinkPaneHost?.frontOf(pane.task) === pane.browser ? cue.info : null;
+  }
+
+  function updateAttention(pane) {
+    const cue = pane?.attention;
+    if (!cue) return;
+    if (!currentAttention(pane)) {
+      clearAttention(pane);
+      // If the page changed before it was ever shown, deliver the original
+      // chunk once. A reloaded session already has the words from replay.
+      if (cue.fallback) emit(cue.fallback);
+    } else if (window.skinkPaneHost.selected() === pane.browser) {
+      cue.fallback = null;
+    }
+  }
+
+  function clearAttention(pane) {
+    if (!pane?.attention) return;
+    pane.attention = null;
+    window.dispatchEvent(new window.Event("skink-attention"));
+  }
+
+  function requestAttention(pane, global, reason, fallback = null) {
+    const page = webDocument(pane?.browser);
+    if (!page || page.global !== global || pane.browser.skinkCovered ||
+        window.skinkPaneHost?.frontOf(pane.task) !== pane.browser) return false;
+    const info = { reason, site: page.uri.displayHostPort, origin: page.uri.prePath };
+    pane.attention = { global, url: page.uri.spec, info,
+      fallback: window.skinkPaneHost.selected() === pane.browser ? null : fallback };
+    window.dispatchEvent(new window.Event("skink-attention"));
+    return true;
   }
 
   async function pointAt(session, args, signal) {
@@ -1130,8 +1269,9 @@ export function connect(window) {
     const pane = panes.get(session);
     // A background task can prepare a mark for when the person returns.
     // In the open task a different page in front means no mark at all.
-    const deferred = viewing !== session;
-    const { global } = (deferred ? webDocument : visibleDocument)(pane?.browser) ?? {};
+    const aside = asideDocument(session, pane?.browser);
+    const deferred = viewing !== session || !!aside;
+    const { global } = aside ?? (deferred ? webDocument : visibleDocument)(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const busy = inUse(session);
     if (busy) return busy;
@@ -1147,6 +1287,7 @@ export function connect(window) {
       return { text: (found.error || "That passage is not on this page.") +
         (found.reason === "many" ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
+    if (aside && window.skinkPaneHost?.asidePage(session) === pane.browser) requestAttention(pane, global, "passage");
     pane.pointed = deferred ? { global, quote, near, at } : null;
     if (deferred) pointAgain(pane); // it may have come into view during the check
     // Kept only if every word of it is on the page: it's shown as the page's own.
@@ -1180,6 +1321,11 @@ export function connect(window) {
         return viewing !== session || (shown && shown !== original?.browser);
       };
       if (covered()) return { ok: false, reason: "cantOpen" };
+      if (window.skinkPaneHost.keepsAside(session)) {
+        // They want to see it. Marked once the page has its place again.
+        window.skinkPaneHost.setAside(session, false);
+        await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)));
+      }
       if (original?.restoring) await original.restoring;
       // They clicked another passage, left the task or went somewhere else.
       if (signal.aborted || SkinkAgent.uses.get(session)?.at > clicked) return { ok: false, reason: "stale" };
@@ -1436,7 +1582,7 @@ export function connect(window) {
           }
           return { text: failed, isError: true };
         }
-        return { text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
+        return { source: searched.from, text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
       }
       if (SkinkAgent.localAddresses.refused(browser)) {
         // The same for a name that leads nowhere and one that's there: which it
@@ -1460,7 +1606,7 @@ export function connect(window) {
     if (!page || url.hash || page.uri.spec !== url.href || browser.webProgress.isLoadingDocument) return null;
     const status = await askPage(page.global, "Skink:ResponseStatus", {}, signal);
     if (signal.aborted || webDocument(browser)?.global !== page.global || !(status < 400)) return null;
-    return { text: JSON.stringify({ url: Services.io.createExposableURI(page.uri).spec, title: browser.contentTitle || "" }), there: true };
+    return { source: page.global, text: JSON.stringify({ url: Services.io.createExposableURI(page.uri).spec, title: browser.contentTitle || "" }), there: true };
   }
 
   // Opens the page for showPage(). `there` says whether the pane ended up on a
@@ -1506,7 +1652,7 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (!NO_SUCH_PAGE.has(status)) return { text, isError: true, there: true };
+      if (!NO_SUCH_PAGE.has(status)) return { source: loaded.global, text, isError: true, there: true };
       await takeAway(session, browser);
       return { text, isError: true };
     }
@@ -1569,10 +1715,11 @@ export function connect(window) {
   }
 
   // Tools Skink wrote run only while both settings are on, in a window that
-  // isn't private, on an https page. Never beside several tasks: see
-  // learnsSites().
-  const authorsSites = () => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
-  const runsSavedTools = session => authorsSites() && !isPrivate() &&
+  // isn't private, on an https page. With several tasks the same turn must
+  // have run alone all the way up to the page taking the code.
+  const authorsSites = turn => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) &&
+    (!several || (turn && !turn.overlapped && turns.get(turn.session) === turn));
+  const runsSavedTools = session => authorsSites(turns.get(session)) && !isPrivate() &&
     visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
 
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
@@ -1587,7 +1734,7 @@ export function connect(window) {
     if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
     const browser = panes.get(session)?.browser;
     const now = () => {
-      const shown = authorsSites() && !isPrivate() && visibleDocument(browser);
+      const shown = authorsSites(turn) && !isPrivate() && visibleDocument(browser);
       return shown && String(shown.global.innerWindowId) === allowed.documentId && shown.uri.prePath === saved.origin ? shown.global : null;
     };
     const global = now();
@@ -1612,9 +1759,7 @@ export function connect(window) {
   // A page opened beside the list belongs to no chat yet.
   const isPrivate = () => window.browsingContext?.usePrivateBrowsing !== false;
 
-  // Not beside several tasks: the agent has one stop for all it learns from, so
-  // one task would end, or wait for, what another is teaching it.
-  const learnsSites = () => !several && Services.prefs.getBoolPref("skink.ui.siteLearning", false);
+  const learnsSites = () => Services.prefs.getBoolPref("skink.ui.siteLearning", false);
 
   // The open site's /llms.txt, or a page it links to: see readSiteFile(). The
   // agent says whose guide it means, since the page can have moved on.
@@ -1708,7 +1853,19 @@ export function connect(window) {
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
   async function dispatchTool(session, name, args, binding, signal, meta) {
-    const { from, ...result } = await runTool(session, name, args, binding, signal, meta);
+    const turn = turns.get(session);
+    // Keep the source local. A bot check ends the turn at this result, but
+    // fields can be followed by more calls before the agent hands them back.
+    const { from, source = from, ...result } = await runTool(session, name, args, binding, signal, meta);
+    if (turn && running(turn) && !signal.aborted) {
+      const page = webDocument(panes.get(session)?.browser);
+      const match = page && page.global === source ? { global: source, url: page.uri.spec } : null;
+      if (["read", "snapshot", "open"].includes(binding?.kind)) turn.lastRead = match;
+      if (binding?.kind === "targets" && result.structuredContent?.targets?.some(t => t?.secret)) {
+        const prior = turn.secretPage;
+        turn.secretPage = prior === undefined || (prior && prior.global === source && prior.url === match?.url) ? match : null;
+      }
+    }
     if (from && !result.isError) result.navigation = await siteMenus(from, signal);
     if (binding?.kind !== "open" && SkinkAgent.localAddresses.stopped(panes.get(session)?.browser)) {
       result.text = "Skink's note, not the page's: this page tried to go to an address on the user's own computer or local network, " +
@@ -1737,6 +1894,9 @@ export function connect(window) {
   }
 
   function startSession(requestId, method, knownSessionId) {
+    // Only this task's own replay delivers its handoff words. In single-task
+    // mode even an unrelated new task replaces the registry.
+    if (method === "session/load") clearAttention(panes.get(knownSessionId));
     if (!several) revokeRegistries(pendingRegistries, registries);
     const record = { sessionId: null, pageTools: new Map(), askedFor: new Map() };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
@@ -1772,10 +1932,14 @@ export function connect(window) {
   }
 
   function disconnectAgent() {
+    // A replacement channel must never receive a previous agent's chunk.
+    for (const pane of panes.values()) clearAttention(pane);
     attempt = null;
     endQuestions();
     memoryStarting = false;
     memoryWorks = null;
+    visits.discard();
+    endEpisode(false);
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
     const pending = starting;
@@ -1784,6 +1948,8 @@ export function connect(window) {
     channel = null;
     pendingAgentRequests.clear();
     for (const { record } of saving.values()) record.busy = false;
+    layoutRequests.clear();
+    preferences = null;
     saving.clear();
     removals.clear();
     fresh.clear(); // an unanswered first message may have been seen
@@ -1822,6 +1988,8 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            if (memoryWorks) removeCleared().catch(() => {});
+            watchPage();
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
@@ -1834,7 +2002,19 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
-            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
+            if (layoutRequests.has(parsed.id)) {
+              layoutReply(parsed, text);
+              return;
+            }
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
+              if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
+                  stillHere(episode)) {
+                episode.generation = parsed.result.generation;
+                if (episode.steps.length) observePage(episode, true);
+                watchStay();
+              }
+              return;
+            }
             if (typeof parsed.id === "string" && parsed.id.startsWith(LEAVE)) {
               if (parsed.error) closeAgent(); // it may still have the account
               return;
@@ -1871,6 +2051,18 @@ export function connect(window) {
               procRef.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: parsed.id,
                 result: { outcome: { outcome: "selected", optionId: yes ? "allow" : "deny" } } }) + "\n")).catch(() => {});
             return;
+          }
+          // Only replace this one tagged chunk, never the rest of the answer
+          // or a saved message replayed without its live document.
+          if (parsed.method === "session/update" && parsed.params?.update?.sessionUpdate === "agent_message_chunk") {
+            const { sessionId, update } = parsed.params;
+            const reason = update._meta?.skink?.needsEyes?.reason;
+            const live = turns.get(sessionId);
+            const source = reason === "bot_check" ? live?.lastRead : reason === "sign_in" ? live?.secretPage : null;
+            const pane = panes.get(sessionId);
+            if (source && !live.stopping && !live.cancelled && update.content?.type === "text" &&
+                source.url === pane?.browser?.currentURI.spec &&
+                requestAttention(pane, source.global, reason, { channel: id, type, text: scrub(text) })) return;
           }
           if (parsed.method === "_skink/task") {
             const one = turns.get(parsed.params?.sessionId);
@@ -2338,6 +2530,12 @@ export function connect(window) {
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
+    clearAttention(panes.get(mine.session));
+    // Ending the other task must not bring back an offer or an earlier yes.
+    for (const other of turns.values()) {
+      other.overlapped = mine.overlapped = true;
+      other.savedTool = null;
+    }
     turns.set(mine.session, mine);
     tellHolder();
     const { choice } = params;
@@ -2550,7 +2748,7 @@ export function connect(window) {
       pendingAgentRequests.delete(msg.id);
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (turn && asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow") {
-        turn.savedTool = asked.saved;
+        turn.savedTool = turn.overlapped ? null : asked.saved;
         // A yes hands the page back, unless they've clicked or typed there since
         // the question came: they may have done it themselves. inUse() then
         // leaves the step to them. Scrolling is only looking.
@@ -2567,6 +2765,7 @@ export function connect(window) {
       replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink" } });
       return;
     }
+    if (msg.method === "skink/preferences") return layoutRequest(msg.id, msg.params);
     const params = rebuildParams(msg.method, msg.params);
     if (several && msg.method === "initialize") initializing = msg.id;
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
@@ -3116,31 +3315,195 @@ export function connect(window) {
 
   // Don't queue a search note while the agent is away.
   const GUIDE = "skink-guide-";
+  // Only the selected document contributes. Obtain the generation before
+  // listening so Forget invalidates even a run still buffered in the window.
+  let episode = null;
+  const usedVisits = "skink.ui.browsingMemory.used";
+  const clearing = "skink.ui.browsingMemory.cleared";
+  const rememberVisits = () => mayObserve() && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) &&
+    !Services.prefs.getBoolPref(clearing, false);
+  const visits = browsingVisits(({origin, generation, ...observation}) => {
+    if (!rememberVisits()) return;
+    // A save can reach disk even if its reply is lost. From the first
+    // attempt on, clearing history must also ask memory to erase visits.
+    Services.prefs.setBoolPref(usedVisits, true);
+    episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+      action: "observe", origin, generation, observation,
+    });
+  });
+  function mayObserve() {
+    // A pane can change tasks mid-visit. Site learning alone can't tell us whose steps these are.
+    return !several && proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
+      learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
+  }
+
+  function episodePage() {
+    if (!mayObserve()) return null;
+    const browser = window.skinkPaneHost?.selected();
+    if (!browser?.skinkChat?.observeStep || browser.skinkCovered || !browser.docShellIsActive ||
+        browser.browsingContext?.usePrivateBrowsing !== false) return null;
+    const page = webDocument(browser);
+    if (page?.uri.scheme !== "https" || page.uri.userPass || SkinkAgent.localAddresses.onlyLocal(page.uri)) return null;
+    return { ...page, pane: browser.skinkChat };
+  }
+
+  function stillHere(current) {
+    if (!current || episode !== current) return false;
+    const page = episodePage();
+    return page?.global === current.global && page.pane === current.pane &&
+      current.chatId === current.pane.task && page.uri.prePath === current.origin;
+  }
+
+  // A guide can finish and restart while the same page stays open. That isn't
+  // another visit. Nor is leaving it open overnight, or clearing its history.
+  const counted = new WeakSet();
+  function inFront(current) {
+    return rememberVisits() && stillHere(current) && window.document.hasFocus() &&
+      window.windowState !== window.STATE_MINIMIZED && !current.pane.browser.skinkHeld?.signIn &&
+      SkinkAgent.localAddresses.persons(current.pane.browser, true);
+  }
+  function watchStay() {
+    const current = episode;
+    if (!current?.visits || current.stayTimer || !current.chatId || current.generation === undefined ||
+        counted.has(current.global) || !inFront(current)) return;
+    const entered = new Date();
+    const front = current.pane.browser.currentURI.spec === current.origin + "/";
+    const timer = setTimeout(() => {
+      if (current.stayTimer !== timer) return;
+      current.stayTimer = null;
+      if (!inFront(current)) return;
+      counted.add(current.global);
+      const browser = current.pane.browser;
+      const address = browser.currentURI.spec;
+      const title = front && address === current.origin + "/" ? browser.contentTitle : null;
+      visits.stay({...current, entered}, address, title);
+    }, 30000);
+    current.stayTimer = timer;
+  }
+  function cancelStay() {
+    if (episode?.stayTimer) {
+      clearTimeout(episode.stayTimer);
+      episode.stayTimer = null;
+    }
+  }
+  window.addEventListener("deactivate", cancelStay);
+  window.addEventListener("activate", watchStay);
+
+  function observePage(current, enabled) {
+    try {
+      current.global.getActor("SkinkPage").sendQuery("Skink:Observe", {
+        enabled, episode: enabled ? current.id : null, visits: enabled && rememberVisits(),
+      }).catch(() => {});
+    } catch { /* Document already gone. */ }
+  }
+
+  function episodeRequest(id, params) {
+    proc.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method: "skink/site-episode", params}) + "\n").catch(() => {});
+  }
+
+  function endEpisode(save) {
+    const old = episode;
+    if (!old) return;
+    cancelStay();
+    episode = null;
+    clearTimeout(old.timer);
+    observePage(old, false);
+    if (save && mayObserve() && old.steps.some(step => step.do === "click")) {
+      episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+        action: "learn", generation: old.generation, origin: old.origin, steps: old.steps,
+      });
+    }
+  }
+
+  function watchPage() {
+    const page = episodePage();
+    if (!rememberVisits()) visits.discard();
+    else if (!page || episode && episode.origin !== page.uri.prePath) visits.leave(null);
+    if (stillHere(episode) && episode.visits === rememberVisits()) return watchStay();
+    endEpisode(true);
+    if (!page) return;
+    const {global, uri, pane} = page;
+    const path = uri.filePath;
+    const guide = /^\/[a-zA-Z._/-]{0,127}$/.test(path) && !path.includes("//");
+    if (!guide && !rememberVisits()) return;
+    const id = GUIDE + Services.uuid.generateUUID();
+    episode = {global, id, origin: uri.prePath, pane, chatId: pane.task, visits: rememberVisits(),
+      steps: guide ? [{do: "open", path}] : []};
+    episodeRequest(id, {action: "start"});
+  }
+
+  function observed(pane, global, data) {
+    const current = episode;
+    if (!current || current.global !== global || current.id !== data?.episode || current.generation === undefined ||
+        pane !== current.pane || !stillHere(current) || !current.steps.length || current.steps.length >= 32) return;
+    watchStay();
+    const step = data.step;
+    if (rememberVisits() && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
+      const title = pane.browser.contentTitle;
+      visits.record({pane, origin: current.origin, generation: current.generation},
+        {title, search: data.search, opened: step?.name});
+    }
+    if (!step || !(step.do === "type" ? ["textbox", "searchbox"].includes(step.role) :
+        step.do === "click" && ["link", "button"].includes(step.role)) ||
+        typeof step.name !== "string" || !step.name || step.name.length > 80 || /[\d@\r\n]/.test(step.name)) return;
+    current.steps.push({do: step.do, role: step.role, name: step.name});
+    clearTimeout(current.timer);
+    const idle = Services.prefs.getIntPref("skink.test.episodeIdleMs", 300000);
+    current.timer = setTimeout(() => {
+      if (current !== episode) return;
+      endEpisode(true);
+      watchPage();
+    }, current.steps.length >= 32 ? 0 : idle);
+  }
+
+  for (const pref of ["skink.ui.siteEpisodes", "skink.ui.siteLearning", "skink.ui.browsingMemory"]) {
+    Services.prefs.addObserver(pref, watchPage);
+    window.addEventListener("unload", () => Services.prefs.removeObserver(pref, watchPage), {once: true});
+  }
+  function pendingChanged() {
+    if (episode) counted.add(episode.global);
+    visits.discard();
+    endEpisode(false);
+    const pending = Services.prefs.getBoolPref(clearing, false);
+    if (proc) {
+      settingsCall({action: "browsing_pending", pending}).catch(() => {});
+    }
+    if (!pending) watchPage();
+  }
+  Services.prefs.addObserver(clearing, pendingChanged);
+  window.addEventListener("unload", () => Services.prefs.removeObserver(clearing, pendingChanged), {once: true});
+  forgetWhenCleared(window, {
+    async visits(what) {
+      if (!Services.prefs.getBoolPref(usedVisits, false)) return true;
+      if (!proc || !memoryWorks) return false;
+      const erased = await settingsCall({action: "call", name: "memory_clear_browsing", arguments: what});
+      return Number.isInteger(erased?.removed);
+    },
+    async guides({host, under}) {
+      if (!proc) return false;
+      if (!host) {
+        await settingsCall({action: "site_search_clear"});
+        return true;
+      }
+      // A running task may not have saved anything yet. Invalidate it too.
+      await settingsCall({action: "site_search_remove", origin: `https://${host}`});
+      let page, after = "";
+      do {
+        page = await settingsCall({action: "site_search_list", after});
+        if (!Array.isArray(page?.sites)) return false;
+        for (const {origin} of page.sites) {
+          after = origin;
+          const url = new URL(origin);
+          const matches = under ? url.hostname === host || url.hostname.endsWith("." + host) : url.host === host;
+          if (matches) await settingsCall({action: "site_search_remove", origin});
+        }
+      } while (page.more && page.sites.length);
+      return true;
+    },
+  });
   learnSearches(window, search => {
     proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
       params: { action: "search", ...search } }) + "\n").catch(() => {});
-  });
-
-  // No agent, or an error from it, leaves this waiting: see removeCleared().
-  forgetWhenCleared(window, async ({ host, under }) => {
-    if (!proc) return false;
-    if (!host) {
-      await settingsCall({ action: "site_search_clear" });
-      return true;
-    }
-    // Always, since the list leaves out a damaged file, and a site that a task
-    // is still learning about. This stops what every running task would save.
-    await settingsCall({ action: "site_search_remove", origin: `https://${host}` });
-    let page, after = "";
-    do {
-      page = await settingsCall({ action: "site_search_list", after });
-      for (const { origin } of page.sites) {
-        after = origin;
-        const site = new URL(origin).host;
-        if (site === host || (under && site.endsWith("." + host))) await settingsCall({ action: "site_search_remove", origin });
-      }
-    } while (page.more && page.sites.length);
-    return true;
   });
 
   window.addEventListener("unload", () => {
@@ -3452,6 +3815,7 @@ export function connect(window) {
         // Instead of the page Skink was opening there.
         if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
         SkinkAgent.localAddresses.release(pane.browser);
+        window.skinkPaneHost.setAside(pane.task, false);
         startLoad(pane.browser, url.href);
         return { ok: true };
       }
