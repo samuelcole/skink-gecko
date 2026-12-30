@@ -318,6 +318,18 @@ class Episodes(UISearches):
     def test_several_tasks_do_not_capture_visits(self):
         self.no_observation(several=True, visits=True)
 
+    def test_several_tasks_do_not_capture_front_page_stays(self):
+        # Even when several tasks can learn site guides, a full foreground
+        # stay must not send the site or its title to browsing memory.
+        m = self.shop(several=True, visits=True, front=True)
+        self.click_page(m, '#box')
+        focused = lambda: self.in_page(m, '#box', 'box.matches(":focus")')
+        self.wait(focused, 'the person took the page')
+        time.sleep(35)
+        self.assertTrue(focused())
+        self.assertEqual(self.title(m), 'front')
+        self.assertFalse(self.episodes(), 'a front-page stay escaped the several-task gate')
+
     def test_switch_off(self):
         self.no_observation(enabled=False)
 
