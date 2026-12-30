@@ -309,7 +309,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path results -Force | Out-Null
-          & powershell.exe -NoLogo -NoProfile -NonInteractive -File scripts/check-windows-no-stdio.ps1 > results/windows-no-stdio.json
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -File scripts/check-windows-no-stdio.ps1 -MemoryArchive dist/Skink-Memory-windows-x86_64.tar.gz > results/windows-no-stdio.json
           $code = $LASTEXITCODE
           Get-Content results/windows-no-stdio.json
           exit $code

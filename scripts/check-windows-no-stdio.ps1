@@ -1,6 +1,6 @@
 # Exercise the packaged UI after a Start-menu-style launch with no std handles.
 [CmdletBinding()]
-param([string]$App)
+param([string]$App, [string]$MemoryArchive)
 if (-not $App) {
     $App = "$env:ProgramFiles\Skink\skink.exe"
     if (-not (Test-Path -LiteralPath $App -PathType Leaf)) { $App = "$env:ProgramFiles\Skink Gecko\skink.exe" }
@@ -12,7 +12,7 @@ $browser = $tcp = $wire = $null
 $stage = 'installed app'
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 if (-not $local) { throw 'LocalAppData is not available for this Windows user' }
-$root = Join-Path $local ('skink-agent-probe-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $local ('skprobe-' + [guid]::NewGuid().ToString('N').Substring(0, 16))
 $profile = Join-Path $root 'profile'
 $store = Join-Path $root 'store'
 $report = [ordered]@{ stage = $stage; transportError = $null; result = $null; cleaned = $false }
@@ -54,6 +54,7 @@ function Send-Command([string]$Name, [hashtable]$Parameters) {
 
 try {
     if (-not (Test-Path -LiteralPath $App -PathType Leaf)) { throw 'Installed Skink not found' }
+    if ($MemoryArchive) { $MemoryArchive = (Resolve-Path -LiteralPath $MemoryArchive).Path }
     $stage = 'temporary profile'
     New-Item -ItemType Directory -Path $profile -Force | Out-Null
     $prefs = @'
@@ -106,14 +107,15 @@ user_pref("toolkit.crashreporter.enabled", false);
     $tcp = [Net.Sockets.TcpClient]::new()
     if (-not $tcp.ConnectAsync('127.0.0.1', $port).Wait(4000)) { throw 'Marionette connect timed out' }
     $wire = $tcp.GetStream()
-    $wire.ReadTimeout = 38000
+    $wire.ReadTimeout = if ($MemoryArchive) { 220000 } else { 38000 }
     $wire.WriteTimeout = 4000
     $hello = Receive-Frame
     if ($hello.marionetteProtocol -ne 3) { throw 'Unexpected Marionette greeting' }
     $stage = 'Marionette session'
     $null = Send-Command 'WebDriver:NewSession' @{'moz:windowless'=$true}
     $null = Send-Command 'Marionette:SetContext' @{value='chrome'}
-    $null = Send-Command 'WebDriver:SetTimeouts' @{script=35000}
+    $scriptTimeout = if ($MemoryArchive) { 210000 } else { 35000 }
+    $null = Send-Command 'WebDriver:SetTimeouts' @{script=$scriptTimeout}
     $stage = 'chrome window'
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $selected = $false
@@ -133,6 +135,7 @@ user_pref("toolkit.crashreporter.enabled", false);
     $stage = 'Skink window and ACP handshake'
     $check = @'
 const done = arguments[arguments.length - 1];
+const [archive, store] = arguments;
 const report = { handlesAbsent: null, phase: null };
 (async () => {
   const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
@@ -153,9 +156,47 @@ const report = { handlesAbsent: null, phase: null };
     await new Promise(resolve => setTimeout(resolve, 60));
   }
   report.elapsedMs = Date.now() - start;
+  if (!archive || report.phase !== "ready") return;
+
+  // Stand in only for the download. The installed manifest, hash check, tar
+  // spawn, validation and final move are the packaged implementations.
+  const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+  const { getSubprocessImplForTest } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const { agentEnvironment, runtimeFolder } = ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs");
+  const { memoryInstaller } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+  const runtime = await memoryInstaller(store, agentEnvironment(store), runtimeFolder);
+  const memory = report.memory = { downloaded: false, tarStderr: null, tarExit: null, installed: false };
+  const originalDownload = Downloads.createDownload;
+  const impl = getSubprocessImplForTest();
+  const originalCall = impl.call;
+  Downloads.createDownload = ({ source, target }) => {
+    if (source.url !== runtime.url || PathUtils.parent(target) !== PathUtils.join(store, "runtimes")) {
+      throw new Error("Unexpected archive download");
+    }
+    return {
+      async start() { await IOUtils.copy(archive, target); memory.downloaded = true; },
+      async cancel() {},
+    };
+  };
+  impl.call = async function(options) {
+    const tar = /\\tar\.exe$/i.test(options.command);
+    if (tar) memory.tarStderr = options.stderr;
+    const proc = await originalCall.call(this, options);
+    if (tar) proc.wait().then(({ exitCode }) => { memory.tarExit = exitCode; }, () => {});
+    return proc;
+  };
+  try {
+    runtime.ensureInstalled();
+    await runtime.task;
+    memory.state = runtime.status().state;
+    memory.installed = memory.state === "installed" && await IOUtils.exists(runtime.serverBinary());
+  } finally {
+    Downloads.createDownload = originalDownload;
+    impl.call = originalCall;
+  }
 })().then(() => done(report), error => { report.error = error?.name; done(report); });
 '@
-    $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$check; args=@()}
+    $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$check; args=@($MemoryArchive, $store)}
     $report.result = $answer.value
     $stage = 'completed'
 } catch {
@@ -190,4 +231,6 @@ const report = { handlesAbsent: null, phase: null };
 }
 ConvertTo-Json -InputObject $report -Depth 8
 if ($stage -ne 'completed' -or -not $report.cleaned -or $report.result.phase -ne 'ready') { exit 1 }
+if ($MemoryArchive -and (-not $report.result.memory.downloaded -or -not $report.result.memory.installed -or
+    $report.result.memory.tarStderr -ne 'pipe' -or $report.result.memory.tarExit -ne 0)) { exit 1 }
 exit 0
