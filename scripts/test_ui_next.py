@@ -21834,6 +21834,23 @@ sys.exit(proc.wait())
             self.assertEqual(values(), after)
             self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('page-aside') && !window.skinkPaneHost.selected()"))
 
+        # A second page on the same site must not inherit the choice. While
+        # both are out of sight, a change of front page still cancels a yes.
+        server.script = [("webpane_snapshot", {}), act, "Unexpected."]
+        self.real_type(m, "[data-testid=composer-input]", "Next again." + Keys.ENTER)
+        self.wait(question, "the new question")
+        self.ui_in_pane(m, tab, "window.open('/visit.html?popup')")
+        self.wait(lambda: m.execute_script("""
+            return window.skinkPaneHost.list().some(p => p.url.endsWith('?popup')) &&
+              !document.querySelector('[data-testid=permission-prompt]') &&
+              ['idle','cancelled'].includes(document.querySelector('[data-testid=task-status]')?.dataset.status);
+        """), "the popup to stop the pending question")
+        self.assertEqual(values(), ["Walden", "1"])
+        self.assertTrue(m.execute_script("""
+            const h = window.skinkPaneHost, task = h.find(arguments[0]).skinkTask;
+            return h.isAside(task) && !h.asidePage(task) && !h.selected();
+        """, [tab]))
+
     def test_show_a_passage_on_a_page_put_aside(self):
         m, server, tab = self.aside_task(False)
         server.script = [("webpane_snapshot", {}), ("webpane_point", {"text": "The library opens at nine."}), "Found it."]
@@ -21849,6 +21866,10 @@ sys.exit(proc.wait())
         self.real_click(m, "[data-testid=see-page]")
         self.wait(lambda: m.execute_script("return !!window.skinkPaneHost.selected() && !document.querySelector('[data-testid=see-page]')")
                   and self.pointed(m, "passage")["marked"], "the requested passage on return")
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=page-toggle]")
+        self.columns_settled(m)
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=see-page]')"), "already seen")
 
     @unittest.skipUnless(os.environ.get("SKINK_TEST_NEEDS_EYES"), "needs a scripted agent with marked handoffs")
     def test_only_a_live_page_gets_the_handoff(self):
