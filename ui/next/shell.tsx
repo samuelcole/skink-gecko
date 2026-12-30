@@ -511,6 +511,7 @@ function Transcript({
   asking,
   next,
   doing,
+  seePage,
   onTakeBack,
   onLink,
   onPoint,
@@ -524,6 +525,7 @@ function Transcript({
   next: ListState["next"][string] | undefined;
   /** What Skink is taking up again, until its first step says so. */
   doing: string | undefined;
+  seePage: ReactNode;
   onTakeBack: () => void;
   onLink: (url: string) => void;
   onPoint: (passage: Passage) => Promise<PointOutcome>;
@@ -541,6 +543,7 @@ function Transcript({
           // for a view that only ever appends or edits its own last turn.
           <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} onPoint={onPoint} />
         ))}
+        {seePage && <li>{seePage}</li>}
         {asking && (
           <li data-testid="turn">
             <p data-testid="turn-question">{asking}</p>
@@ -761,7 +764,14 @@ interface PageAddress {
   rest?: string;
 }
 
+interface PageAttention {
+  reason: "passage" | "bot_check" | "sign_in";
+  site: string;
+  origin: string;
+}
+
 interface PaneHost {
+  attentionFor?(task: string): PageAttention | null;
   canGoBack?(): boolean;
   goBack?(): void;
   address?(): PageAddress | null;
@@ -1906,6 +1916,17 @@ function Conversation({
   }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
   const pages = pagesOf(item);
+  const attention = useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-attention", changed);
+      window.addEventListener("skink-address", changed);
+      return () => {
+        window.removeEventListener("skink-attention", changed);
+        window.removeEventListener("skink-address", changed);
+      };
+    },
+    () => paneHost()?.attentionFor?.(pages) ?? null,
+  );
   const openLink = useCallback((url: string) => {
     setUp(false);
     void wire.links.open(url).catch(() => {});
@@ -2064,7 +2085,21 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <span className="skink-visually-hidden" role="status">{attention && (
+            attention.reason === "passage" ? `There's a passage to see on ${attention.site}.` :
+            attention.reason === "bot_check" ? `${attention.site} wants to check that you're a person.` :
+            `There's a field for you to fill in on ${attention.site}.`
+          )}</span>
+          <Transcript seePage={aside && attention && (
+            <button type="button" data-testid="see-page" onClick={() => {
+              if (paneHost()?.attentionFor?.(pages) !== attention) return;
+              paneHost()?.setAside?.(pages, false);
+              if (narrow) putAway();
+            }}>
+              <img src={`page-icon:${attention.origin}/`} width="16" height="16" alt="" />
+              <span>See <bdi>{attention.site}</bdi></span>
+            </button>
+          )} view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();

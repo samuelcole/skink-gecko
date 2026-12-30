@@ -608,7 +608,9 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.map(ref => this.#outlined.get(ref))));
       }
       case "Skink:ActStep": {
-        const hidden = () => data.finishAfterSwitch !== true && doc.hidden;
+        // Both exceptions come from chrome. Losing the front page sends
+        // ActStop even when doc.hidden was already true before the preview.
+        const hidden = () => data.finishAfterSwitch !== true && data.aside !== true && doc.hidden;
         if (hidden()) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
