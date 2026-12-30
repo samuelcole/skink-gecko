@@ -14,7 +14,7 @@ type Drag = {
   put: PutAside | null;
 };
 /** `hold`: the hand is still on the edge. False when the page couldn't go. */
-export type PutAside = (on: boolean, hold?: boolean) => boolean;
+export type PutAside = (on: boolean, hold?: boolean, fromButton?: boolean) => boolean;
 
 export function PageEdges({ client, about, active, aside, putAside, required, needsList, stop }: {
   client: AcpClient | null; active: boolean;
@@ -34,8 +34,9 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   const generation = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const [announcement, announce] = useState("");
-  // An edge let go past its limit still has this far to go back.
-  const [back, setBack] = useState<number | null>(null);
+  const edgeMotion = useRef<Animation | null>(null);
+  const layout = useRef<{ wide: boolean; width: number; about: string; left: number; right: number;
+    tasksHidden: boolean; talkHidden: boolean; drag: Drag | null } | null>(null);
   // When a click brought the page back: the second of a double click isn't for the width.
   const returned = useRef(-Infinity);
   const live = useRef<Drag | null>(null); // the drag as events see it, between renders
@@ -146,19 +147,8 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
       for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);
-  useEffect(() => {
-    if (back === null) return;
-    const from = performance.now();
-    let frame = requestAnimationFrame(function step() {
-      const left = 1 - (performance.now() - from) / MOVE.duration;
-      setBack(left > 0 ? back * left ** 3 : null);
-      if (left > 0) frame = requestAnimationFrame(step);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [back !== null]);
-
-  function put(on: boolean, was = aside, by = putAside) {
-    if (by?.(on) && on !== was) announce(on ? "Page hidden" : "Page shown");
+  function put(on: boolean, was = aside, by = putAside, fromButton = false) {
+    if (by?.(on, false, fromButton) && on !== was) announce(on ? "Page hidden" : "Page shown");
   }
   function hold(next: Drag | null) {
     live.current = next;
@@ -181,21 +171,68 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   // Don't continue a gesture if the side changed under the hand.
   const lost = !!drag && (shown[drag.side].hidden !== drag.hidden || drag.side === "tasks" && aside !== drag.began);
   useLayoutEffect(() => { if (lost) cancel(); }, [lost]);
+  const tasksHidden = shown.tasks.hidden;
+  const talkHidden = shown.conversation.hidden;
+  function clearMotion() {
+    edgeMotion.current?.cancel();
+    edgeMotion.current = null;
+    const root = document.documentElement;
+    for (const name of ["side-travel", "list-travel", "talk-travel"]) root.removeAttribute(name);
+  }
   useLayoutEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty("--edge-list", `${drag?.side === "tasks" ? drag.preview : left}px`);
-    root.style.setProperty("--edge-talk", `${drag?.side === "conversation" ? drag.preview : right + (back ?? 0)}px`);
-    if (drag || back !== null) root.style.setProperty("--site-width", `${width - left - right}px`);
+    const before = layout.current;
+    const next = { wide, width, about, left: drag?.side === "tasks" ? drag.preview : left,
+      right: drag?.side === "conversation" ? drag.preview : right, tasksHidden, talkHidden, drag };
+    layout.current = next;
+    const previousMove = edgeMotion.current;
+    const samePlace = wide && before?.wide && before.width === width && before.about === about;
+    const settles = samePlace && !drag && (before.tasksHidden !== tasksHidden || before.talkHidden !== talkHidden || before.drag?.moved);
+    const keepMoving = previousMove && samePlace && !drag && !settles && before.left === left && before.right === right && !still();
+    const style = settles && previousMove ? getComputedStyle(root) : null;
+    const fromLeft = (before?.left ?? left) + (Number.parseFloat(style?.getPropertyValue("--list-motion") ?? "") || 0);
+    const fromRight = (before?.right ?? right) + (Number.parseFloat(style?.getPropertyValue("--talk-motion") ?? "") || 0);
+    if (!keepMoving) clearMotion();
+    root.style.setProperty("--edge-list", `${next.left}px`);
+    root.style.setProperty("--edge-talk", `${next.right}px`);
+    root.style.setProperty("--site-width", `${width - left - right}px`);
     // The edge gives a little before the page comes back.
     root.style.setProperty("--edge-pull", `${aside && drag?.moved ? resist(Math.max(0, drag.size - drag.preview)) * .6 : 0}px`);
-    root.toggleAttribute("dragging-edge", !!drag || back !== null);
-    root.toggleAttribute("tasks-hidden", shown.tasks.hidden);
-    root.toggleAttribute("talk-hidden", shown.conversation.hidden);
-    return () => {
-      for (const name of ["--edge-list", "--edge-talk", "--site-width", "--edge-pull"]) root.style.removeProperty(name);
-      for (const name of ["dragging-edge", "tasks-hidden", "talk-hidden"]) root.removeAttribute(name);
+    root.toggleAttribute("dragging-edge", !!drag);
+    root.toggleAttribute("tasks-hidden", tasksHidden);
+    root.toggleAttribute("talk-hidden", talkHidden);
+    // Keep the closing drawing, not its controls, until it passes the edge.
+    for (const [selector, hidden] of [[".skink-new, .skink-rows, .skink-model", wide && tasksHidden],
+      ["#conversation-root > .skink-pane-root", wide && talkHidden]] as const) {
+      for (const part of document.querySelectorAll<HTMLElement>(selector)) part.inert = hidden;
+    }
+    if (!settles || still() || (fromLeft === left && fromRight === right)) return;
+    root.setAttribute("side-travel", "");
+    root.toggleAttribute("list-travel", fromLeft !== left);
+    root.toggleAttribute("talk-travel", fromRight !== right);
+    root.style.setProperty("--list-drawing", `${Math.max(170, fromLeft, left)}px`);
+    root.style.setProperty("--talk-drawing", `${Math.max(220, fromRight, right)}px`);
+    const motion = root.animate([
+      { "--list-motion": `${fromLeft - left}px`, "--talk-motion": `${fromRight - right}px` },
+      { "--list-motion": "0px", "--talk-motion": "0px" },
+    ], { ...MOVE, id: "skink-edge-travel" });
+    edgeMotion.current = motion;
+    motion.onfinish = () => {
+      if (edgeMotion.current === motion) clearMotion();
     };
-  }, [wide, width, left, right, drag, back, aside, shown.tasks.hidden, shown.conversation.hidden]);
+  }, [wide, width, about, left, right, drag, aside, tasksHidden, talkHidden]);
+  useLayoutEffect(() => {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    reduced.addEventListener("change", clearMotion);
+    return () => {
+      const root = document.documentElement;
+      reduced.removeEventListener("change", clearMotion);
+      clearMotion();
+      for (const name of ["--edge-list", "--edge-talk", "--site-width", "--edge-pull", "--list-drawing", "--talk-drawing"]) root.style.removeProperty(name);
+      for (const name of ["dragging-edge", "tasks-hidden", "talk-hidden"]) root.removeAttribute(name);
+      for (const part of document.querySelectorAll<HTMLElement>(".skink-new, .skink-rows, .skink-model, #conversation-root > .skink-pane-root")) part.inert = false;
+    };
+  }, []);
 
   if (!wide) return null;
   return <><span role="status" className="skink-visually-hidden">{announcement}</span>{sides.map(side => {
@@ -238,7 +275,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
         onClick={() => {
           cancel();
           if (!aside && choice.hidden) change(side, { ...choice, hidden: false });
-          put(!aside);
+          put(!aside, aside, putAside, true);
         }}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="2" width="16" height="14" rx="2.4"/><path d="M1 6h16M3.5 4h.01M5.500 4h.01"/></svg>
       </button>}
@@ -282,8 +319,9 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
         onPointerDown={event => {
           if (event.button !== 0 || live.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          setBack(null);
-          hold({ side, pointer: event.pointerId, start: event.clientX, size, preview: size,
+          const offset = Number.parseFloat(getComputedStyle(document.documentElement)
+            .getPropertyValue(tasks ? "--list-motion" : "--talk-motion")) || 0;
+          hold({ side, pointer: event.pointerId, start: event.clientX, size: size + offset, preview: size + offset,
             moved: false, hidden: choice.hidden, began: aside, put: putAside });
         }}
         onPointerMove={event => {
@@ -318,7 +356,6 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           if (!tasks && (next.aside || drag.began)) return;
           if (next.size < min / 2) return change(side, { ...choice, hidden: true });
           resize(next.size);
-          if (next.size > max && !still()) setBack(next.size - max);
         }} />}
     </div>;
   })}</>;

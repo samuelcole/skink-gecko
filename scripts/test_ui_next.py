@@ -6227,7 +6227,8 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         results = []
         for dark in (0, 1):
-            m.execute_script("Services.prefs.setIntPref('ui.systemUsesDarkTheme', arguments[0])", script_args=[dark])
+            self.look(m, 1280, 800, bool(dark))
+            m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth / 2, 2, {}, {})")
             self.screenshot(m, f"edge-icons-{'dark' if dark else 'light'}")
             for selector in ('.tasks .edge-toggle', '.conversation .edge-toggle', '.edge-page'):
                 results.extend(m.execute_script(r"""
@@ -6300,26 +6301,61 @@ class UINext(unittest.TestCase):
                     seen = m.execute_async_script("""
                         const [selector, attr, done] = arguments;
                         const root = document.documentElement;
-                        const page = window.skinkPaneHost.selected() || document.querySelector('#panes > browser');
-                        const sizes = new Set([page.offsetWidth]);
+                        const stack = document.getElementById('panes');
+                        const page = stack.querySelector('browser');
+                        const viewportWidths = new Set([page.offsetWidth]);
+                        const edges = new Set();
                         const samples = [];
                         const button = document.querySelector(selector);
                         button.click();
                         const start = performance.now();
                         requestAnimationFrame(function frame() {
-                          sizes.add(page.offsetWidth);
+                          viewportWidths.add(page.offsetWidth);
+                          const rect = stack.getBoundingClientRect();
+                          edges.add(Math.round(attr === 'tasks-hidden' ? rect.left : rect.right));
                           const moves = document.getAnimations().filter(a => a.id === 'skink-edge-travel');
                           for (const move of moves) {
                             const progress = move.effect.getComputedTiming().progress;
                             if (progress > 0 && progress < 1) samples.push(progress);
                           }
                           if (performance.now() - start < 400) requestAnimationFrame(frame);
-                          else done({samples, sizes: [...sizes], hidden: root.hasAttribute(attr)});
+                          else done({samples, edges: [...edges], sizes: [...viewportWidths], hidden: root.hasAttribute(attr)});
                         });
                     """, script_args=[selector, attr])
                     self.assertEqual(seen['hidden'], hiding)
                     self.assertGreaterEqual(len(set(seen['samples'])), 2, 'the control draws intermediate frames')
-                    self.assertLessEqual(len([size for size in seen['sizes'] if size]), 2, seen)
+                    if attr != 'page-aside':
+                        self.assertGreaterEqual(len(seen['edges']), 3, 'the stack takes intermediate positions')
+                        self.assertEqual(len(seen['sizes']), 2, 'the site only sees the old and new widths')
+
+        # Reverse while still moving, and make sure a closing pane doesn't get
+        # the keyboard or stay in the accessibility tree during the movement.
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[0];
+            const toggle = document.querySelector('.conversation .edge-toggle');
+            const input = document.querySelector('[data-testid=composer-input]');
+            const svc = Cc['@mozilla.org/accessibilityService;1'].getService(Ci.nsIAccessibilityService);
+            toggle.click();
+            requestAnimationFrame(() => {
+              input.focus();
+              const inaccessible = !svc.getAccessibleFor(input);
+              const hasKeys = document.activeElement === input;
+              const moving = document.documentElement.hasAttribute('side-travel');
+              toggle.click();
+              requestAnimationFrame(() => done([moving, hasKeys, inaccessible, toggle.getAttribute('aria-expanded')]));
+            });
+        """), [True, False, True, 'true'])
+        self.columns_settled(m)
+
+        # Both the return to the minimum and a snap all the way shut start at
+        # the position where the hand let go.
+        drag_tasks = lambda *moves: self.page_edge(m, *moves, drop=False, side='tasks')
+        for dx, expected in [(-58, 170), (-122, 16)]:
+            drop = drag_tasks(dx)
+            drop()
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('side-travel')"))
+            self.wait(lambda: m.execute_script("return document.getElementById('panes').getBoundingClientRect().left") == expected,
+                      f'tasks settle at {expected}px')
 
         m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
         self.real_click(m, '.conversation .edge-toggle')
@@ -6408,9 +6444,9 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         self.assertEqual(widths()[:2], [16, 16])
         self.real_click(m, '[aria-label="Show the conversation"]')
-        self.assertEqual(widths()[:2], [16, 572])
+        self.wait(lambda: widths()[:2] == [16, 572], 'the conversation returns to its saved width')
         self.real_click(m, '[aria-label="Show tasks"]')
-        self.assertEqual(widths()[0], 268)
+        self.wait(lambda: widths()[0] == 268, 'the list returns to its saved width')
         key(1, 'Enter')
         for count in (1, 2):
             mouse('mousedown', 263, count)

@@ -370,13 +370,16 @@ let columnsMoving: Animation[] = [];
  * closing: the list, the address box and the reply go to their new places, and
  * the words and the page fade in. Call it before the change, and what it
  * returns after. In a narrow window only one of them is ever in sight. */
-export function columnsTravel(): () => void {
+export function columnsTravel(pageButton = false): () => void {
   if (matchMedia("(max-width: 899px)").matches) return () => {};
   const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`);
   const stay = lineStays(at("transcript"));
   if (still()) return stay;
   const list = at("list");
   const rows = list && snapshotRows(list);
+  const page = document.getElementById("panes");
+  const words = at("transcript");
+  const wordsLeft = words?.getBoundingClientRect().left;
   const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
     const { left, bottom, width } = box.getBoundingClientRect();
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
@@ -393,7 +396,21 @@ export function columnsTravel(): () => void {
         { width: `${to.width}px`, translate: "0 0", paddingInlineStart: getComputedStyle(box).paddingInlineStart },
       ], MOVE);
     });
-    for (const part of [at("transcript"), document.getElementById("panes")]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+    if (pageButton) {
+      const options = { ...MOVE, id: "skink-edge-travel" };
+      if (words && wordsLeft !== undefined) {
+        columnsMoving.push(words.animate([
+          { translate: `${wordsLeft - words.getBoundingClientRect().left}px 0` }, { translate: "0 0" },
+        ], options));
+      }
+      if (page && !document.documentElement.hasAttribute("page-aside")) {
+        columnsMoving.push(page.animate([
+          { clipPath: "inset(0 100% 0 0 round 10px 10px 0 0)" }, { clipPath: "inset(0 0 0 0 round 10px 10px 0 0)" },
+        ], options));
+      }
+    } else {
+      for (const part of [words, page]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+    }
     if (list && rows) rowsTravel(list, rows);
   };
 }

@@ -918,18 +918,20 @@
   }
 }
 .skink-edge .edge-stop { right: 84px; width: auto; }
+@property --list-motion { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --talk-motion { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @media (min-width: 900px) {
   :root:is([beside], [pages]) {
-    --list-width: var(--edge-list, clamp(170px, 15vw, 216px));
-    --talk-width: var(--edge-talk, clamp(220px, 20vw, 288px));
+    --list-width: calc(var(--edge-list, clamp(170px, 15vw, 216px)) + var(--list-motion));
+    --talk-width: calc(var(--edge-talk, clamp(220px, 20vw, 288px)) + var(--talk-motion));
   }
   /* The page went, and the tasks stay where they are. */
-  :root[open][page-aside]:not([beside]) { --list-width: var(--edge-list, clamp(170px, 15vw, 216px)); }
+  :root[open][page-aside]:not([beside]) { --list-width: calc(var(--edge-list, clamp(170px, 15vw, 216px)) + var(--list-motion)); }
   :root:is([pages], [page-aside]) .skink-list { margin-right: 10px; padding-right: 0; }
   /* The open task's fill goes on over the edge's place. */
   :root:is([pages], [page-aside]) .skink-under { --edge-place: 10px; }
   :root:is([pages], [page-aside]) .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
-  :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge]) [data-testid="add"] {
+  :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge], [side-travel]) [data-testid="add"] {
     left: max(54px, var(--list-width));
     width: calc(100vw - max(54px, var(--list-width)) - max(146px, var(--talk-width)));
   }
@@ -939,15 +941,25 @@
   }
   /* As long as in the open space, however wide the conversation is. */
   :root[beside] :is(.skink-transcript li[data-testid="turn"], .skink-next) { max-width: 680px; }
-  :root:is([beside], [pages], [page-aside])[tasks-hidden] :is(.skink-new, .skink-rows, .skink-model, .skink-under),
-  :root:is([beside], [pages])[talk-hidden] #conversation-root > .skink-pane-root { display: none; }
-  /* Freeze the site's viewport during a drag. Its stack clips the old
-     drawing and takes the new width only once, on release. */
-  :root[dragging-edge] #panes > browser {
+  :root:is([beside], [pages], [page-aside])[tasks-hidden]:not([list-travel]) :is(.skink-new, .skink-rows, .skink-model, .skink-under),
+  :root:is([beside], [pages])[talk-hidden]:not([talk-travel]) #conversation-root > .skink-pane-root { display: none; }
+  :root[list-travel]:is([beside], [pages], [page-aside]) .skink-list {
+    min-width: calc(var(--list-drawing) - 10px);
+    align-self: end;
+  }
+  :root[talk-travel]:is([beside], [pages]) #conversation-root > .skink-pane-root { min-width: var(--talk-drawing); }
+  :root[list-travel]:is([beside], [pages], [page-aside]) .skink-new {
+    left: calc(44px + min(0px, var(--list-width) - var(--list-drawing)));
+    width: calc(var(--list-drawing) - 54px);
+  }
+  :root[list-travel][tasks-hidden] :is(.skink-under, .skink-model) { visibility: hidden; }
+  /* The stack follows the edge; the site's viewport stays fixed under it.
+     On release or a toggle it takes its new width once, not on each frame. */
+  :root:is([dragging-edge], [side-travel]) #panes > browser {
     min-width: var(--site-width);
     max-width: var(--site-width);
-    pointer-events: none;
   }
+  :root[dragging-edge] #panes > browser { pointer-events: none; }
   :root[dragging-edge] { cursor: col-resize; user-select: none; }
   :root[dragging-edge] #conversation-root > .skink-pane-root { min-width: 220px; }
   :root[dragging-edge]:not([page-aside]) .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
