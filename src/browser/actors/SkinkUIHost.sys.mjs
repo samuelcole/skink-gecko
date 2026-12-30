@@ -1246,7 +1246,7 @@ export function connect(window) {
         return viewing !== session || (shown && shown !== original?.browser);
       };
       if (covered()) return { ok: false, reason: "cantOpen" };
-      if (window.skinkPaneHost.isAside(session)) {
+      if (window.skinkPaneHost.keepsAside(session)) {
         // They want to see it. Marked once the page has its place again.
         window.skinkPaneHost.setAside(session, false);
         await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)));

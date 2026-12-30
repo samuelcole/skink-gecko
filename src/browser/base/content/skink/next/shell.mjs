@@ -477,7 +477,7 @@ const host = {
   // The page the person put aside, while no other page of its task is in front of it.
   asidePage: task => (isAside(task) && front.get(task) === aside.get(task) ? aside.get(task) : null),
   // Kept for a task that has no page now, too.
-  keepsAside: task => aside.has(task),
+  keepsAside: task => aside.has(now(task)),
   tryingAside: task => trying !== null && trying === task,
   // Only for something the person did. Leaves the keyboard where it is, unless
   // it was in the page. `hold`: the hand is still on the edge. Says whether the
@@ -498,6 +498,7 @@ const host = {
     // one to show here is aside again.
     if (on && was && (!page || signInOf(page))) {
       aside.set(task, was);
+      if (task === viewing) render();
       return true;
     }
     if (on && (!task || !page || signInOf(page))) return false;

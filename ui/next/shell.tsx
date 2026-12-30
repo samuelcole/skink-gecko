@@ -767,6 +767,7 @@ interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
+  keepsAside?(task: string): boolean;
   /** Puts a task's page aside, still loaded, or brings it back. */
   setAside?(task: string, on: boolean, hold?: boolean): boolean;
   opens?(task: string | null): void;
@@ -1923,9 +1924,10 @@ function Conversation({
   }, []);
   const signingIn = useSigningIn();
   const putAside = (on: boolean, hold = false) => {
+    const was = paneHost()?.keepsAside?.(pages);
     const done = !!paneHost()?.setAside?.(pages, on, hold);
     // The page is back over the reply, whoever opened it.
-    if (!on) setUp(true);
+    if (!on && was) setUp(true);
     return done;
   };
   const handBack = () => {

@@ -120,14 +120,18 @@ export function ReplyEdge({ section, about, aside, putAside, fold }: {
       event.stopPropagation();
       cancel();
     };
+    // Another finger's is nothing to do with it.
+    const ended = (event: Event) => {
+      if ((event as PointerEvent).pointerId === live.current?.pointer) cancel();
+    };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
     // Let go where the edge no longer is. On the edge itself, it's over by now.
-    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, cancel);
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, ended);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
-      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, cancel);
+      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);
   const height = aside ? null : drag?.moved ? drag.now : high === null ? null : Math.min(high, most);
@@ -200,7 +204,7 @@ export function ReplyEdge({ section, about, aside, putAside, fold }: {
           drag.put(next.aside, true);
           hold({ ...drag, moved: true, by, now: next.size });
         }}
-        onLostPointerCapture={cancel}
+        onLostPointerCapture={event => { if (event.pointerId === live.current?.pointer) cancel(); }}
         onPointerUp={event => {
           const drag = live.current;
           if (drag?.pointer !== event.pointerId) return;

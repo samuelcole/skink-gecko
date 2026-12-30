@@ -84,7 +84,9 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   }
 
   function change(side: Side, next: Choice) {
-    const edit = next.hidden === choices[side].hidden ? next : { hidden: next.hidden };
+    // Hiding or showing a side leaves its width as another window saved it.
+    const was = choices[side];
+    const edit = next.hidden === was.hidden || next.width !== was.width ? next : { hidden: next.hidden };
     changed.current = { ...changed.current, [side]: { ...changed.current[side], ...edit } };
     setChoices(old => ({ ...old, [side]: next }));
     if (next.hidden !== choices[side].hidden) {
@@ -125,14 +127,18 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
       event.stopPropagation();
       cancel();
     }
+    // Another finger's is nothing to do with it.
+    const ended = (event: Event) => {
+      if ((event as PointerEvent).pointerId === live.current?.pointer) cancel();
+    };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
     // Let go where the edge no longer is. On the edge itself, it's over by now.
-    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, cancel);
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, ended);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
-      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, cancel);
+      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);
   useEffect(() => {
@@ -273,7 +279,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           if (!tasks) drag.put?.(next.aside, true);
           hold({ ...drag, moved: true, preview: next.size });
         }}
-        onLostPointerCapture={cancel}
+        onLostPointerCapture={event => { if (event.pointerId === live.current?.pointer) cancel(); }}
         onPointerUp={event => {
           const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
