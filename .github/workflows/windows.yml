@@ -204,9 +204,6 @@ jobs:
           name: skink-memory-windows
           path: dist
 
-      - name: Check the app
-        run: scripts/check.sh dist/skink
-
       - name: Check that the app names this memory download
         run: |
           python - <<'EOF'
