@@ -1599,7 +1599,7 @@ function Row({
         <span className="skink-item-mark">{news && <span id={`news-${id}`} role="img" aria-label={news} />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={news ? `news-${id}` : undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={[news && `news-${id}`, ai && status && `ai-${id}`].filter(Boolean).join(" ") || undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
@@ -1629,9 +1629,11 @@ function Row({
           <div className="skink-item-second">
             <div aria-live={found || countsUp(id, state, notStarted) ? "off" : "polite"}>
               {status && (
-                <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
-                  <span>{status}</span>
-                  {ai && <span className="skink-task-ai" data-testid="item-ai">{ai}</span>}
+                <p data-testid={ai ? undefined : "item-status"} className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
+                  {ai ? <>
+                    <span data-testid="item-status">{status}</span>
+                    <span id={`ai-${id}`} className="skink-task-ai" data-testid="item-ai">{ai}</span>
+                  </> : status}
                 </p>
               )}
             </div>
