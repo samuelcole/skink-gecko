@@ -53,7 +53,7 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -930,8 +930,12 @@ export function connect(window) {
           selectionObserver.observe(browser, { attributes: true, attributeFilter: ["style"] });
         }
       },
+      observeStep(global, data) {
+        observed(pane, global, data);
+      },
       report() {
         updateAttention(pane);
+        watchPage();
         offerTools(pane.task);
       },
       event(type) {
@@ -1932,6 +1936,8 @@ export function connect(window) {
     endQuestions();
     memoryStarting = false;
     memoryWorks = null;
+    visits.discard();
+    endEpisode(false);
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
     const pending = starting;
@@ -1980,6 +1986,8 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
+            if (memoryWorks) removeCleared().catch(() => {});
+            watchPage();
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
@@ -1996,7 +2004,14 @@ export function connect(window) {
               layoutReply(parsed, text);
               return;
             }
-            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
+            if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
+              if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
+                  episodePage()?.global === episode.global) {
+                episode.generation = parsed.result.generation;
+                observePage(episode, true);
+              }
+              return;
+            }
             if (typeof parsed.id === "string" && parsed.id.startsWith(LEAVE)) {
               if (parsed.error) closeAgent(); // it may still have the account
               return;
@@ -3297,31 +3312,148 @@ export function connect(window) {
 
   // Don't queue a search note while the agent is away.
   const GUIDE = "skink-guide-";
+  // Only the selected document contributes. Obtain the generation before
+  // listening so Forget invalidates even a run still buffered in the window.
+  let episode = null;
+  const usedVisits = "skink.ui.browsingMemory.used";
+  const clearing = "skink.ui.browsingMemory.cleared";
+  const rememberVisits = () => mayObserve() && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) &&
+    !Services.prefs.getBoolPref(clearing, false);
+  const visits = browsingVisits(({origin, generation, ...observation}) => {
+    if (!rememberVisits()) return;
+    // A save can reach disk even if its reply is lost. From the first
+    // attempt on, clearing history must also ask memory to erase visits.
+    Services.prefs.setBoolPref(usedVisits, true);
+    episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+      action: "observe", origin, generation, observation,
+    });
+  });
+  function mayObserve() {
+    // A pane can change tasks mid-visit. Site learning alone can't tell us whose steps these are.
+    return !several && proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
+      learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
+  }
+
+  function episodePage() {
+    if (!mayObserve()) return null;
+    const browser = window.skinkPaneHost?.selected();
+    if (!browser?.skinkChat?.observeStep || browser.skinkCovered || !browser.docShellIsActive ||
+        browser.browsingContext?.usePrivateBrowsing !== false) return null;
+    const page = webDocument(browser);
+    if (page?.uri.scheme !== "https" || page.uri.userPass || SkinkAgent.localAddresses.onlyLocal(page.uri)) return null;
+    return page;
+  }
+
+  function observePage(current, enabled) {
+    try {
+      current.global.getActor("SkinkPage").sendQuery("Skink:Observe", {
+        enabled, episode: enabled ? current.id : null, visits: enabled && rememberVisits(),
+      }).catch(() => {});
+    } catch { /* Document already gone. */ }
+  }
+
+  function episodeRequest(id, params) {
+    proc.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method: "skink/site-episode", params}) + "\n").catch(() => {});
+  }
+
+  function endEpisode(save) {
+    const old = episode;
+    if (!old) return;
+    episode = null;
+    clearTimeout(old.timer);
+    observePage(old, false);
+    if (save && mayObserve() && old.steps.some(step => step.do === "click")) {
+      episodeRequest(GUIDE + Services.uuid.generateUUID(), {
+        action: "learn", generation: old.generation, origin: old.origin, steps: old.steps,
+      });
+    }
+  }
+
+  function watchPage() {
+    const page = episodePage();
+    if (!rememberVisits()) visits.discard();
+    else if (!page || episode && episode.origin !== page.uri.prePath) visits.leave(null);
+    if (episode?.global === page?.global) return;
+    endEpisode(true);
+    if (!page) return;
+    const {global, uri} = page;
+    const path = uri.filePath;
+    if (!/^\/[a-zA-Z._/-]{0,127}$/.test(path) || path.includes("//")) return;
+    const id = GUIDE + Services.uuid.generateUUID();
+    episode = {global, id, origin: uri.prePath, steps: [{do: "open", path}]};
+    episodeRequest(id, {action: "start"});
+  }
+
+  function observed(pane, global, data) {
+    const current = episode;
+    if (!current || current.global !== global || current.id !== data?.episode || current.generation === undefined ||
+        pane.browser !== window.skinkPaneHost?.selected() || episodePage()?.global !== global || current.steps.length >= 32) return;
+    const step = data.step;
+    if (rememberVisits() && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
+      const title = pane.browser.contentTitle;
+      visits.record({pane, origin: current.origin, generation: current.generation},
+        {title, search: data.search, opened: step?.name});
+    }
+    if (!step || !(step.do === "type" ? ["textbox", "searchbox"].includes(step.role) :
+        step.do === "click" && ["link", "button"].includes(step.role)) ||
+        typeof step.name !== "string" || !step.name || step.name.length > 80 || /[\d@\r\n]/.test(step.name)) return;
+    current.steps.push({do: step.do, role: step.role, name: step.name});
+    clearTimeout(current.timer);
+    const idle = Services.prefs.getIntPref("skink.test.episodeIdleMs", 300000);
+    current.timer = setTimeout(() => {
+      if (current !== episode) return;
+      endEpisode(true);
+      watchPage();
+    }, current.steps.length >= 32 ? 0 : idle);
+  }
+
+  for (const pref of ["skink.ui.siteEpisodes", "skink.ui.siteLearning", "skink.ui.browsingMemory"]) {
+    Services.prefs.addObserver(pref, watchPage);
+    window.addEventListener("unload", () => Services.prefs.removeObserver(pref, watchPage), {once: true});
+  }
+  function pendingChanged() {
+    visits.discard();
+    endEpisode(false);
+    const pending = Services.prefs.getBoolPref(clearing, false);
+    if (proc) {
+      settingsCall({action: "browsing_pending", pending}).catch(() => {});
+    }
+    if (!pending) watchPage();
+  }
+  Services.prefs.addObserver(clearing, pendingChanged);
+  window.addEventListener("unload", () => Services.prefs.removeObserver(clearing, pendingChanged), {once: true});
+  forgetWhenCleared(window, {
+    async visits(what) {
+      if (!Services.prefs.getBoolPref(usedVisits, false)) return true;
+      if (!proc || !memoryWorks) return false;
+      const erased = await settingsCall({action: "call", name: "memory_clear_browsing", arguments: what});
+      return Number.isInteger(erased?.removed);
+    },
+    async guides({host, under}) {
+      if (!proc) return false;
+      if (!host) {
+        await settingsCall({action: "site_search_clear"});
+        return true;
+      }
+      // A running task may not have saved anything yet. Invalidate it too.
+      await settingsCall({action: "site_search_remove", origin: `https://${host}`});
+      let page, after = "";
+      do {
+        page = await settingsCall({action: "site_search_list", after});
+        if (!Array.isArray(page?.sites)) return false;
+        for (const {origin} of page.sites) {
+          after = origin;
+          const url = new URL(origin);
+          const matches = under ? url.hostname === host || url.hostname.endsWith("." + host) : url.host === host;
+          if (matches) await settingsCall({action: "site_search_remove", origin});
+        }
+      } while (page.more && page.sites.length);
+      return true;
+    },
+  });
   learnSearches(window, search => {
     proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: GUIDE + Services.uuid.generateUUID(), method: "skink/site-guides",
       params: { action: "search", ...search } }) + "\n").catch(() => {});
-  });
-
-  // No agent, or an error from it, leaves this waiting: see removeCleared().
-  forgetWhenCleared(window, async ({ host, under }) => {
-    if (!proc) return false;
-    if (!host) {
-      await settingsCall({ action: "site_search_clear" });
-      return true;
-    }
-    // Always, since the list leaves out a damaged file, and a site that a task
-    // is still learning about. This stops what every running task would save.
-    await settingsCall({ action: "site_search_remove", origin: `https://${host}` });
-    let page, after = "";
-    do {
-      page = await settingsCall({ action: "site_search_list", after });
-      for (const { origin } of page.sites) {
-        after = origin;
-        const site = new URL(origin).host;
-        if (site === host || (under && site.endsWith("." + host))) await settingsCall({ action: "site_search_remove", origin });
-      }
-    } while (page.more && page.sites.length);
-    return true;
   });
 
   window.addEventListener("unload", () => {

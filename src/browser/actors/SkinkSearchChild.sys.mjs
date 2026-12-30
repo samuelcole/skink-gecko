@@ -38,6 +38,8 @@ export class SkinkSearchChild extends JSWindowActorChild {
   handleEvent(event) {
     // requestSubmit() fires a trusted event too, even from a page's timer.
     if (event.type !== "submit" || !event.isTrusted || !this.contentWindow.windowUtils.isHandlingUserInput) return;
+    // A private search must stay in the page, even before the parent checks it.
+    if (this.browsingContext.usePrivateBrowsing !== false) return;
     const form = event.target;
     if (form?.localName !== "form") return;
     // Without words too: an earlier search on this page isn't waited for any more.

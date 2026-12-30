@@ -80,6 +80,23 @@ test("only the biggest warning shows, and always the one about a password or car
   assert.deepEqual(warned("none", "sensitive"), ["This is next to a password or card field."]);
 });
 
+test("opening a verified link still asks alone and keeps the browser's warnings", () => {
+  const link = (effect: string, ...asks: string[]) => step({}, { role: "link", name: "Coat", under: "Patterns" }, { effect }, asks);
+  const ask = read(link("open_link"));
+  assert.equal(text(sentence(ask)), "Skink wants to open “Coat” under “Patterns” on fellside.example.");
+  assert.equal(allowLabel(ask), "Allow once");
+  assert.equal(readAsk(call([link("open_link"), step()])), null);
+  assert.deepEqual(warnings(ask.steps[0]), []);
+  assert.deepEqual(warnings(read(link("open_link", "form", "sensitive")).steps[0]), ["This sends a form.", "This is next to a password or card field."]);
+  assert.deepEqual(warnings(read(link("open_link", "unchecked")).steps[0]), ["Skink couldn't check what this does."]);
+  for (const effect of ["unsure", "unknown_effect"]) {
+    const other = read(link(effect));
+    assert.match(text(sentence(other)), /wants to press/);
+    assert.deepEqual(warnings(other.steps[0]), ["Skink can't tell what this does."]);
+  }
+  assert.deepEqual(warned("open_link"), ["Skink can't tell what this does."]); // button, not link
+});
+
 test("not sure, and couldn't check, are said apart", () => {
   const unknown = ["Skink can't tell what this does."];
   assert.deepEqual(warned("unsure"), unknown);
