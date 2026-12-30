@@ -3148,7 +3148,8 @@ export function connect(window) {
     });
   });
   function mayObserve() {
-    return proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
+    // A pane can change tasks mid-visit. Site learning alone can't tell us whose steps these are.
+    return !several && proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
       learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
   }
 

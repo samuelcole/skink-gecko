@@ -1,6 +1,19 @@
 // node scripts/services/visits.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+
+// Site learning can work across tasks before hand observations can. Exercise
+// the host's own gate with learning allowed, even in a several-task window.
+const host = readFileSync(new URL("../../src/browser/actors/SkinkUIHost.sys.mjs", import.meta.url), "utf8");
+const gate = host.match(/function mayObserve\(\) \{[^]*?\n  \}/)[0];
+const allowsObservation = several => runInNewContext(`${gate}\nmayObserve()`, {
+  several, proc: true, memoryOn: true, memoryWorks: true, memoryStarting: false,
+  isPrivate: () => false, learnsSites: () => true,
+  Services: { prefs: { getBoolPref: name => name === "skink.ui.siteEpisodes" } },
+});
+assert.equal(allowsObservation(false), true);
+assert.equal(allowsObservation(true), false, "several tasks must not observe even with site learning on");
 
 const source = readFileSync(new URL("../../src/browser/actors/SkinkSearchParent.sys.mjs", import.meta.url));
 const { browsingVisits } = await import("data:text/javascript;base64," + source.toString("base64"));
