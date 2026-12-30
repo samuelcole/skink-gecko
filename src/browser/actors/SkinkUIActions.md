@@ -147,6 +147,13 @@ its own pages. The agent can ask for a note only after a task that ran alone,
 while no other task needs the AI. The host offers saved tools only to a task
 running alone. Starting another task invalidates both the offer and any yes,
 even if that task has finished by the time the page asks for the code.
+
+With browsing memory on as well, one listener follows the foreground page.
+`skink/site-episode` starts a visit for that document and task. A switch or
+transfer ends the episode; replies and input for the old one are ignored.
+Only `observe` sends visits to memory. The host doesn't send `learn` for
+hand input with several tasks on.
+
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
