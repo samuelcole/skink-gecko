@@ -6079,7 +6079,7 @@ class UINext(unittest.TestCase):
         self.look(m, 390, 800)
         self.assertEqual(widths()[:2], [0, 0])
         self.look(m, 1280, 800)
-        self.assertEqual(widths()[:2], [268, 560])
+        self.assertEqual(widths()[:2], [268, 572])
         self.real_type(m, '[data-testid=composer-input]', 'keep my draft')
         drag(1, 490)
         drag(0, -210)
@@ -6098,7 +6098,7 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         self.assertEqual(widths()[:2], [16, 16])
         self.real_click(m, '[aria-label="Show the conversation"]')
-        self.assertEqual(widths()[:2], [16, 560])
+        self.assertEqual(widths()[:2], [16, 572])
         self.real_click(m, '[aria-label="Show tasks"]')
         self.assertEqual(widths()[0], 268)
         key(1, 'Enter')
@@ -6306,6 +6306,8 @@ class UINext(unittest.TestCase):
         self.look(m, 390, 800)
         now = lambda: m.execute_script(self.ASIDE)
         bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar ?? null")
+        self.wait(lambda: bar() == "away", "the bar")
+        self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the open reply")
         time.sleep(0.5)
         self.screenshot(m, "aside-narrow-1")
@@ -6325,7 +6327,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the reply again")
         time.sleep(0.5)
-        for name, repeat, wanted in (("ArrowUp", True, (False, "up")), ("ArrowUp", False, (True, None)), ("ArrowDown", False, (False, "up")), ("ArrowDown", False, (False, "away"))):
+        for name, repeat, wanted in (("ArrowUp", True, (False, "up")), ("ArrowUp", False, (True, None)), ("ArrowDown", False, (False, "up")), ("ArrowDown", True, (False, "up")), ("ArrowDown", False, (False, "away"))):
             m.execute_script("""
                 const edge = document.querySelector('.skink-fold [role=separator]');
                 edge.focus();

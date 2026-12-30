@@ -24,7 +24,7 @@ import { itemOf, NO_MODEL, NO_SPACE, TOO_LONG, TaskList, unsentIn, type ListStat
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
 import { PageEdges } from "./PageEdges.tsx";
 import { putBack, together, useUnsent } from "./unsent.ts";
-import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { ReplyEdge, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
@@ -761,6 +761,8 @@ interface PaneHost {
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
+  /** Puts a task's page aside, still loaded, or brings it back. */
+  setAside?(task: string, on: boolean): void;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
   taskIdle?: (task: string) => boolean;
@@ -846,6 +848,18 @@ function usePageShown(): boolean {
       return () => window.removeEventListener("skink-address", changed);
     },
     () => document.documentElement.hasAttribute("pages"),
+  );
+}
+
+/** Whether the person put the page of the task on show aside. The same event
+ * follows that too. */
+function usePageAside(): boolean {
+  return useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-address", changed);
+      return () => window.removeEventListener("skink-address", changed);
+    },
+    () => document.documentElement.hasAttribute("page-aside"),
   );
 }
 
@@ -1855,6 +1869,7 @@ function Conversation({
   const [earlier, setEarlier] = useState(initial?.earlier ?? false);
   const [news, setNews] = useState(!yours && !trouble && !!initial?.news);
   const bar = narrow && page !== null;
+  const aside = usePageAside();
   const asking = busy && item.status === "waiting";
   const working = busy && state.running.includes(id) && !asking && item.status !== "queued";
   // While Skink has the page, its line is around it.
@@ -1889,6 +1904,11 @@ function Conversation({
     // The box it was in is going.
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]")?.focus());
   }, []);
+  const putAside = (on: boolean) => {
+    paneHost()?.setAside?.(pages, on);
+    // The page is back over the reply, whoever opened it.
+    if (!on) setUp(true);
+  };
   const handBack = () => {
     // On a phone you see the page again; the button is still there, as Stop.
     if (bar) setUp(false);
@@ -1996,6 +2016,7 @@ function Conversation({
         {itemName(item)}
       </h2>
       <PageLine place={place} narrow={bar} runs={onPage && working} />
+      {narrow && (aside || (bar && up)) && <ReplyEdge section={sectionRef} aside={aside} putAside={putAside} fold={putAway} />}
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
@@ -2012,8 +2033,11 @@ function Conversation({
                   {earlier ? "Hide earlier" : "Show earlier"}
                 </button>
               )}
-              {bar && (
-                <button type="button" data-testid="put-away" onClick={putAway}>
+              {(bar || aside) && (
+                <button type="button" data-testid="put-away" onClick={() => {
+                  paneHost()?.setAside?.(pages, false);
+                  putAway();
+                }}>
                   Back to page
                 </button>
               )}
@@ -2262,6 +2286,7 @@ function ListScreen({
   // Two conditions: a list with tasks on it has the middle too, and only one
   // with none gives its suggestions a fill.
   const pageShown = usePageShown();
+  const pageAside = usePageAside();
   const nothingOpen = !conversationShown && !pageShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
@@ -2544,7 +2569,8 @@ function ListScreen({
         </div>
       </main>
       <UnderPage />
-      <PageEdges client={agent?.client ?? null} active={pageShown}
+      <PageEdges client={agent?.client ?? null} active={pageShown || (pageAside && conversationShown)}
+        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null ? on => paneHost()?.setAside?.(viewed, on) : null}
         needsList={!!asking || !!state.error || !!trouble}
         required={!!open && (open.status === "waiting" || !!open.sessionId && (!!permissionRequests[open.sessionId] || shareAsked.some(asked => asked.session === open.sessionId)))}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||

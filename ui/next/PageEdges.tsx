@@ -1,12 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MOVE, still } from "./travel.ts";
 import type { AcpClient } from "../src/agent/connection.ts";
-import { applyEdits, fit, limits, pageMinimum, readSides, saveLayout, type Choice, type Edits, type Side } from "./edges.ts";
+import { applyEdits, fit, limits, pageMinimum, pull, pulledOut, readSides, resist, saveLayout, type Choice, type Edits, type Side } from "./edges.ts";
 
 const sides = ["tasks", "conversation"] as const;
-type Drag = { side: Side; pointer: number; start: number; size: number; preview: number };
+type Drag = {
+  side: Side; pointer: number; start: number; size: number; preview: number; moved: boolean;
+  /** Whether the page was aside when it began: Escape goes back to that. */
+  began: boolean;
+};
 
-export function PageEdges({ client, active, required, needsList, stop }: {
+export function PageEdges({ client, active, aside, putAside, required, needsList, stop }: {
   client: AcpClient | null; active: boolean; required: boolean; needsList: boolean; stop: (() => void) | null;
+  /** The page is out of the way, for the conversation to have its room. */
+  aside: boolean;
+  /** Null beside no task: there's no conversation to give the room to. */
+  putAside: ((on: boolean) => void) | null;
 }) {
   const [choices, setChoices] = useState(() => readSides(null));
   const [width, setWidth] = useState(window.innerWidth);
@@ -16,6 +25,10 @@ export function PageEdges({ client, active, required, needsList, stop }: {
   const generation = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   const [announcement, announce] = useState("");
+  // An edge let go past its limit still has this far to go back.
+  const [back, setBack] = useState<number | null>(null);
+  // When a click brought the page back: the second of a double click isn't for the width.
+  const returned = useRef(-Infinity);
   const toggle = useRef<Partial<Record<Side, HTMLButtonElement | null>>>({});
   useEffect(() => {
     if (!client) return;
@@ -96,7 +109,10 @@ export function PageEdges({ client, active, required, needsList, stop }: {
   useLayoutEffect(() => { setDrag(null); }, [active, required, needsList]);
   useEffect(() => {
     if (!drag) return;
-    function cancel() { setDrag(null); }
+    function cancel() {
+      setDrag(null);
+      if (drag!.side === "conversation") put(drag!.began);
+    }
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -110,25 +126,44 @@ export function PageEdges({ client, active, required, needsList, stop }: {
       window.removeEventListener("blur", cancel);
     };
   }, [!!drag]);
+  useEffect(() => {
+    if (back === null) return;
+    const from = performance.now();
+    let frame = requestAnimationFrame(function step() {
+      const left = 1 - (performance.now() - from) / MOVE.duration;
+      setBack(left > 0 ? back * left ** 3 : null);
+      if (left > 0) frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [back !== null]);
+
+  function put(on: boolean) {
+    if (!putAside || !!document.documentElement.hasAttribute("page-aside") === on) return;
+    putAside(on);
+    announce(on ? "Page hidden" : "Page shown");
+  }
 
   const shown = { ...choices };
   if (required) shown.conversation = { ...choices.conversation, hidden: false };
+  if (aside) shown.conversation = { ...choices.conversation, hidden: false }; // never both away
   if (needsList) shown.tasks = { ...choices.tasks, hidden: false };
   const [left, right] = fit(width, shown);
   const wide = active && width >= 900;
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.style.setProperty("--edge-list", `${drag?.side === "tasks" ? drag.preview : left}px`);
-    root.style.setProperty("--edge-talk", `${drag?.side === "conversation" ? drag.preview : right}px`);
-    if (drag) root.style.setProperty("--site-width", `${width - left - right}px`);
-    root.toggleAttribute("dragging-edge", !!drag);
+    root.style.setProperty("--edge-talk", `${drag?.side === "conversation" ? drag.preview : right + (back ?? 0)}px`);
+    if (drag || back !== null) root.style.setProperty("--site-width", `${width - left - right}px`);
+    // The edge gives a little before the page comes back.
+    root.style.setProperty("--edge-pull", `${aside && drag?.moved ? resist(Math.max(0, drag.size - drag.preview)) * .6 : 0}px`);
+    root.toggleAttribute("dragging-edge", !!drag || back !== null);
     root.toggleAttribute("tasks-hidden", shown.tasks.hidden);
     root.toggleAttribute("talk-hidden", shown.conversation.hidden);
     return () => {
-      for (const name of ["--edge-list", "--edge-talk", "--site-width"]) root.style.removeProperty(name);
+      for (const name of ["--edge-list", "--edge-talk", "--site-width", "--edge-pull"]) root.style.removeProperty(name);
       for (const name of ["dragging-edge", "tasks-hidden", "talk-hidden"]) root.removeAttribute(name);
     };
-  }, [wide, width, left, right, drag, shown.tasks.hidden, shown.conversation.hidden]);
+  }, [wide, width, left, right, drag, back, aside, shown.tasks.hidden, shown.conversation.hidden]);
 
   if (!wide) return null;
   return <><span role="status" className="skink-visually-hidden">{announcement}</span>{sides.map(side => {
@@ -141,28 +176,59 @@ export function PageEdges({ client, active, required, needsList, stop }: {
     const [min, limit] = limits[side];
     const max = Math.min(limit, width - pageMinimum - (tasks ? right : left));
     const canHide = tasks ? !needsList : !required;
+    const parked = !tasks && aside;
     const reset = () => change(side, { hidden: false, width: null });
     const resize = (px: number) => change(side, { hidden: false, width: Math.min(max, Math.max(min, px)) / width });
-    const preview = (x: number) => drag ? Math.min(max, Math.max(canHide ? 16 : min, drag.size + direction * (x - drag.start))) : size;
+    // Where a hand at `x` has the edge, and whether that puts the page aside.
+    const follow = (now: Drag, x: number) => {
+      const hand = Math.max(canHide ? 16 : min, now.size + direction * (x - now.start));
+      if (tasks) return { aside, size: Math.min(max, hand) };
+      if (now.began) return { aside: !pulledOut(x - now.start, aside), size: aside ? now.size - (x - now.start) : size };
+      return putAside ? pull(width, left, hand, aside) : { aside, size: Math.min(max, hand) };
+    };
     return <div key={side} className={`skink-edge ${side}`}>
       <button type="button" className="edge-toggle" ref={el => { toggle.current[side] = el; }}
         aria-label={label} title={label} aria-expanded={!choice.hidden} disabled={!canHide}
-        onClick={() => change(side, { ...choice, hidden: !choice.hidden })}>
+        onClick={() => {
+          if (!tasks) put(false);
+          change(side, { ...choice, hidden: !choice.hidden });
+        }}>
         <svg viewBox="0 0 18 18" aria-hidden="true">
           {tasks ? <><rect x="1" y="2" width="16" height="14" rx="2"/><path d="M7 2v14M3 6h1M3 9h1M3 12h1"/></>
             : <path d="M3 2.5h12q2 0 2 2v6q0 2-2 2H9l-5 3.5v-3.5H3q-2 0-2-2v-6q0-2 2-2Z"/>}
         </svg>
       </button>
+      {!tasks && putAside && <button type="button" className="edge-page" data-testid="page-toggle"
+        aria-label={aside ? "Show the page" : "Hide the page"} title={aside ? "Show the page" : "Hide the page"} aria-expanded={!aside}
+        onClick={() => {
+          if (!aside && choice.hidden) change(side, { ...choice, hidden: false });
+          put(!aside);
+        }}>
+        <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="2" width="16" height="14" rx="2.4"/><path d="M1 6h16M3.5 4h.01M5.500 4h.01"/></svg>
+      </button>}
       {!tasks && choice.hidden && stop && <button type="button" className="edge-stop" onClick={stop}>Stop</button>}
-      {!choice.hidden && <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`${name} width`}
-        aria-valuemin={min} aria-valuemax={Math.round(max)} aria-valuenow={Math.round(size)}
-        aria-valuetext={`${Math.round(size)} pixels${choice.width === null ? ", automatic" : ""}`}
-        onDoubleClick={reset}
+      {!choice.hidden && !(tasks && aside) && <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`${name} width`}
+        aria-valuemin={min} aria-valuemax={Math.round(parked ? width - left : max)} aria-valuenow={Math.round(parked ? width - left : size)}
+        aria-valuetext={parked ? "page hidden" : `${Math.round(size)} pixels${choice.width === null ? ", automatic" : ""}`}
+        onDoubleClick={() => {
+          if (tasks || !aside && performance.now() - returned.current > 600) reset();
+        }}
         onKeyDown={event => {
           if (drag) return;
+          const step = event.key === "ArrowLeft" ? -direction : event.key === "ArrowRight" ? direction : 0;
+          if (parked) {
+            if (!step && !["Home", "End", "Enter"].includes(event.key)) return;
+            event.preventDefault();
+            if (step < 0 || event.key === "Home" || event.key === "Enter") put(false);
+            return;
+          }
           switch (event.key) {
-            case "ArrowLeft": resize(size - direction * 16); break;
-            case "ArrowRight": resize(size + direction * 16); break;
+            // At its limit one more press goes past it. A key held down stops there.
+            case "ArrowLeft": case "ArrowRight":
+              if (step > 0 && !tasks && putAside && size >= max - 1) { if (!event.repeat) put(true); }
+              else if (step < 0 && canHide && size <= min) { if (!event.repeat) change(side, { ...choice, hidden: true }); }
+              else resize(size + step * 16);
+              break;
             case "Home": resize(min); break;
             case "End": resize(max); break;
             case "Enter": reset(); break;
@@ -173,18 +239,33 @@ export function PageEdges({ client, active, required, needsList, stop }: {
         onPointerDown={event => {
           if (event.button !== 0 || drag) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag({ side, pointer: event.pointerId, start: event.clientX, size, preview: size });
+          setBack(null);
+          setDrag({ side, pointer: event.pointerId, start: event.clientX, size, preview: size, moved: false, began: aside });
         }}
         onPointerMove={event => {
-          if (drag?.side === side && drag.pointer === event.pointerId) setDrag({ ...drag, preview: preview(event.clientX) });
+          if (drag?.side !== side || drag.pointer !== event.pointerId) return;
+          if (!drag.moved && Math.abs(event.clientX - drag.start) < 3) return;
+          const next = follow(drag, event.clientX);
+          if (!tasks) put(next.aside);
+          setDrag({ ...drag, moved: true, preview: next.size });
         }}
         onLostPointerCapture={() => setDrag(null)}
         onPointerUp={event => {
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
           setDrag(null);
-          const px = preview(event.clientX);
-          if (px < min / 2) change(side, { ...choice, hidden: true });
-          else if (px !== size) resize(px);
+          if (!drag.moved) {
+            if (!parked) return;
+            returned.current = performance.now();
+            put(false);
+            return;
+          }
+          const next = follow(drag, event.clientX);
+          if (!tasks) put(next.aside);
+          // The width from before stays the one to come back to.
+          if (!tasks && (next.aside || drag.began)) return;
+          if (next.size < min / 2) return change(side, { ...choice, hidden: true });
+          resize(next.size);
+          if (next.size > max && !still()) setBack(next.size - max);
         }} />}
     </div>;
   })}</>;

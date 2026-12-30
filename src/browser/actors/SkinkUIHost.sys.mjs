@@ -1234,6 +1234,11 @@ export function connect(window) {
         return viewing !== session || (shown && shown !== original?.browser);
       };
       if (covered()) return { ok: false, reason: "cantOpen" };
+      if (window.skinkPaneHost.isAside(session)) {
+        // They want to see it. Marked once the page has its place again.
+        window.skinkPaneHost.setAside(session, false);
+        await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)));
+      }
       if (original?.restoring) await original.restoring;
       // They clicked another passage, left the task or went somewhere else.
       if (signal.aborted || SkinkAgent.uses.get(session)?.at > clicked) return { ok: false, reason: "stale" };
@@ -3513,6 +3518,7 @@ export function connect(window) {
         // Instead of the page Skink was opening there.
         if (pane.onUse) SkinkAgent.userInput(pane.browser, "address");
         SkinkAgent.localAddresses.release(pane.browser);
+        window.skinkPaneHost.setAside(pane.task, false);
         startLoad(pane.browser, url.href);
         return { ok: true };
       }

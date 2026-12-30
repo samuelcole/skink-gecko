@@ -30,6 +30,13 @@ let shown = null;
 let viewing = null;
 const find = createFind();
 const front = new Map();
+// The tasks whose page the person put aside, to give the conversation its room,
+// and which page that was. It stays loaded, out of sight, until they bring it
+// back: nothing else does. A sign-in shows all the same, and one page in front
+// of another never puts it here.
+const aside = new Map();
+const isAside = task => aside.has(task) && !signInOf(front.get(task));
+const toShow = task => (isAside(task) ? null : front.get(task) ?? null);
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
 const coming = new Map();
@@ -276,6 +283,7 @@ window.addEventListener("DOMWindowClose", e => {
    the page from before has that page's address. Only an empty place has the
    address of what's coming. */
 function address() {
+  if (isAside(viewing)) return null;
   // Covered comes first: a pane is blank for a moment as it changes process.
   const empty = !shown || (shown.skinkCovered ? !shown.skinkPicture : isBlank(shown));
   const uri = empty ? coming.get(viewing) : shown.skinkCovered ? shown.skinkPictureOf : shown.currentURI;
@@ -299,7 +307,7 @@ const tellAddress = () => window.dispatchEvent(new CustomEvent("skink-address", 
 
 /* Who has the page on show, Skink or the person, and since when. Null without
    a page, beside no task, or on a sign-in. SkinkUIHost decides (holderOf). */
-const holder = () => ((shown || coming.has(viewing)) && viewing !== null && !signInOf(shown) && host.holderOf?.(viewing)) || null;
+const holder = () => (!isAside(viewing) && (shown || coming.has(viewing)) && viewing !== null && !signInOf(shown) && host.holderOf?.(viewing)) || null;
 let toldHolder = null;
 function tellHolder() {
   const now = holder();
@@ -314,7 +322,7 @@ function tellHolder() {
 // without it, the conversation has the space where a page would be.
 function hasPlace(id) {
   const task = now(id);
-  return front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task));
+  return !isAside(task) && (front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task)));
 }
 
 function render() {
@@ -330,7 +338,7 @@ function render() {
   const root = document.documentElement;
   // A task's columns are right from the start, so its rows move only once. The
   // page of the task before is gone by then, if this one has none.
-  const place = !!shown || coming.has(viewing);
+  const place = !isAside(viewing) && (!!shown || coming.has(viewing));
   const beside = opening === undefined ? place : hasPlace(opening);
   const any = place && (beside || opening === null);
   const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open");
@@ -339,6 +347,7 @@ function render() {
   panes.hidden = !any;
   root.toggleAttribute("pages", any);
   root.toggleAttribute("beside", beside);
+  root.toggleAttribute("page-aside", isAside(opening === undefined ? viewing : now(opening)));
   travelled?.();
   find.follow(shown);
   tellAddress();
@@ -386,9 +395,11 @@ function show(browser) {
     }
   }
   front.set(browser.skinkTask, browser);
+  // One loaded again, after the computer ran low on memory.
+  if (aside.has(browser.skinkTask) && !aside.get(browser.skinkTask).isConnected) aside.set(browser.skinkTask, browser);
   frontChanged(browser.skinkTask);
   const typing = typingIn(shown);
-  const here = browser.skinkTask === viewing;
+  const here = browser.skinkTask === viewing && !isAside(viewing);
   if (here) {
     if (typing && browser.skinkCovered) {
       shown.blur();
@@ -457,6 +468,21 @@ const host = {
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),
   frontOf: task => front.get(task) ?? null,
+  isAside,
+  // The page the person put aside, while no other page of its task is in front of it.
+  asidePage: task => (isAside(task) && front.get(task) === aside.get(task) ? aside.get(task) : null),
+  // Only for something the person did. Leaves the keyboard where it is, unless
+  // it was in the page.
+  setAside(name, on) {
+    const task = now(name), page = front.get(task);
+    if (on === isAside(task) || (on && (!task || !page || signInOf(page)))) return;
+    if (on) aside.set(task, page);
+    else aside.delete(task);
+    if (task !== viewing) return;
+    if (on && typingIn(shown)) document.activeElement.blur();
+    shown = toShow(task);
+    render();
+  },
   address,
   holder,
   tellHolder,
@@ -479,7 +505,7 @@ const host = {
   view(task) {
     viewing = task;
     if (opening !== undefined && now(task) === now(opening)) opening = undefined;
-    shown = front.get(task) ?? null;
+    shown = toShow(task);
     render();
     notices.open(task);
   },
@@ -498,6 +524,10 @@ const host = {
     front.delete(from);
     const left = lastOf(from);
     if (left) front.set(from, left);
+    if (aside.has(from)) {
+      aside.set(task, aside.get(from));
+      aside.delete(from);
+    }
     if (coming.has(from)) {
       coming.set(task, coming.get(from));
       coming.delete(from);
@@ -521,10 +551,12 @@ const host = {
       host.close(String(b.browserId));
     }
     front.delete(task);
+    aside.delete(task);
     if (coming.delete(task)) render();
     notices.close(task);
   },
   async open(url, { window: newWindow } = {}) {
+    host.setAside(viewing, false);
     const b = create();
     b.fixupAndLoadURIString(url, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
     if (newWindow || !shown) {
@@ -536,6 +568,7 @@ const host = {
   },
   focus(id) {
     const b = host.find(id);
+    host.setAside(b.skinkTask, false);
     show(b);
     window.focus();
     return b;
@@ -639,7 +672,8 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true);
-    if (shown === b) shown = front.get(viewing) ?? null;
+    if (!failed && !putAway && !lastOf(b.skinkTask)) aside.delete(b.skinkTask);
+    if (shown === b) shown = toShow(viewing);
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
     if (typing) shown?.focus();
@@ -690,6 +724,7 @@ window.addEventListener("oop-browser-crashed", e => {
   panes.insertBefore(fresh, old);
   const wasShown = shown === old;
   if (front.get(old.skinkTask) === old) front.set(old.skinkTask, fresh);
+  if (aside.get(old.skinkTask) === old) aside.set(old.skinkTask, fresh);
   discard(old);
   if (SkinkAgent.current === old) {
     SkinkAgent.current = fresh;

@@ -837,6 +837,19 @@
   background: var(--quiet);
   opacity: .75;
 }
+/* What's left of a page that was put aside: a faint line to bring it back by. */
+:root[page-aside] .conversation [role="separator"] {
+  right: auto;
+  left: var(--list-width);
+  translate: var(--edge-pull, 0) 0;
+}
+:root[page-aside] .conversation [role="separator"]:not(:hover, :focus-visible, :active)::after {
+  content: "";
+  position: absolute;
+  inset: 0 4.5px;
+  background: var(--quiet);
+  opacity: .4;
+}
 .skink-edge button {
   position: fixed;
   z-index: 2;
@@ -858,19 +871,28 @@
 .skink-edge [aria-expanded="true"] svg { fill: color-mix(in srgb, currentColor 25%, transparent); }
 .tasks .edge-toggle { left: 10px; }
 .conversation .edge-toggle { right: 10px; }
-.skink-edge .edge-stop { right: 48px; width: auto; }
+.edge-page { right: 46px; }
+.skink-edge .edge-stop { right: 84px; width: auto; }
 @media (min-width: 900px) {
   :root:is([beside], [pages]) {
     --list-width: var(--edge-list, clamp(170px, 15vw, 216px));
     --talk-width: var(--edge-talk, clamp(220px, 20vw, 288px));
   }
-  :root[pages] .skink-list { margin-right: 10px; padding-right: 0; }
-  :root[pages] .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
+  /* The page went, and the tasks stay where they are. */
+  :root[open][page-aside]:not([beside]) { --list-width: var(--edge-list, clamp(170px, 15vw, 216px)); }
+  :root:is([pages], [page-aside]) .skink-list { margin-right: 10px; padding-right: 0; }
+  :root:is([pages], [page-aside]) .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
   :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge]) [data-testid="add"] {
     left: max(54px, var(--list-width));
-    width: calc(100vw - max(54px, var(--list-width)) - max(110px, var(--talk-width)));
+    width: calc(100vw - max(54px, var(--list-width)) - max(146px, var(--talk-width)));
   }
-  :root:is([beside], [pages])[tasks-hidden] :is(.skink-new, .skink-rows, .skink-model, .skink-under),
+  /* Clear of the two icons at its end. */
+  :root[open][page-aside]:not([beside]) [data-testid="add"] {
+    width: min(var(--open-width), 100vw - var(--open-left) - 90px);
+  }
+  /* As long as in the open space, however wide the conversation is. */
+  :root[beside] :is(.skink-transcript li[data-testid="turn"], .skink-next) { max-width: 680px; }
+  :root:is([beside], [pages], [page-aside])[tasks-hidden] :is(.skink-new, .skink-rows, .skink-model, .skink-under),
   :root:is([beside], [pages])[talk-hidden] #conversation-root > .skink-pane-root { display: none; }
   /* Freeze the site's viewport during a drag. Its stack clips the old
      drawing and takes the new width only once, on release. */
@@ -881,7 +903,7 @@
   }
   :root[dragging-edge] { cursor: col-resize; user-select: none; }
   :root[dragging-edge] #conversation-root > .skink-pane-root { min-width: 220px; }
-  :root[dragging-edge] .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
+  :root[dragging-edge]:not([page-aside]) .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
 }
 
 .skink-pane-root .skink-new:hover {
@@ -3209,6 +3231,63 @@
 
     &[pages][open] div#conversation-root > .skink-pane-root {
       height: auto;
+    }
+
+    /* The open reply's top edge: up for all of the window, down for the bar. */
+    & .skink-fold [role="separator"] {
+      position: absolute;
+      z-index: 1;
+      inset: -12px 0 auto;
+      height: 18px;
+      cursor: row-resize;
+      touch-action: none;
+      user-select: none;
+      translate: 0 var(--edge-pull, 0);
+
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 14px calc(50% - 18px) auto;
+        height: 3px;
+        border-radius: 2px;
+        background: var(--quiet);
+        opacity: .5;
+      }
+
+      &:is(:hover, :focus-visible, :active)::after {
+        opacity: 1;
+      }
+    }
+
+    &[page-aside] .skink-conversation {
+      position: relative;
+      padding-block-start: 12px;
+    }
+
+    &[page-aside] .skink-fold [role="separator"] {
+      inset-block-start: -6px;
+    }
+
+    /* As high as the person made it. A question has the room it needs. */
+    & [data-bar="up"][data-sized]:not(:has(.skink-permission)) {
+      height: var(--reply-high);
+
+      & .skink-panel {
+        flex: 1;
+        min-height: 0;
+      }
+
+      & .skink-panel-in {
+        max-height: none;
+      }
+
+      & .skink-transcript {
+        flex: 1 1 auto;
+      }
+    }
+
+    &[dragging-edge] :is(.skink-panel, #panes > browser) {
+      pointer-events: none;
     }
 
     & [data-bar] {
