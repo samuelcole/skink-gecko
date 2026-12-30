@@ -559,16 +559,24 @@ function matching(document, selector, hidden) {
   return found.map(el => real[places.get(el)]);
 }
 
-/** A fetched page as text, without what its password fields came with. */
+/** A fetched page as text, without what its password and card fields came with,
+ * or that same value elsewhere in it. A search skips what's in a template,
+ * which is how a site sends the inside of its components. */
 function withoutSecrets(text, document) {
-  let had = false;
-  for (const el of document.querySelectorAll("input,textarea")) {
-    if (!el.defaultValue || !secretField(el)) continue;
-    had = true;
-    if (el.localName === "input") el.removeAttribute("value");
-    else el.textContent = "";
+  const hidden = { values: new Set(), all: new Set(), around: new Set() };
+  const trees = [document];
+  for (const tree of trees) {
+    for (const template of tree.querySelectorAll("template")) trees.push(template.content);
+    for (const el of tree.querySelectorAll("input,textarea")) {
+      const first = plain(el.defaultValue);
+      if (!first || !(secretField(el) || cardNumber(first))) continue;
+      hidden.all.add(first);
+      if (first.length >= 6) hidden.values.add(first);
+      if (el.localName === "input") el.removeAttribute("value");
+      else el.textContent = "";
+    }
   }
-  return had ? document.documentElement.outerHTML : text;
+  return hidden.all.size ? conceal(document.documentElement.outerHTML, hidden) : text;
 }
 
 /**

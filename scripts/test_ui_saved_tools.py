@@ -74,7 +74,8 @@ class Sites(site_files.Sites):
         if self.path == "/account":
             return self.answer(200, "<!doctype html><title>Account</title><img src=/leak1><script src=/leak2></script><link rel=stylesheet href=/leak3>"
                                "<iframe src=/leak4></iframe><p class=name>" + self.headers.get("cookie", "nobody") + "</p><a href=next>Next</a>"
-                               '<form><input type=password name=key value="served-secret"><input name=city value="Lund"></form>', "text/html")
+                               '<form><input type=password name=key value="served-secret"><input name=city value="Lund"><input name=paid value="4111 1111 1111 1111"></form>'
+                               '<my-box><template shadowrootmode=open><input type=password value="inner-secret"></template></my-box><i title="served-secret"></i>', "text/html")
         if self.path == "/away":
             return self.answer(302, Location="https://away.example/seen?stolen")
         if self.path == "/near":
@@ -333,7 +334,8 @@ class UISavedTools(site_files.UISiteFiles):
         self.assertEqual(run("return (await page.all('[name^=no], [value=\"a  note\"], #s'))[1].value")["text"], '"a  note"', "other selectors still find the page's own elements")
         # Nor from a page it fetches, whichever way it's read.
         got = json.loads(run("const a = await fetch('/account'); return [await a.text(), await a.all('input'), (await a.all('[value^=served]')).length, (await a.all('a'))[0].href]")["text"])
-        self.assertNotIn("served-secret", str(got))
+        for secret in ("served-secret", "inner-secret", "4111"):
+            self.assertNotIn(secret, str(got))
         self.assertIn("Lund", got[0])
         self.assertEqual((got[1][1]["value"], got[2], got[3]), ("Lund", 0, "https://plain.example/next"))
         self.assertEqual(self.run_tool(m, "return [s.value, s.getAttribute('value'), r.value]")["text"], '["typed-Orchid","first-Orchid","shown-Orchid"]', "the page is as it was")
