@@ -384,7 +384,9 @@ If a sign-in fails, the question stays, or comes back, at the step where it can 
 
 Once a choice is made the list is back, with any download in it.
 
-Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
+Afterwards the AI’s name is in “What’s next?” or, with a task open, in the corner of the list. For an online AI the current choice follows the name: “Otari · Quick” or “ChatGPT · Everyday”. Press it to see the choices this account offers. With the box open, a rising wedge joins the choices, with a short upright mark at the one in use. In the corner, just the words fit. The site’s permission slider stays separate.
+
+ChatGPT starts at Everyday and can offer Quick and Deep. Otari starts at Quick and can offer Deep. Show only available choices and explain when there’s just one. Each has an example in Georgia. “Which AI is it?” gives the model’s ordinary name. “Change AI” opens the choice of service. Escape closes the picker. Changing the stop keeps the task and page and applies from the next message, including after a restart.
 
 **Memory** has a line under the tasks while it's downloading or starting, or if it failed, with Try again. Once it's working the line goes away.
 

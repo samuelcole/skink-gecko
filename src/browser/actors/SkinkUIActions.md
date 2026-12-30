@@ -363,7 +363,8 @@ skink-agent asks first in a chat that recalled a memory, and refuses more than
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to an open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
-| `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
+| `chatModel` | `session` | `string` | `"<provider> · <name>"`. In the new window the name is the selected stop when available. |
+| `answerChoices` | `provider`, optional `stop` | `{provider, options, selected?, missing?, detail?}` | New window only. List the current account’s supported stops or choose one for subsequent messages. The host resolves model and effort; this cannot switch accounts or services. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
 | `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
 
@@ -520,7 +521,7 @@ is `{channel, type, text}`.
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over; optional `instead` gives a storage warning in its place (`custom` for a custom server). New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `aiLeft` | `[missing, at]` | With several tasks, the AI for new messages was signed out of. They stay on this computer; `missing` says it has no AI. `at` (`{place, server}`) is where to ask the person to sign in again, or null if Settings asks (new UI only). |
-| `modelRenewed` | `[warning]` | The automatic pick or its storage warning changed. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
+| `modelRenewed` | `[warning, choice?]` | The pick or its storage warning changed. With several tasks a stop selection gives subsequent messages a new `choice` number. Sent and waiting messages keep their old one. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memorySaveFailed` | `[]` | A message was lost to memory. New UI only. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

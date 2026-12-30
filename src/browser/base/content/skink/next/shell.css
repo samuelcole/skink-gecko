@@ -498,6 +498,93 @@
   color: var(--ink);
 }
 
+.skink-answer-choice {
+  display: block;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.skink-answer-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 4px 0;
+  border-top: 1px solid var(--line);
+  font: 14px / 20px var(--sans);
+  color: var(--ink);
+}
+
+.skink-stops {
+  display: flex;
+  justify-content: space-between;
+  position: relative;
+}
+
+.skink-wedge {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 24px;
+  pointer-events: none;
+}
+
+.skink-wedge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--tick) var(--position), var(--press) var(--position));
+  clip-path: polygon(0 92%, 100% 0, 100% 100%, 0 100%);
+}
+
+.skink-wedge[data-marked]::after {
+  content: "";
+  position: absolute;
+  left: var(--position);
+  transform: translateX(-50%);
+  width: 8px;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ink);
+  outline: 3px solid var(--type);
+}
+
+.skink-pane-root .skink-answer-options [data-stop] {
+  flex: 1;
+  min-width: 0;
+  padding: 32px 0 6px;
+  text-align: center;
+  color: var(--quiet);
+}
+
+.skink-stops [data-stop]:first-of-type { text-align: left; }
+.skink-stops [data-stop]:last-of-type { text-align: right; }
+.skink-pane-root .skink-answer-options [aria-pressed="true"] { font-weight: 600; color: var(--ink); }
+.skink-stop-example { display: block; font: 17px / 23px var(--serif); }
+.skink-answer-links { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 13px; }
+.skink-answer-links button:last-child { margin-inline-start: auto; }
+.skink-model .skink-answer-options { font-size: 13px; }
+.skink-model .skink-wedge { display: none; }
+.skink-pane-root .skink-model [data-stop] { padding-top: 0; }
+.skink-model .skink-stops { flex-wrap: wrap; gap: 8px; }
+.skink-pane-root .skink-model .skink-stops button { flex: none; }
+
+@media (min-width: 900px) {
+  :root:has(.skink-box-foot .skink-answer-options) { --open-line: min(466px, 76vh); }
+}
+
+@media (width < 900px) {
+  .skink-pane-root .skink-answer-choice button { min-height: 44px; }
+}
+
+[data-testid="add"]:has(.skink-answer-options) {
+  max-height: 90vh;
+  overflow-y: auto;
+  align-items: start;
+}
+
+/* Use the room below Go as well as below the name. */
+.skink-box-foot .skink-answer-options { margin-inline-end: -76px; }
+
 [data-testid="add"] .skink-main {
   width: 64px;
   height: 44px;
