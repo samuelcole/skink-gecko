@@ -106,6 +106,14 @@ turns. The agent marks a page step the person said yes to with
 `_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
 on the same document and target. This does not set `approved`: a step needing a
 question of its own still needs one. A popup covering the page stops the step.
+Putting the task's own front page aside permits work there after the drag ends.
+That choice neither grants permission nor makes a site's own tools available.
+
+An `agent_message_chunk` can mark its fallback text with
+`_meta.skink.needsEyes.reason` (`bot_check` or `sign_in`). This is a cue, not a
+request or a yes. The window must match the source document in this turn.
+Without a match, including on replay, the words stay. A successful point can
+also ask the person to look, without a message from the agent.
 A message that had to wait for an online AI is checked again as it's about to go:
 the agent asks `_skink/may_send`, and the host answers it itself, from the sign-in,
 and whether that AI may store what it's sent. The yes it was sent with still
@@ -134,9 +142,11 @@ question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
 if the last yes was for the same tool and input on the same document. The page
 actor's `runTool` does the running and needs no AI turn. A failure that was the
 tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
-With `skink.tasks.several` on, the host acts as if `skink.ui.siteLearning` were off:
-it does none of this, runs no saved tool, and fetches no site's guide.
-`skink.ui.siteGuides` still works there.
+With `skink.tasks.several` on, each task reads guides and learns steps from
+its own pages. The agent can ask for a note only after a task that ran alone,
+while no other task needs the AI. The host offers saved tools only to a task
+running alone. Starting another task invalidates both the offer and any yes,
+even if that task has finished by the time the page asks for the code.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.
@@ -202,10 +212,15 @@ conversation moves to one, only after a yes (see "Online models" below); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel`, `skink/items` (the to-do list), `skink/suggestions` and
-`skink/drafts` (words typed and not sent) reach the agent, each
-rebuilt from only the fields that method needs rather than whatever else
-the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
+`session/cancel`, `skink/items` (the to-do list), `skink/suggestions`,
+`skink/drafts` (words typed and not sent) and `skink/preferences` (the two
+sides of a page) reach the agent, each rebuilt from only the fields that
+method needs rather than whatever else the bundle sent. For preferences,
+the host returns just the revision and `layout.tasks` and `layout.conversation`.
+Each side has a `hidden` boolean and a `width` (a fraction between zero and
+one, or null for automatic). On a write the host merges those choices into
+the matching revision it read. Other clients’ settings never go to the window.
+A stale write requires a fresh read. This is not a page or model tool. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
 and `session/load`, `cwd` must be the configured working directory. Any
 other method is refused with a `-32601` JSON-RPC error on the `message`
@@ -314,8 +329,11 @@ other tools doesn't matter. While a web page is on show beside the chat, each
 `tools/list` reply also names it, as `_meta.skink.openPage`
 (`{host, path, title}`, the site's own words, without the address's sign-in
 part, query or fragment). The agent tells the model the person chose: the local
-one, or an online one that can search and read pages. No other page tool exists
-here: no reads, no snapshots, no clicks, no linked sites.
+one, or an online one that can search and read pages. The rest are
+`baseTools()`: reading the page (`webpane_read`, `webpane_snapshot`), pointing
+at words, acting on it (`webpane_targets`, `webpane_act`) and setting a site's
+level. Skink can read and act on a page the person put aside, and prepare a
+passage to highlight when it comes back. Its own site tools still need it on show.
 
 ## Actions
 
