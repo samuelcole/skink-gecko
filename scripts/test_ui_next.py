@@ -1785,8 +1785,11 @@ class UINext(unittest.TestCase):
     def test_video_stays_in_the_page(self):
         # Run from the Firefox tree with mach python. Its eight-second test
         # clip needs a shorter minimum than Firefox's usual 45 seconds.
+        clip = Path('toolkit/components/pictureinpicture/tests/test-video-long.mp4')
+        if not clip.is_file():
+            self.skipTest('needs the Firefox test video; run with scripts/slot.sh tool -- ./mach python')
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        shutil.copyfile('toolkit/components/pictureinpicture/tests/test-video-long.mp4', folder / 'clip.mp4')
+        shutil.copyfile(clip, folder / 'clip.mp4')
         (folder / 'index.html').write_text('''<!doctype html>
             <video controls muted autoplay loop width="480" src="clip.mp4"></video>
             <script>
@@ -1820,10 +1823,10 @@ class UINext(unittest.TestCase):
         ''', sandbox='system')  # Only chrome can inspect Firefox's closed video controls.
         self.screenshot(m, 'video-in-page')
         self.assertEqual(state, [True, 'undefined'])
-        # Firefox's video context menu and shortcut both consult this pref.
+        # Skink has neither Firefox's video menu nor its key binding. Check
+        # the switch used by nsContextMenu and PictureInPicture.onCommand.
         self.assertFalse(m.execute_script('''
-            return Services.prefs.getBoolPref('media.videocontrols.picture-in-picture.enabled') ||
-              !!document.querySelector('[command="View:PictureInPicture"], #context-video-pictureinpicture');
+            return Services.prefs.getBoolPref('media.videocontrols.picture-in-picture.enabled');
         '''))
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
