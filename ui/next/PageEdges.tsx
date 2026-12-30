@@ -14,8 +14,11 @@ type Drag = {
 /** `hold`: the hand is still on the edge. False when the page couldn't go. */
 export type PutAside = (on: boolean, hold?: boolean) => boolean;
 
-export function PageEdges({ client, active, aside, putAside, required, needsList, stop }: {
-  client: AcpClient | null; active: boolean; required: boolean; needsList: boolean; stop: (() => void) | null;
+export function PageEdges({ client, about, active, aside, putAside, required, needsList, stop }: {
+  client: AcpClient | null; active: boolean;
+  /** The task, and what it asks: a change calls a drag off. */
+  about: string;
+  required: boolean; needsList: boolean; stop: (() => void) | null;
   /** The page is out of the way, for the conversation to have its room. */
   aside: boolean;
   /** Null beside no task, where no conversation can have the room, and on a sign-in. */
@@ -81,7 +84,9 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
   }
 
   function change(side: Side, next: Choice) {
-    const edit = next.hidden === choices[side].hidden ? next : { hidden: next.hidden };
+    // Hiding or showing a side leaves its width as another window saved it.
+    const was = choices[side];
+    const edit = next.hidden === was.hidden || next.width !== was.width ? next : { hidden: next.hidden };
     changed.current = { ...changed.current, [side]: { ...changed.current[side], ...edit } };
     setChoices(old => ({ ...old, [side]: next }));
     if (next.hidden !== choices[side].hidden) {
@@ -112,7 +117,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
     return () => window.removeEventListener("resize", resize);
   }, []);
   // What a drag was for has changed under it.
-  useLayoutEffect(cancel, [active, required, needsList, !putAside]);
+  useLayoutEffect(cancel, [about, active, required, needsList, !putAside]);
   useEffect(() => () => cancel(), []);
   useEffect(() => {
     if (!drag) return;
@@ -122,11 +127,18 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
       event.stopPropagation();
       cancel();
     }
+    // Another finger's is nothing to do with it.
+    const ended = (event: Event) => {
+      if ((event as PointerEvent).pointerId === live.current?.pointer) cancel();
+    };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
+    // Let go where the edge no longer is. On the edge itself, it's over by now.
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, ended);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
+      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);
   useEffect(() => {
@@ -161,6 +173,9 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
   if (needsList) shown.tasks = { ...choices.tasks, hidden: false };
   const [left, right] = fit(width, shown);
   const wide = active && width >= 900;
+  // Hidden from the keyboard, with the hand still on it.
+  const lost = !!drag && (drag.side === "tasks" ? shown.tasks.hidden || aside : shown.conversation.hidden);
+  useLayoutEffect(() => { if (lost) cancel(); }, [lost]);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.style.setProperty("--edge-list", `${drag?.side === "tasks" ? drag.preview : left}px`);
@@ -202,6 +217,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
       <button type="button" className="edge-toggle" ref={el => { toggle.current[side] = el; }}
         aria-label={label} title={label} aria-expanded={!choice.hidden} disabled={!canHide}
         onClick={() => {
+          cancel();
           if (!tasks) put(false);
           change(side, { ...choice, hidden: !choice.hidden });
         }}>
@@ -213,6 +229,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
       {!tasks && putAside && <button type="button" className="edge-page" data-testid="page-toggle"
         aria-label={aside ? "Show the page" : "Hide the page"} title={aside ? "Show the page" : "Hide the page"} aria-expanded={!aside}
         onClick={() => {
+          cancel();
           if (!aside && choice.hidden) change(side, { ...choice, hidden: false });
           put(!aside);
         }}>
@@ -262,7 +279,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
           if (!tasks) drag.put?.(next.aside, true);
           hold({ ...drag, moved: true, preview: next.size });
         }}
-        onLostPointerCapture={cancel}
+        onLostPointerCapture={event => { if (event.pointerId === live.current?.pointer) cancel(); }}
         onPointerUp={event => {
           const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;

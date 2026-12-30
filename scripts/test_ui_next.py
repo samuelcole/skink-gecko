@@ -6273,6 +6273,158 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: pressed == ["ann"], "the button, on show again", 30)
+        # An answered question doesn't keep the conversation there.
+        self.wait(lambda: m.execute_script("return document.querySelector('.conversation .edge-toggle').disabled === false"), "the conversation can be hidden again", 10)
+
+    def test_page_aside_and_closed_while_skink_asks(self):
+        """A question doesn't outlive its page: hidden under the hand, behind
+        a sign-in, or in another task."""
+        for hidden in ("hand", "sign-in", "another task"):
+            with self.subTest(hidden):
+                self.closes_while_skink_asks(hidden)
+
+    def closes_while_skink_asks(self, hidden):
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.look(m, 1280, 800)
+        asked = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        self.run_item(m, "press ann")
+        self.wait(asked, "the question", 60)
+        self.columns_settled(m)
+        let_go = lambda: None
+        if hidden == "hand":
+            let_go = self.page_edge(m, -100, -900, drop=False)
+            self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')"), "the page to go", 5)
+        elif hidden == "sign-in":
+            m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+        else:
+            self.run_item(m, "say bob")
+        if hidden != "another task":
+            self.assertTrue(asked())
+        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.list().find(p => p.url.endsWith('/ann.html')).tab))")
+        if hidden == "sign-in":
+            m.execute_script("window.endSignIn()")
+        self.wait(lambda: self.row(m, "ann")["status"] != "Needs your answer", "the question to go with its page", 10)
+        let_go()
+        self.assertEqual(pressed, [])
+
+    def test_page_edge_and_another_task(self):
+        """Opening another task in the middle of a drag calls it off."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        now = lambda: m.execute_script(self.ASIDE)
+        dragging = lambda: m.execute_script("return document.documentElement.hasAttribute('dragging-edge')")
+        names = [f"open {site}/{name}.html" for name in "ab"]
+        for name in names:
+            self.run_item(m, name)
+            self.wait(lambda: now()["selected"], name)
+        self.columns_settled(m)
+        for side, moves, b_aside in (("conversation", (-100, -900), False), ("tasks", (40,), True)):
+            with self.subTest(side):
+                self.open_row(m, names[1])
+                self.wait(lambda: self.showing(m) == names[1][5:], "b", 5)
+                self.columns_settled(m)
+                if b_aside:
+                    self.real_click(m, "[data-testid=page-toggle]")
+                    self.wait(lambda: now()["aside"], "b's page to go", 5)
+                self.open_row(m, names[0])
+                self.wait(lambda: self.showing(m) == names[0][5:], "a", 5)
+                self.columns_settled(m)
+                let_go = self.page_edge(m, *moves, drop=False, side=side)
+                self.wait(dragging, "the drag", 5)
+                self.open_row(m, names[1])
+                self.wait(lambda: not dragging(), "the drag to be called off", 5)
+                let_go()
+                self.columns_settled(m)
+                self.assertEqual(now()["aside"], b_aside)
+                self.open_row(m, names[0])
+                self.wait(lambda: self.showing(m) == names[0][5:] and not now()["aside"], "a's page, as it was", 5)
+
+    def test_page_edge_and_the_keyboard(self):
+        """The side under the hand is hidden from the keyboard."""
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        dragging = lambda: m.execute_script("return document.documentElement.hasAttribute('dragging-edge')")
+        for button in (".tasks .edge-toggle", "[data-testid=page-toggle]"):
+            with self.subTest(button):
+                self.columns_settled(m)
+                let_go = self.page_edge(m, 40, drop=False, side="tasks")
+                self.wait(dragging, "the drag", 5)
+                # Another finger doesn't end it.
+                m.execute_script("window.dispatchEvent(new PointerEvent('pointerup', {pointerId: 99, bubbles: true}))")
+                time.sleep(0.2)
+                self.assertTrue(dragging())
+                m.execute_script("document.querySelector(arguments[0]).click()", script_args=[button])
+                self.wait(lambda: not dragging(), "the drag to be called off", 5)
+                let_go()
+                m.execute_script("document.querySelector(arguments[0]).click()", script_args=[button])
+
+    def test_page_edge_of_a_side_a_question_brought_back(self):
+        """Its new width stays, though the side was hidden."""
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        self.real_type(m, "[data-testid=composer-input]", "ask to hold two places")
+        self.real_click(m, ".conversation .edge-toggle")
+        hidden = lambda: m.execute_script("return document.documentElement.hasAttribute('talk-hidden')")
+        self.wait(hidden, "no conversation", 5)
+        m.execute_script("""
+            const box = document.querySelector('[data-testid=composer-input]');
+            box.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+        """)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')") and not hidden(), "the question")
+        self.columns_settled(m)
+        wide = lambda: m.execute_script("return Math.round(document.getElementById('conversation-root').getBoundingClientRect().width)")
+        before = wide()
+        self.page_edge(m, -60, -120)
+        self.columns_settled(m)
+        time.sleep(1.5)  # saved, and read back
+        self.assertAlmostEqual(wide(), before + 120, delta=4)
+
+    def test_reply_edge_and_back_to_page(self):
+        """Back to page works from the keyboard with the hand on the edge."""
+        m = self.start_beside_page()
+        self.look(m, 390, 800)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        if bar() == "away":
+            self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the open reply")
+        self.columns_settled(m)
+        let_go = self.page_edge(m, -40, drop=False, axis="y")
+        m.execute_script("document.querySelector('[data-testid=put-away]').click()")
+        self.wait(lambda: bar() == "away", "the bar", 5)
+        let_go()
+        time.sleep(0.5)
+        self.assertEqual(bar(), "away")
+
+    def test_reply_edge_and_a_question(self):
+        """In a narrow window, a question calls off a drag of the reply's edge."""
+        m = self.start_beside_page()
+        self.look(m, 390, 800)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        if bar() == "away":
+            self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the open reply")
+        self.columns_settled(m)
+        for _ in range(2):  # the second one of a task, too
+            self.question_calls_it_off(m, bar)
+
+    def question_calls_it_off(self, m, bar):
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Skink to be done")
+        self.columns_settled(m)
+        self.real_type(m, "[data-testid=composer-input]", "ask to hold two places")
+        let_go = self.page_edge(m, -40, -700, drop=False, axis="y")
+        self.wait(lambda: m.execute_script(self.ASIDE)["aside"], "the page to go", 5)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        self.wait(lambda: not m.execute_script(self.ASIDE)["aside"], "the page to be back", 5)
+        let_go()
+        time.sleep(0.5)
+        self.assertEqual((m.execute_script(self.ASIDE)["aside"], bar()), (False, "up"))
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the no to arrive")
 
     def test_page_aside_after_allow(self):
         """A press already allowed doesn't happen once the page is aside."""
@@ -6301,6 +6453,7 @@ class UINext(unittest.TestCase):
             return [root.hasAttribute("page-aside"), root.hasAttribute("talk-hidden"), root.hasAttribute("dragging-edge")];
         """)
         task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+        url = self.showing(m)
         put = lambda on: m.execute_script("window.skinkPaneHost.setAside(arguments[0], arguments[1])", script_args=[task, on])
         with self.subTest("the window changes size"):
             let_go = self.page_edge(m, -100, -900, drop=False)
@@ -6341,11 +6494,53 @@ class UINext(unittest.TestCase):
                 m.execute_script("window.endSignIn()")
                 self.columns_settled(m)
                 self.wait(lambda: state() == [began, False, False], "what it was before", 5)
+        put(True)
+        self.wait(lambda: state() == [True, False, False], "it to go", 5)
+        self.columns_settled(m)
+        with self.subTest("a sign-in opens as the page is pulled back"):
+            let_go = self.page_edge(m, 60, 300, drop=False)
+            self.wait(lambda: state() == [False, False, True], "the page under the hand", 5)
+            m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+            self.wait(lambda: not state()[2], "the drag to be called off", 5)
+            let_go()
+            m.execute_script("window.endSignIn()")
+            self.columns_settled(m)
+            self.wait(lambda: state() == [True, False, False], "still aside", 5)
+        put(False)
+        self.columns_settled(m)
+        with self.subTest("something about another task"):
+            let_go = self.page_edge(m, -100, -900, drop=False)
+            trying = lambda: m.execute_script("return window.skinkPaneHost.tryingAside(arguments[0])", script_args=[task])
+            self.wait(trying, "the page to be gone under the hand", 5)
+            m.execute_script("window.skinkPaneHost.setAside('another', false)")
+            self.assertTrue(trying())
+            let_go()
+            self.wait(lambda: state() == [True, False, False], "it to go", 5)
         with self.subTest("a page that failed"):
             put(True)
             self.wait(lambda: state()[0], "the page to go", 5)
             m.execute_script("const host = window.skinkPaneHost; host.close(String(host.frontOf(arguments[0]).browserId), {failed: true})", script_args=[task])
             self.wait(lambda: not state()[0], "no way back to nothing", 5)
+        with self.subTest("a page that failed as it was pulled back"):
+            m.execute_script("window.skinkPaneHost.setAside(arguments[0], false)", script_args=[task])
+            self.run_item(m, "open " + url)
+            self.wait(lambda: self.showing(m) == url, "another page")
+            task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+            put(True)
+            self.wait(lambda: state()[0], "the page to go", 5)
+            self.columns_settled(m)
+            let_go = self.page_edge(m, 60, 300, drop=False)
+            self.wait(lambda: not state()[0], "the page under the hand", 5)
+            m.execute_script("""
+                const host = window.skinkPaneHost, page = host.frontOf(arguments[0]);
+                host.expect(arguments[0], page.currentURI); // Skink may try another
+                host.close(String(page.browserId), {failed: true});
+                window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+            """, script_args=[task])
+            self.wait(lambda: state() == [True, False, False], "the conversation, not an empty place", 5)
+            let_go()
+            m.execute_script("window.skinkPaneHost.noneComing(arguments[0])", script_args=[task])
+            self.assertTrue(m.execute_script("return window.skinkPaneHost.keepsAside(arguments[0])", script_args=[task]))
 
     def test_page_aside_is_each_tasks_own(self):
         """Another task's page isn't put aside, and Skink opening a page
@@ -8789,6 +8984,24 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.passages(m)[0][1] == 'Couldn’t open the page', 'the failed reopen')
         self.assertIsNone(self.showing(m))
         self.wait(alone, 'conversation alone', timeout=3)
+
+    def test_a_passage_brings_back_a_page_that_failed_aside(self):
+        page = self.pages_server(self.woods()) + '/woods.html'
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        self.ask_scripted_calls(m, [['webpane_open', {'url': page}], ['webpane_point', {'text': self.WOODS}]], same_task=False)
+        m.execute_script("""
+            const host = window.skinkPaneHost, page = host.selected();
+            host.setAside(page.skinkTask, true);
+            host.close(String(page.browserId), {failed: true});
+        """)
+        self.wait(lambda: self.showing(m) is None, 'no page')
+        time.sleep(0.6)
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == self.WOODS, 'the passage on the page')
+        self.assertEqual((self.showing(m), m.execute_script(self.ASIDE)['aside']), (page, False))
 
     def test_a_passage_leaves_a_covered_page_alone(self):
         base = self.pages_server(self.woods())

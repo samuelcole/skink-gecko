@@ -572,9 +572,11 @@ export function connect(window) {
     const turn = turns.get(session);
     const question = turn?.question;
     if (!question) return false;
-    if (several && !answered && window.skinkPaneHost?.signingIn()) return false;
-    // The person may still let the edge go back.
-    if (!answered && window.skinkPaneHost?.tryingAside?.(session)) return false;
+    const open = question.browser === panes.get(session)?.browser;
+    if (several && !answered && open && window.skinkPaneHost?.signingIn()) return false;
+    // The person may still let the edge go back to the page it's about.
+    if (!answered && window.skinkPaneHost?.tryingAside?.(session) && question.browser && open &&
+        question.browser === window.skinkPaneHost.frontOf(session)) return false;
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
@@ -936,6 +938,7 @@ export function connect(window) {
         if (type === "closed") {
           this.browser = null;
           panes.delete(this.task);
+          stopHiddenQuestion(this.task);
           this.report();
         }
       },
@@ -1312,7 +1315,7 @@ export function connect(window) {
         return viewing !== session || (shown && shown !== original?.browser);
       };
       if (covered()) return { ok: false, reason: "cantOpen" };
-      if (window.skinkPaneHost.isAside(session)) {
+      if (window.skinkPaneHost.keepsAside(session)) {
         // They want to see it. Marked once the page has its place again.
         window.skinkPaneHost.setAside(session, false);
         await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)));

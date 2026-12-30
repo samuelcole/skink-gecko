@@ -39,6 +39,8 @@ const aside = new Map();
 const isAside = task => aside.has(task) && (front.has(task) || coming.has(task)) && !signInOf(front.get(task));
 // The task whose edge is still under the person's hand: they may yet call it off.
 let trying = null;
+// The page such a hand has brought back, for when that's called off.
+let lifted = null;
 const toShow = task => (isAside(task) ? null : front.get(task) ?? null);
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
@@ -475,18 +477,28 @@ const host = {
   // The page the person put aside, while no other page of its task is in front of it.
   asidePage: task => (isAside(task) && front.get(task) === aside.get(task) ? aside.get(task) : null),
   // Kept for a task that has no page now, too.
-  keepsAside: task => aside.has(task),
+  keepsAside: task => aside.has(now(task)),
   tryingAside: task => trying !== null && trying === task,
   // Only for something the person did. Leaves the keyboard where it is, unless
   // it was in the page. `hold`: the hand is still on the edge. Says whether the
   // page is now as asked.
   setAside(name, on, hold = false) {
     const task = now(name), page = front.get(task), tried = trying === task;
-    trying = null;
+    if (tried) trying = null;
+    const was = lifted?.task === task ? lifted.page : null;
+    if (was) lifted = null;
     // Called off or let go under a sign-in, too: that hides the choice, not undoes it.
     if (on === aside.has(task) && (!on || page)) {
       if (on && hold && !signInOf(page)) trying = task;
       else if (on && tried) host.onAside?.(task);
+      else if (!on && hold && was) lifted = { task, page: was };
+      return true;
+    }
+    // Called off once a sign-in had opened, or the page had failed: the next
+    // one to show here is aside again.
+    if (on && was && (!page || signInOf(page))) {
+      aside.set(task, was);
+      if (task === viewing) render();
       return true;
     }
     if (on && (!task || !page || signInOf(page))) return false;
@@ -494,7 +506,10 @@ const host = {
     // Whatever Skink was about to press there, nobody would see.
     if (on) host.onAside?.(task);
     if (on) aside.set(task, page);
-    else aside.delete(task);
+    else {
+      if (hold) lifted = { task, page: aside.get(task) };
+      aside.delete(task);
+    }
     if (task !== viewing) return true;
     if (on && typingIn(shown)) document.activeElement.blur();
     shown = toShow(task);
@@ -546,6 +561,8 @@ const host = {
       aside.set(task, aside.get(from));
       aside.delete(from);
     }
+    if (from !== null && trying === from) trying = task;
+    if (lifted?.task === from) lifted.task = task;
     if (coming.has(from)) {
       coming.set(task, coming.get(from));
       coming.delete(from);
@@ -690,7 +707,10 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true);
-    if (!failed && !putAway && !lastOf(b.skinkTask)) aside.delete(b.skinkTask);
+    if (!failed && !putAway && !lastOf(b.skinkTask)) {
+      aside.delete(b.skinkTask);
+      if (lifted?.task === b.skinkTask) lifted = null;
+    }
     if (shown === b) shown = toShow(viewing);
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
