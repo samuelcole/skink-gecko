@@ -267,7 +267,7 @@ Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page an
 
 ## Motion
 
-Everything that moves uses the same easing: a spring with stiffness 400 and damping 40, about 0.3 seconds. Use the curve above where a spring isn't available. Under Reduce Motion, changes are instant. A side follows your hand during a drag. Once you let go, or press a corner button, the edge eases to its place. The site takes its new width once, not on every frame. The page button eases the conversation and address into the space when the page goes aside, and reveals the page from its edge when it returns.
+Everything that moves uses the same easing: a spring with stiffness 400 and damping 40, about 0.3 seconds. Use the curve above where a spring isn't available. Under Reduce Motion, changes are instant. A side follows your hand during a drag. Past the point where it will close, the edge trails your hand a little so there is still room for a short snap. Once you let go, or press a corner button, the edge eases to its place. The site takes its new width once, not on every frame. The page button eases the conversation and address into the space when the page goes aside, and reveals the page from its edge when it returns.
 
 **The line.** Skink has one drawing: a small spiral, a single line. There's only ever one, it is Skink, and where it is tells you where Skink is.
 
