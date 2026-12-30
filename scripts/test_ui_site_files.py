@@ -73,7 +73,7 @@ class Sites(BaseHTTPRequestHandler):
             return self.answer(200, "<!doctype html><title>front</title><p>Welcome to leaving.<script>"
                                "fetch('/wait').then(() => { location.href = 'https://away.example/'; })</script>", "text/html")
         if self.path.startswith("/held"):
-            self.guided.wait(20)
+            self.guided.wait(60)
             return self.answer(200, "<!doctype html><title>Held</title><p>Open until nine.", "text/html")
         if name in ("menus", "member") and "." not in self.path:
             return self.answer(200, MENUS.format(title="Page"), "text/html",
@@ -401,6 +401,37 @@ class UISiteFiles(UIPages):
         file.write_text("damaged")
         self.clear(m, "site", "menus")
         self.wait(lambda: self.learned() == ["plain"], "the damaged file to go", timeout=15)
+
+    def test_clearing_beside_several_tasks(self):
+        """Skink learns nothing new there, but what it saved before still goes,
+        also while one task is at work and another waits for this Mac's AI, and
+        both go on."""
+        self.addCleanup(Sites.guided.set)
+        Sites.guided.clear()
+        m = self.start(several=True)
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("member", "menus", "plain"):
+            (folder / f"https-{name}.example.json").write_text(json.dumps({"version": 1, "site": f"https://{name}.example",
+                "searches": [dict(path="/search", key="q", misses=0, checkedForOthers=True)]}))
+        held = ("/held-one", "/held-two")
+        for path in held:
+            url = f"https://plain.example{path}"
+            self.run_item(m, f"TELL me about {url} CALL " + json.dumps([
+                dict(name="pages__webpane_open", arguments=dict(url=url)), dict(name="pages__webpane_read", arguments={})]))
+        asked = lambda: [path for _, path, _ in Sites.asked if path in held]
+        self.wait(lambda: asked() == ["/held-one"], "the first task to be at work", timeout=30)
+        self.wait(lambda: "Waiting for this Mac’s AI" in [row["status"] for row in self.rows(m)], "the second to wait", timeout=30)
+        self.clear(m, "site", "menus")
+        self.wait(lambda: self.learned() == ["member", "plain"], "only that site to go", timeout=5)
+        self.clear(m, "visit", "member")
+        self.clear(m, "history")
+        self.wait(lambda: self.learned() == [], "everything to go", timeout=5)
+        self.wait(lambda: not self.waiting_to_clear(m), "nothing left to clear")
+        self.assertEqual(asked(), ["/held-one"], "the first was still at work, and the second still waiting")
+        Sites.guided.set()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText.includes('Open until nine.')"),
+                  "the second to finish, after the first", timeout=40)
 
     def test_a_removed_page_waits_from_the_start(self):
         """Quitting before Firefox has answered whether other visits are left
