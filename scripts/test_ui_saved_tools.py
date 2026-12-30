@@ -33,6 +33,7 @@ saves tools. The sites are one https server on this machine, under made-up names
 
 import html
 import json
+import os
 import sys
 import time
 import unittest
@@ -108,6 +109,34 @@ class Sites(site_files.Sites):
         return self.answer(404)
 
 
+class IndexedReader(site_files.Errands):
+    """A local stand-in that uses the saved reader only if the first request offers it."""
+
+    def do_POST(self):
+        if "/oauth/" in self.path:
+            return super().do_POST()
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        messages = request['messages']
+        asked = max(i for i, message in enumerate(messages) if message['role'] == 'user')
+        task = str(messages[asked]['content'])
+        if 'You decide whether a message' in str(messages):
+            return self.stream({'content': '{"keep":true,"facts":[],"secrets":[]}'})
+        if not task.startswith('Check the lantern shop'):
+            return self.stream({'content': 'No.'})
+        results = [message['content'] for message in messages[asked:] if message['role'] == 'tool']
+        if results:
+            return self.stream({'content': str(results[-1])})
+        name = 'pages__webpane_tool_run'
+        offered = any(tool['function']['name'] == name for tool in request.get('tools') or [])
+        listed = 'https://plain.example: reserve_item(' in str(messages)
+        self.server.indexed.append((listed, offered))
+        if not (listed and offered):
+            return self.stream({'content': 'No saved reader offered.'})
+        args = dict(site='https://plain.example', name='reserve_item', input={'what': 'lamp'})
+        return self.stream({'tool_calls': [dict(index=0, id='saved-reader', type='function',
+                            function=dict(name=name, arguments=json.dumps(args)))]})
+
+
 class UISavedTools(site_files.UISiteFiles):
     def setUp(self):
         super().setUp()
@@ -160,6 +189,41 @@ class UISavedTools(site_files.UISiteFiles):
 
     def asks(self, m):
         return m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+
+    @unittest.skipUnless(os.environ.get('SKINK_REAL_AGENT'), 'needs an agent that supports the saved tool index')
+    def test_saved_reader_is_offered_before_https(self):
+        server = self.stand_in(IndexedReader)
+        server.indexed = []
+        m = super().start(authors=True, shot=False, online=True)
+        self.sign_in(m, server, 'first-key')
+        with site_files.mock.patch.object(self, 'said', super().said):
+            self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.local_sites(m)
+        self.wait_agent_ready(m)
+        self.plant(readsOnly=True, description='Read the shop display.', code="return 'Saved reader: ' + (await page.all('#out'))[0].text;")
+        for here in ('empty', 'http'):
+            with self.subTest(pane=here):
+                if m.execute_script('return !!document.querySelector("[data-testid=new-task]")'):
+                    self.real_click(m, '[data-testid=new-task]')
+                m.execute_script('const host=window.skinkPaneHost; for (const {tab} of host.list()) host.close(tab);')
+                scheme = lambda: m.execute_script('return window.skinkPaneHost.selected()?.currentURI?.scheme || "empty"')
+                self.wait(lambda: scheme() == 'empty', 'the fresh task with no page')
+                if here == 'http':
+                    m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true})', [server.api + '/models'])
+                    self.wait(lambda: scheme() == 'http', 'the non-HTTPS page')
+                n = len(server.indexed)
+                Sites.got.clear()
+                self.run_item(m, 'Check the lantern shop.')
+                self.wait(lambda: len(server.indexed) > n, 'the first model request')
+                self.assertEqual(scheme(), here, 'the page at the first model request')
+                self.assertEqual(server.indexed[n], (True, True), 'the index and run function on the first request')
+                self.assertIn('Open plain.example for the saved tool reserve_item', self.question(m))
+                self.assertFalse(Sites.got, 'nothing fetched before permission')
+                self.answer(m, True)
+                self.assertIn('Saved reader: Lantern shop.', self.said(m))
+                self.assertEqual(scheme(), 'https')
+                self.screenshot(m, f'{self._testMethodName}-{here}')
 
     def test_one_that_only_reads_runs_without_a_question(self):
         m = self.start(several=True)

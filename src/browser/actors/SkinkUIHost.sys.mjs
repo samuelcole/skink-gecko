@@ -1727,8 +1727,9 @@ export function connect(window) {
   // have run alone all the way up to the page taking the code.
   const authorsSites = turn => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) &&
     (!several || (turn && !turn.overlapped && turns.get(turn.session) === turn));
-  const runsSavedTools = session => authorsSites(turns.get(session)) && !isPrivate() &&
-    visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
+  // Advertise the capability before navigation so an indexed tool can open
+  // its site. callSavedTool still checks the document before running code.
+  const runsSavedTools = session => authorsSites(turns.get(session)) && !isPrivate();
 
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
 
