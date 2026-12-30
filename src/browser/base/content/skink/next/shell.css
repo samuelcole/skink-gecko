@@ -910,6 +910,8 @@
   /* The page went, and the tasks stay where they are. */
   :root[open][page-aside]:not([beside]) { --list-width: var(--edge-list, clamp(170px, 15vw, 216px)); }
   :root:is([pages], [page-aside]) .skink-list { margin-right: 10px; padding-right: 0; }
+  /* The open task's fill goes on over the edge's place. */
+  :root:is([pages], [page-aside]) .skink-under { --edge-place: 10px; }
   :root:is([pages], [page-aside]) .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
   :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge]) [data-testid="add"] {
     left: max(54px, var(--list-width));
@@ -1013,9 +1015,9 @@
     display: block;
     position: absolute;
     z-index: -1;
-    left: calc(100% - var(--bar, 0px));
+    left: calc(100% - var(--bar, 0px) - var(--edge-place, 0px));
     top: var(--top, var(--above-page));
-    width: calc(var(--bar, 0px) + 10px);
+    width: calc(var(--bar, 0px) + var(--edge-place, 0px) + 10px);
     height: var(--high, 10px);
     background: linear-gradient(transparent var(--from, 0px), var(--press) var(--from, 0px) var(--to, 0px), transparent var(--to, 0px));
   }
