@@ -329,17 +329,33 @@ function clickableName(acc, element, R) {
   return !said || said.includes(seenWords) ? said || seenWords : `${said}: ${seenWords}`;
 }
 
-// A long number is the same one however it's spaced. A pattern can hold
-// only so many digits, and a page can fill a field with more.
-function masker(value) {
-  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
-  return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
+const ENTITIES = { "&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "apos" };
+/** A character as itself, or as HTML, JSON or a script writes it, with the few
+ * backslashes that text quoted inside other text gets. */
+function written(char) {
+  if (char === " ") return String.raw`(?:\s|&nbsp;|\\{1,9}[nrt])+`;
+  const hex = (code, size) => code.toString(16).padStart(size, "0").replace(/[a-f]/g, a => `[${a}${a.toUpperCase()}]`);
+  const code = char.codePointAt(0), units = [...Array(char.length).keys()].map(i => String.raw`\\{1,9}u` + hex(char.charCodeAt(i), 4)).join("");
+  return String.raw`(?:\\{0,9}(?:${RegExp.escape(char)}|&(?:#0*${code}|#[xX]0*${hex(code)}|${ENTITIES[char] ?? "#"});)|${units})`;
 }
 
-/** `text` without the private values: the long ones, or those in `values`. */
+// A long number is the same one however it's spaced. A pattern can hold only
+// so much, and a page can fill a field with more.
+function masker(value) {
+  if (value.length > 1000) return value;
+  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
+  return /^\d{12,}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu")
+    : new RegExp([...value.replace(/\\+/g, "\\")].map(written).join("[\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*"), "gu");
+}
+
+/** `text` without the private values: the long ones, or those in `values`. The
+ * longest goes first, or a part of it could hide the rest. A number by itself
+ * in JSON leaves a string there, so that it's still JSON. */
 export function conceal(text, hidden, values = hidden.values) {
   const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  return [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+  return [...values].sort((a, b) => b.length - a.length).reduce((left, value) => left.replaceAll(maskers.get(value), (found, at, whole) =>
+    /^\d{6,}$/.test(found) && /[:[,]\s*$/.test(whole.slice(Math.max(0, at - 9), at)) && /^\s*[,}\]]/.test(whole.slice(at + found.length, at + found.length + 9))
+      ? '"[private]"' : "[private]"), text);
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
@@ -537,7 +553,9 @@ function secretsOf(document) {
   return hidden;
 }
 const holdsSecret = (value, hidden) => hidden.all.has(plain(value)) ||
-  (hidden.values.size > 0 && conceal(value, hidden) !== plain(value));
+  conceal(value, hidden) !== value;
+// Which one is chosen shows if only that one is left out.
+const secretChoice = el => el.localName === "option" && secretField(el.closest("select"));
 
 /** The elements a tool's selector names. A selector can ask how an attribute
  * begins, or whether a field is filled in, so when there's a secret it's put to
@@ -551,7 +569,7 @@ function matching(document, selector, hidden) {
     copies = [...from.querySelectorAll("*")];
     copies.forEach((el, i) => {
       if (secretField(real[i]) || (FIELDS.has(el.localName) && holdsSecret(real[i].value ?? "", hidden))) el.value = "";
-      for (const { name, value } of [...el.attributes]) if (holdsSecret(value, hidden)) el.removeAttribute(name);
+      for (const { name, value } of [...el.attributes]) if (secretChoice(real[i]) || holdsSecret(value, hidden)) el.removeAttribute(name);
     });
   }
   let found;
@@ -573,8 +591,12 @@ function emptied(document, known) {
   const trees = [document];
   for (const tree of trees) {
     for (const template of tree.querySelectorAll("template")) trees.push(template.content);
-    for (const el of tree.querySelectorAll("input,textarea")) {
-      const first = plain(el.defaultValue);
+    for (const el of tree.querySelectorAll("input,textarea,select")) {
+      if (el.localName === "select" && secretField(el) && el.options.length) {
+        had = true;
+        el.replaceChildren();
+      }
+      const first = plain(el.defaultValue ?? "");
       if (!first || !(secretField(el) || cardNumber(first))) continue;
       had = true;
       known.add(first);
@@ -583,17 +605,6 @@ function emptied(document, known) {
     }
   }
   return had;
-}
-
-/** A page as it was sent, without `hidden`, also as HTML or JSON writes it. */
-function concealSource(text, hidden) {
-  const forms = [...hidden.values].flatMap(value => {
-    const html = value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    return [value, html, html.replaceAll('"', "&quot;"), html.replaceAll('"', "&quot;").replaceAll("'", "&#39;"), JSON.stringify(value).slice(1, -1)];
-  });
-  // The longest first, or a part of one could hide the rest of another.
-  const values = new Set(forms.sort((a, b) => b.length - a.length));
-  return conceal(text, { values, all: values });
 }
 
 /**
@@ -630,7 +641,7 @@ export function giveReading(win, box, global, refuse) {
     if (!Number.isInteger(id) || id < 0 || id >= read.length) throw new Error("There's no such page.");
     if (reading > MAX_READING_MS) throw new Error("This run has read for too long. Ask for less.");
     const from = read[id];
-    if (!from.document && (parsed || /<(input|textarea)/i.test(from.text))) {
+    if (!from.document && (parsed || /<(input|textarea|select)/i.test(from.text))) {
       from.document = parse(from.text);
       if (emptied(from.document, known)) from.text = from.document.documentElement.outerHTML;
     }
@@ -649,7 +660,7 @@ export function giveReading(win, box, global, refuse) {
     const found = [];
     let size = 0;
     for (const el of matching(from.document, String(selector), hidden)) {
-      if (from.live && ["script", "style"].includes(el.localName)) continue;
+      if (secretChoice(el) || (from.live && ["script", "style"].includes(el.localName))) continue;
       if (found.length === MAX_ELEMENTS) break;
       const secret = secretField(el);
       const words = secret ? "" : (from.live ? el.innerText : el.textContent) ?? el.textContent ?? "";
@@ -671,7 +682,7 @@ export function giveReading(win, box, global, refuse) {
   function text({ id }) {
     const from = wanted(id);
     const hidden = secrets();
-    return short(from.live ? conceal(document.body?.innerText ?? "", hidden) : concealSource(from.text, hidden));
+    return short(conceal(from.live ? document.body?.innerText ?? "" : from.text, hidden));
   }
 
   // A page that starts to go elsewhere ends what it was getting, before it's

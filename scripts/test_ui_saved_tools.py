@@ -56,7 +56,7 @@ def tool(**more):
             "inputSchema": {"type": "object", "properties": {"what": {"type": "string"}, "count": {"type": "integer"}}}, **more}
 
 
-SECRET = 'p&ss "Tulip" <1>'  # which HTML and JSON each write another way
+SECRET = 'p&ss/"Tülip" <1>'  # which HTML and JSON each write another way
 
 
 class Sites(site_files.Sites):
@@ -85,9 +85,11 @@ class Sites(site_files.Sites):
         if self.path == "/near":
             return self.answer(302, Location="/seen")
         if self.path == "/keys.json": # what the page's own script fills its fields from
-            return self.answer(200, json.dumps({"key": "typed-Orchid", "odd": SECRET, "city": "Lund"}), "application/json")
+            # As Go and Rails, PHP, and most others write them.
+            odd = json.dumps(SECRET).replace("&", "\\u0026").replace("/", "\\/")
+            return self.answer(200, '{"key": "typed-Orchid", "odd": %s, "card": 4111111111111111,\n"city": "Lund"}' % odd, "application/json")
         if self.path == "/keys":
-            return self.answer(200, "<!doctype html><p id=odd>" + html.escape(SECRET) + "</p><script>s.value = 'typed-Orchid'</script><b data-key=typed-Orchid>Lund</b>", "text/html")
+            return self.answer(200, "<!doctype html><p id=odd>" + html.escape(SECRET) + "</p><script>s.value = 'typed-Orchid'; odd.value = " + json.dumps(SECRET) + "</script><b data-key=typed-Orchid>Lund</b><select autocomplete=cc-exp-month><option>01<option selected>03</select>", "text/html")
         if self.path == "/data.json":
             return self.answer(200, '{"stock": 7}', "application/json")
         if self.path == "/seen":
@@ -358,9 +360,16 @@ class UISavedTools(site_files.UISiteFiles):
         got = run("""const a = await fetch('/keys.json'), b = await fetch('/keys');
             return [await a.json(), await b.text(), await b.all('b,p,script'), (await b.all('[data-key^=typed]')).length]""")
         print(got)
-        for secret in ("Orchid", "Tulip"):
+        for secret in ("Orchid", "lip", "4111", "selected"):
             self.assertNotIn(secret, got["text"])
-        self.assertEqual(json.loads(got["text"])[0]["city"], "Lund")
+        self.assertEqual(json.loads(got["text"])[0], {"key": "[private]", "odd": "[private]", "card": "[private]", "city": "Lund"})
+        self.assertEqual(json.loads(run("return (await (await fetch('/keys.json')).text()).split('\\n').length")["text"]), 2, "line breaks stay")
+        # Nor from the open page's own attributes and texts, or by what's missing.
+        self.run_tool(m, "const secret = " + json.dumps(SECRET) + """; echo.dataset.state = JSON.stringify({key: secret}); echo.textContent = 'You typed ' + secret + '-more';
+            f.insertAdjacentHTML('beforeend', '<input type=password id=longer><select id=month autocomplete=cc-exp-month><option value=01>01<option value=03 selected>03</select>'); longer.value = secret + '-more';""")
+        got = json.loads(run("return [(await page.all('#echo'))[0], await page.all('option'), (await page.all('select:has([selected]), select:has([value=\"03\"])')).length]")["text"])
+        print(got)
+        self.assertEqual((got[0]["text"], "data-state" in got[0]["attributes"], got[1], got[2]), ("You typed [private]", False, [], 0))
         # Also once the field is empty again, in the same run.
         self.assertEqual(json.loads(run("await page.text(); await fetch('/seen'); return (await (await fetch('/keys.json')).json()).key")["text"]), "[private]")
         # Nor from a page it fetches, whichever way it's read.
