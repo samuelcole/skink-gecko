@@ -44,6 +44,12 @@ function Install {
   $version = (Get-Item "$app\skink.exe").VersionInfo
   Check 'the app executable is named Skink' ($version.FileDescription -eq 'Skink' -and $version.ProductName -eq 'Skink')
   Check 'the uninstaller is named Skink' ((Get-Item "$app\uninstall\helper.exe").VersionInfo.FileDescription -eq 'Skink Helper')
+  # Firefox uses these file versions to decide whether its children prefer System32.
+  foreach ($dll in "$env:SystemRoot\System32\msvcp140.dll", "$app\msvcp140.dll") {
+    $file = Get-Item -LiteralPath $dll -ErrorAction SilentlyContinue
+    if ($file) { Write-Output "$dll version: $($file.VersionInfo.FileVersion)" }
+    else { Write-Output "$dll version: absent" }
+  }
   Check 'the agent runs' ((& "$app\bin\skink-agent.exe" --version) -eq 'skink-agent 0.2.0')
   $entries = @(Uninstallers)
   Check 'Installed apps lists Skink once' ($entries.Count -eq 1 -and $entries[0].DisplayName -match '^Skink \(')
