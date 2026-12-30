@@ -3259,6 +3259,18 @@
       }
     }
 
+    /* Room for a finger, over the page: a press there puts Skink away anyway. */
+    @media (pointer: coarse) {
+      &:not([page-aside]) .skink-fold [role="separator"] {
+        inset-block-start: -38px;
+        height: 44px;
+
+        &::after {
+          inset-block-start: 40px;
+        }
+      }
+    }
+
     &[page-aside] .skink-conversation {
       position: relative;
       padding-block-start: 12px;
