@@ -6107,6 +6107,242 @@ class UINext(unittest.TestCase):
             mouse('mouseup', 263, count)
         self.wait(lambda: widths() == initial, 'double click and Enter restore automatic widths')
 
+    ASIDE = """
+        const root = document.documentElement, host = window.skinkPaneHost;
+        const page = [...document.querySelectorAll('#panes > browser')].find(b => b.style.visibility === 'visible' && b.checkVisibility());
+        const talk = document.querySelector('[data-testid=composer]').getBoundingClientRect();
+        const list = document.querySelector('.skink-list').getBoundingClientRect();
+        return {aside: root.hasAttribute('page-aside'), page: page ? Math.round(page.getBoundingClientRect().width) : 0,
+                talk: Math.round(talk.width), talkHidden: talk.width === 0, list: Math.round(list.width),
+                open: document.querySelector('[data-testid=page-toggle]')?.getAttribute('aria-expanded'),
+                panes: host.list().length, selected: !!host.selected()};
+    """
+
+    def page_edge(self, m, *moves, drop=True, side="conversation", axis="x"):
+        """Really drags an edge: each move is how far the hand is from where it began."""
+        at = m.execute_script("""
+            const r = document.querySelector(arguments[0]).getBoundingClientRect();
+            return [r.left + r.width / 2, arguments[1] === 'x' ? 300 : r.top + r.height / 2];
+        """, script_args=[".skink-fold [role=separator]" if axis == "y" else f".skink-edge.{side} [role=separator]", axis])
+        def mouse(event, by):
+            x, y = (at[0] + by, at[1]) if axis == "x" else (at[0], at[1] + by)
+            m.execute_script("window.synthesizeMouseEvent(arguments[0], arguments[1], arguments[2], {button: 0, clickCount: 1}, {});",
+                             script_args=[event, x, y])
+        mouse("mousemove", 0)
+        mouse("mousedown", 0)
+        last = 0
+        for last in moves:
+            mouse("mousemove", last)
+            time.sleep(0.05)
+        if drop:
+            mouse("mouseup", last)
+        return lambda: mouse("mouseup", last)
+
+    def edge_key(self, m, name, repeat=False):
+        m.execute_script("""
+            const edge = document.querySelector('.skink-edge.conversation [role=separator]');
+            edge.focus();
+            edge.dispatchEvent(new KeyboardEvent('keydown', {key: arguments[0], repeat: arguments[1], bubbles: true, cancelable: true}));
+        """, script_args=[name, repeat])
+        self.columns_settled(m)
+
+    def test_page_aside(self):
+        """Making the conversation big enough puts the page aside: it stays
+        loaded, with what was typed in it, and comes back as wide as it was."""
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        now = lambda: m.execute_script(self.ASIDE)
+        aside = lambda yes: (self.wait(lambda: now()["aside"] is yes, f"page aside: {yes}", 5), self.columns_settled(m), time.sleep(0.4))
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, "document.querySelector('textarea').focus(); document.execCommand('insertText', false, 'my words')")
+        before = now()
+        self.assertEqual((before["aside"], before["open"]), (False, "true"))
+        self.screenshot(m, "aside-1-before")
+
+        # It gives less and less at the page's smallest, and goes back there.
+        room = before["page"]
+        drop = self.page_edge(m, -(room - 440), -(room - 300), drop=False)
+        self.assertFalse(now()["aside"])
+        self.screenshot(m, "aside-2-resisting")
+        drop()
+        time.sleep(0.5)
+        self.assertAlmostEqual(now()["page"], 440, delta=1)
+        self.assertFalse(now()["aside"])
+        self.edge_key(m, "Enter")  # the automatic width again
+        self.wait(lambda: now()["page"] == room, "the automatic width")
+
+        # Escape calls it off, also once the page has gone.
+        drop = self.page_edge(m, -200, -(room - 100), drop=False)
+        aside(True)
+        m.execute_script(
+            "window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+        aside(False)
+        drop()
+        time.sleep(0.3)
+        self.assertEqual(now(), before)
+
+        self.page_edge(m, -200, -(room - 100))
+        aside(True)
+        gone = now()
+        self.assertEqual((gone["page"], gone["panes"], gone["selected"], gone["open"]), (0, 1, False, "false"))
+        self.assertAlmostEqual(gone["list"], before["list"], delta=1)
+        self.assertGreater(gone["talk"], 700)
+        self.assertEqual(m.execute_script("return document.querySelector('.skink-edge.conversation [role=separator]').getAttribute('aria-valuetext')"), "page hidden")
+        self.screenshot(m, "aside-3-gone")
+
+        # A click on what's left of the edge. A second one, as in a double
+        # click, doesn't reset the width.
+        self.page_edge(m)
+        aside(False)
+        self.assertEqual(now(), before)
+        self.assertEqual(self.ui_in_pane(m, tab, "return document.querySelector('textarea').value"), "my words")
+        # The page icon, both ways.
+        self.real_click(m, "[data-testid=page-toggle]")
+        aside(True)
+        self.real_click(m, "[data-testid=page-toggle]")
+        aside(False)
+        self.assertEqual(now(), before)
+        # Pulled back out.
+        self.real_click(m, "[data-testid=page-toggle]")
+        aside(True)
+        self.page_edge(m, 20)
+        time.sleep(0.4)
+        self.assertTrue(now()["aside"], "a small pull isn't enough")
+        self.page_edge(m, 30, 90)
+        aside(False)
+        self.assertEqual(now(), before)
+
+        # The keyboard: a key held down stops at the limit, one more press goes past it.
+        self.edge_key(m, "End")
+        self.edge_key(m, "ArrowLeft", repeat=True)
+        self.assertEqual((now()["aside"], now()["page"]), (False, 440))
+        self.edge_key(m, "ArrowLeft")
+        aside(True)
+        self.assertTrue(m.execute_script("return document.activeElement.matches('.conversation [role=separator]')"))
+        self.edge_key(m, "ArrowRight")
+        aside(False)
+        self.assertEqual(now()["page"], 440, "the width it had")
+        self.edge_key(m, "Enter")
+
+    def test_page_aside_and_a_hidden_conversation(self):
+        """The page and the conversation are never both away."""
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        now = lambda: m.execute_script(self.ASIDE)
+        state = lambda aside, hidden: (self.wait(lambda: (now()["aside"], now()["talkHidden"]) == (aside, hidden), f"aside {aside}, conversation hidden {hidden}", 5),
+                                       self.columns_settled(m))
+        self.real_click(m, "[data-testid=page-toggle]")
+        state(True, False)
+        self.real_click(m, ".conversation .edge-toggle")
+        state(False, True)
+        self.real_click(m, "[data-testid=page-toggle]")
+        state(True, False)
+        self.real_click(m, "[data-testid=page-toggle]")
+        state(False, False)
+        # Nothing is under anything else, with everything away that can be.
+        self.real_click(m, ".tasks .edge-toggle")
+        for width in (900, 1280):
+            self.look(m, width, 800)
+            for aside in (True, False):
+                self.real_click(m, "[data-testid=page-toggle]")
+                state(aside, False)
+                self.screenshot(m, f"aside-icons-{width}-{aside}")
+                self.assertEqual(m.execute_script("""
+                    const parts = [...document.querySelectorAll('.edge-toggle, [data-testid=page-toggle], [data-testid=add]')].map(e => e.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+                    return parts.length === 4 && parts.every((r, i) => !i || r.left >= parts[i - 1].right) && parts.at(-1).right <= innerWidth;
+                """), True, (width, aside))
+
+    def test_page_aside_is_each_tasks_own(self):
+        """Another task's page isn't put aside, and Skink opening a page
+        doesn't bring one back. A link the person clicks does."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        now = lambda: m.execute_script(self.ASIDE)
+        at = lambda: m.execute_script("return window.skinkPaneHost.list().map(p => p.url)")
+        self.look(m, 1280, 800)
+        self.run_item(m, f"open {site}/a.html")
+        self.wait(lambda: now()["selected"], "the first page")
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=page-toggle]")
+        self.wait(lambda: now()["aside"], "it to go", 5)
+        self.run_item(m, f"open {site}/b.html")
+        self.wait(lambda: now()["selected"], "the second page")
+        self.assertFalse(now()["aside"])
+        self.columns_settled(m)
+        self.open_row(m, f"open {site}/a.html")
+        self.wait(lambda: now()["aside"] and not now()["selected"], "the first still aside", 5)
+        self.columns_settled(m)
+        self.real_type(m, "[data-testid=composer-input]", f"open {site}/b.html?again" + Keys.ENTER)
+        self.wait(lambda: f"{site}/b.html?again" in at(), "Skink to go to another page there")
+        time.sleep(1)
+        self.assertEqual((now()["aside"], now()["page"]), (True, 0), "the page came back by itself")
+        self.assertIsNone(m.execute_script("return window.skinkPaneHost.address()"))
+        self.open_row(m, f"open {site}/b.html")
+        self.wait(lambda: now()["selected"] and not now()["aside"], "the second page as it was", 5)
+
+    def test_page_aside_comes_back_for_a_quotation(self):
+        """Pressing a quotation shows its place on the page."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        page = self.pages_server(self.woods()) + "/woods.html"
+        self.ask_scripted_calls(m, [["webpane_open", {"url": page}], ["webpane_point", {"text": self.WOODS}]], same_task=False)
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=page-toggle]")
+        self.wait(lambda: m.execute_script(self.ASIDE)["aside"], "it to go", 5)
+        self.columns_settled(m)
+        self.screenshot(m, "aside-with-a-quotation")
+        self.click_passage(m)
+        self.wait(lambda: self.marked(m) == self.WOODS, "the passage to be marked")
+        self.assertFalse(m.execute_script(self.ASIDE)["aside"])
+
+    def test_page_aside_when_narrow(self):
+        """The same edge, on its side: up past the limit and the reply has the
+        window, down and it's the bar under the page."""
+        m = self.start_beside_page()
+        self.look(m, 390, 800)
+        now = lambda: m.execute_script(self.ASIDE)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar ?? null")
+        self.wait(lambda: bar() == "up", "the open reply")
+        time.sleep(0.5)
+        self.screenshot(m, "aside-narrow-1")
+        self.page_edge(m, -20, drop=True, axis="y")
+        time.sleep(0.5)
+        self.assertEqual((bar(), now()["aside"]), ("up", False))
+        self.page_edge(m, -100, -700, axis="y")
+        self.wait(lambda: now()["aside"] and bar() is None, "the reply to have the window", 5)
+        time.sleep(0.4)
+        self.assertEqual(now()["page"], 0)
+        self.screenshot(m, "aside-narrow-2")
+        self.page_edge(m, 30, 120, axis="y")
+        self.wait(lambda: not now()["aside"] and bar() == "up", "the page over the reply", 5)
+        time.sleep(0.5)
+        self.page_edge(m, 100, 700, axis="y")
+        self.wait(lambda: bar() == "away", "the bar", 5)
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the reply again")
+        time.sleep(0.5)
+        for name, repeat, wanted in (("ArrowUp", True, (False, "up")), ("ArrowUp", False, (True, None)), ("ArrowDown", False, (False, "up")), ("ArrowDown", False, (False, "away"))):
+            m.execute_script("""
+                const edge = document.querySelector('.skink-fold [role=separator]');
+                edge.focus();
+                for (let i = arguments[1] ? 60 : 1; i; i--) edge.dispatchEvent(new KeyboardEvent('keydown', {key: arguments[0], repeat: arguments[1], bubbles: true, cancelable: true}));
+            """, script_args=[name, repeat])
+            self.wait(lambda: (now()["aside"], bar()) == wanted, f"{name} {repeat}", 5)
+            time.sleep(0.4)
+        # And with today's words.
+        self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the reply once more")
+        time.sleep(0.5)
+        self.page_edge(m, -100, -700, axis="y")
+        self.wait(lambda: now()["aside"], "aside again", 5)
+        time.sleep(0.4)
+        self.real_click(m, "[data-testid=put-away]")
+        self.wait(lambda: not now()["aside"] and bar() == "away", "the page with the bar", 5)
+
     def test_side_columns_depend_only_on_window_width(self):
         """With a page, the list's and the conversation's own widths follow the
         window's width alone, and are unchanged at the window's own default
