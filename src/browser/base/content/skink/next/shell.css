@@ -747,7 +747,8 @@
 }
 
 .skink-pane-root .skink-page-back:focus-visible {
-  outline-offset: -3px;
+  /* The 2px ring draws outside its offset, so its outer edge is 3px in. */
+  outline-offset: -5px;
 }
 
 :root[pages] [data-testid="add"]:has(.skink-page-back) {
