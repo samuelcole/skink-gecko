@@ -1,5 +1,5 @@
 # Run only on a disposable GitHub-hosted Windows runner.
-param([string]$ProbeRoot, [string]$ExpectedSid)
+param([string]$ProbeRoot, [string]$ExpectedSid, [switch]$PowerShellProbe)
 $ErrorActionPreference = 'Stop'
 
 if ($ProbeRoot) {
@@ -22,6 +22,13 @@ if ($ProbeRoot) {
             throw 'The standard-user profile is not loaded or its Skink data is not fresh'
         }
         $checks.freshProfile = $true
+        if ($PowerShellProbe) {
+            $checks.stage = 'run standalone PowerShell probe'
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive `
+                -File "$ProbeRoot\probe-windows-agent.ps1" | Set-Content -LiteralPath "$ProbeRoot\results\standalone.json" -Encoding UTF8
+            $code = $LASTEXITCODE
+            $checks.probeExit = $code
+        } else {
         $checks.stage = 'import Marionette as standard user'
         $python = Get-Content -LiteralPath "$ProbeRoot\python.txt" -Raw
         $checks.moduleReadable = Test-Path -LiteralPath "$ProbeRoot\deps\marionette_driver\marionette.py" -PathType Leaf
@@ -33,6 +40,7 @@ if ($ProbeRoot) {
         & $python -I "$ProbeRoot\check-windows-startup.py" $homeDir $local $roaming "$ProbeRoot\results"
         $code = $LASTEXITCODE
         $checks.probeExit = $code
+        }
         $checks.stage = 'browser probes returned'
     } finally {
         $checks | ConvertTo-Json | Set-Content -LiteralPath "$ProbeRoot\results\standard-user.json" -Encoding UTF8
@@ -58,15 +66,20 @@ try {
     $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
     if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
 
-    $harness.stage = 'stage Marionette dependencies'
+    $harness.stage = 'stage probe files'
     $root = Join-Path $env:PUBLIC ('SkinkCheck-' + [guid]::NewGuid().ToString('N'))
     $results = Join-Path $root 'results'
     New-Item -ItemType Directory -Path $results -Force | Out-Null
-    Copy-Item "$PSScriptRoot\check-windows-startup.ps1", "$PSScriptRoot\check-windows-startup.py" -Destination $root
-    $python = (Get-Command python.exe).Source
-    Set-Content -LiteralPath "$root\python.txt" -Value $python -NoNewline
-    & $python -m pip install --quiet --target "$root\deps" marionette_driver==3.8.0
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install the Marionette client' }
+    Copy-Item "$PSScriptRoot\check-windows-startup.ps1" -Destination $root
+    if ($PowerShellProbe) {
+        Copy-Item "$PSScriptRoot\probe-windows-agent.ps1" -Destination $root
+    } else {
+        Copy-Item "$PSScriptRoot\check-windows-startup.py" -Destination $root
+        $python = (Get-Command python.exe).Source
+        Set-Content -LiteralPath "$root\python.txt" -Value $python -NoNewline
+        & $python -m pip install --quiet --target "$root\deps" marionette_driver==3.8.0
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install the Marionette client' }
+    }
 
     $harness.stage = 'create standard user and grant read access'
     $name = 'SkinkProbe' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -82,6 +95,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant write access to the probe results' }
     $credential = [pscredential]::new("$env:COMPUTERNAME\$name", $password)
     $argv = '-NoLogo -NoProfile -NonInteractive -File "{0}\check-windows-startup.ps1" -ProbeRoot "{0}" -ExpectedSid {1}' -f $root, $user.SID.Value
+    if ($PowerShellProbe) { $argv += ' -PowerShellProbe' }
     $harness.stage = 'start standard-user process'
     $probe = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
         -ArgumentList $argv -Credential $credential -LoadUserProfile -WorkingDirectory $root -PassThru
@@ -97,7 +111,7 @@ try {
 } finally {
     $harness | ConvertTo-Json | Set-Content -LiteralPath "$output\harness.json" -Encoding UTF8
     if ($results) {
-        foreach ($file in 'standard-user.json','cold.json','instrumented.json') {
+        foreach ($file in 'standard-user.json','cold.json','instrumented.json','standalone.json') {
             $receipt = Join-Path $results $file
             if (Test-Path -LiteralPath $receipt -PathType Leaf) { Copy-Item -LiteralPath $receipt -Destination $output }
         }
