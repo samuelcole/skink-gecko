@@ -2,6 +2,8 @@ name: Diagnose Windows preview startup
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['sam/skk-815-windows-check']
 
 permissions:
   contents: read
