@@ -1,6 +1,6 @@
 # Diagnose the installed Windows preview without using a Skink account or store.
 [CmdletBinding()]
-param([string]$App = "$env:ProgramFiles\Skink Gecko\skink.exe")
+param([string]$App = "$env:ProgramFiles\Skink Gecko\skink.exe", [switch]$CheckStdio)
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $id = 0
@@ -189,7 +189,15 @@ user_pref("toolkit.crashreporter.enabled", false);
         foreach ($key in 'TEMP','TMP') { [Environment]::SetEnvironmentVariable($key, $root, 'Process') }
         $argv = '--marionette --profile "{0}" --no-remote --wait-for-browser -browser about:blank' -f $profile
         $App = (Resolve-Path -LiteralPath $App).Path
-        $browser = Start-Process -FilePath $App -ArgumentList $argv -WorkingDirectory (Split-Path -Parent $App) -PassThru
+        if ($CheckStdio) {
+            # Use ShellExecuteEx, not a console launch with redirected handles.
+            $start = [Diagnostics.ProcessStartInfo]::new($App, $argv)
+            $start.UseShellExecute = $true
+            $start.WorkingDirectory = Split-Path -Parent $App
+            $browser = [Diagnostics.Process]::Start($start)
+        } else {
+            $browser = Start-Process -FilePath $App -ArgumentList $argv -WorkingDirectory (Split-Path -Parent $App) -PassThru
+        }
         $null = $browser.Handle
     } finally {
         foreach ($key in $names) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
@@ -235,6 +243,7 @@ user_pref("toolkit.crashreporter.enabled", false);
     } while (-not $selected -and [DateTime]::UtcNow -lt $deadline)
     if (-not $selected) { throw 'No browser chrome window appeared' }
     $stage = 'agent probe'
+    if ($CheckStdio) { $javascript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'check-windows-stdio.js')) }
     $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$javascript; args=@($store)}
     $report.result = $answer.value
     $stage = 'completed'
@@ -265,6 +274,8 @@ user_pref("toolkit.crashreporter.enabled", false);
     }
 }
 ConvertTo-Json -InputObject $report -Depth 8
-if ($stage -ne 'completed' -or -not $report.cleaned -or -not $report.result.ready -or
-    $report.result.initialize -ne 'ok' -or $report.result.exitCode -ne 0) { exit 1 }
+if ($stage -ne 'completed' -or -not $report.cleaned) { exit 1 }
+if ($CheckStdio) {
+    if ($report.result.failure -or $report.result.absent.phase -ne 'ready' -or $report.result.nul.phase -ne 'ready' -or $report.result.shell.phase -ne 'ready') { exit 1 }
+} elseif (-not $report.result.ready -or $report.result.initialize -ne 'ok' -or $report.result.exitCode -ne 0) { exit 1 }
 exit 0

@@ -25,7 +25,7 @@ if ($ProbeRoot) {
         if ($PowerShellProbe) {
             $checks.stage = 'run standalone PowerShell probe'
             & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive `
-                -File "$ProbeRoot\probe-windows-agent.ps1" | Set-Content -LiteralPath "$ProbeRoot\results\standalone.json" -Encoding UTF8
+                -File "$ProbeRoot\probe-windows-agent.ps1" -CheckStdio | Set-Content -LiteralPath "$ProbeRoot\results\standalone.json" -Encoding UTF8
             $code = $LASTEXITCODE
             $checks.probeExit = $code
         } else {
@@ -72,7 +72,7 @@ try {
     New-Item -ItemType Directory -Path $results -Force | Out-Null
     Copy-Item "$PSScriptRoot\check-windows-startup.ps1" -Destination $root
     if ($PowerShellProbe) {
-        Copy-Item "$PSScriptRoot\probe-windows-agent.ps1" -Destination $root
+        Copy-Item "$PSScriptRoot\probe-windows-agent.ps1", "$PSScriptRoot\check-windows-stdio.js" -Destination $root
     } else {
         Copy-Item "$PSScriptRoot\check-windows-startup.py" -Destination $root
         $python = (Get-Command python.exe).Source
