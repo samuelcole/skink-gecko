@@ -961,8 +961,8 @@
   }
   :root[dragging-edge] #panes > browser { pointer-events: none; }
   :root[dragging-edge] { cursor: col-resize; user-select: none; }
-  :root[dragging-edge] #conversation-root > .skink-pane-root { min-width: 220px; }
-  :root[dragging-edge]:not([page-aside]) .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
+  :root[dragging-edge]:not([talk-travel]) #conversation-root > .skink-pane-root { min-width: 220px; }
+  :root[dragging-edge]:not([page-aside], [list-travel]) .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
 }
 
 .skink-pane-root .skink-new:hover {

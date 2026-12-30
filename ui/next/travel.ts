@@ -379,7 +379,7 @@ export function columnsTravel(pageButton = false): () => void {
   const rows = list && snapshotRows(list);
   const page = document.getElementById("panes");
   const words = at("transcript");
-  const wordsLeft = words?.getBoundingClientRect().left;
+  const wordsBefore = words?.getBoundingClientRect();
   const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
     const { left, bottom, width } = box.getBoundingClientRect();
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
@@ -389,19 +389,22 @@ export function columnsTravel(pageButton = false): () => void {
     // One that was still on its way goes on from where it was drawn.
     columnsMoving.forEach(move => move.cancel());
     stay();
+    const options = pageButton ? { ...MOVE, id: "skink-edge-travel" } : MOVE;
     columnsMoving = boxes.map(({ box, left, bottom, width, start }) => {
       const to = box.getBoundingClientRect();
+      // A side that was hidden doesn't have a position to come from.
+      if (pageButton && !width) return box.animate([{ opacity: 0 }, { opacity: 1 }], options);
       return box.animate([
         { width: `${width}px`, translate: `${left - to.left}px ${bottom - to.bottom}px`, paddingInlineStart: start },
         { width: `${to.width}px`, translate: "0 0", paddingInlineStart: getComputedStyle(box).paddingInlineStart },
-      ], MOVE);
+      ], options);
     });
     if (pageButton) {
-      const options = { ...MOVE, id: "skink-edge-travel" };
-      if (words && wordsLeft !== undefined) {
-        columnsMoving.push(words.animate([
-          { translate: `${wordsLeft - words.getBoundingClientRect().left}px 0` }, { translate: "0 0" },
-        ], options));
+      if (words) {
+        const frames = wordsBefore?.width ? [
+          { translate: `${wordsBefore.left - words.getBoundingClientRect().left}px 0` }, { translate: "0 0" },
+        ] : [{ opacity: 0 }, { opacity: 1 }];
+        columnsMoving.push(words.animate(frames, options));
       }
       if (page && !document.documentElement.hasAttribute("page-aside")) {
         columnsMoving.push(page.animate([

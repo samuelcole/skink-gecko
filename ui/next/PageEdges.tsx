@@ -10,6 +10,8 @@ type Drag = {
   began: boolean;
   /** Whether this is the handle of a hidden side, rather than a resize. */
   hidden: boolean;
+  /** The inert drawing of a side that was still closing when grabbed. */
+  drawing?: string;
   /** For the task it began on. */
   put: PutAside | null;
 };
@@ -37,8 +39,8 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   const edgeMotion = useRef<Animation | null>(null);
   const layout = useRef<{ wide: boolean; width: number; about: string; left: number; right: number;
     tasksHidden: boolean; talkHidden: boolean; drag: Drag | null } | null>(null);
-  // When a click brought the page back: the second of a double click isn't for the width.
-  const returned = useRef(-Infinity);
+  // A click that brought a side or the page back isn't a click to reset width.
+  const returned = useRef<Partial<Record<Side, number>>>({});
   const live = useRef<Drag | null>(null); // the drag as events see it, between renders
   const toggle = useRef<Partial<Record<Side, HTMLButtonElement | null>>>({});
   useEffect(() => {
@@ -187,12 +189,18 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     layout.current = next;
     const previousMove = edgeMotion.current;
     const samePlace = wide && before?.wide && before.width === width && before.about === about;
-    const settles = samePlace && !drag && (before.tasksHidden !== tasksHidden || before.talkHidden !== talkHidden || before.drag?.moved);
+    const settles = samePlace && !drag && (before.tasksHidden !== tasksHidden || before.talkHidden !== talkHidden ||
+      (before.drag && (before.left !== left || before.right !== right)));
     const keepMoving = previousMove && samePlace && !drag && !settles && before.left === left && before.right === right && !still();
     const style = settles && previousMove ? getComputedStyle(root) : null;
     const fromLeft = (before?.left ?? left) + (Number.parseFloat(style?.getPropertyValue("--list-motion") ?? "") || 0);
     const fromRight = (before?.right ?? right) + (Number.parseFloat(style?.getPropertyValue("--talk-motion") ?? "") || 0);
     if (!keepMoving) clearMotion();
+    if (drag?.drawing) {
+      const part = drag.side === "tasks" ? "list" : "talk";
+      root.setAttribute(`${part}-travel`, "");
+      root.style.setProperty(`--${part}-drawing`, drag.drawing);
+    }
     root.style.setProperty("--edge-list", `${next.left}px`);
     root.style.setProperty("--edge-talk", `${next.right}px`);
     root.style.setProperty("--site-width", `${width - left - right}px`);
@@ -246,13 +254,20 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     const max = Math.min(limit, width - pageMinimum - (tasks ? right : left));
     const canHide = tasks ? !needsList : !required;
     const parked = !tasks && aside;
-    const reveal = () => change(side, { ...choice, hidden: false });
+    const reveal = () => {
+      // Beside a page put aside, the tasks separator goes when tasks return.
+      if (tasks && aside) toggle.current.tasks?.focus();
+      change(side, { ...choice, hidden: false });
+    };
     const reset = () => change(side, { hidden: false, width: null });
     const resize = (px: number) => change(side, { hidden: false, width: Math.min(max, Math.max(min, px)) / width });
     // Where a hand at `x` has the edge, and whether that puts the page aside.
     const follow = (now: Drag, x: number) => {
       if (now.hidden) return { aside, size: now.size + resist(Math.max(0, direction * (x - now.start))) };
-      const hand = Math.max(canHide ? 16 : min, now.size + direction * (x - now.start));
+      const raw = Math.max(canHide ? 16 : min, now.size + direction * (x - now.start));
+      // Leave some of the shade in view under the hand even far past the
+      // close point. Letting go there still has a short distance to snap.
+      const hand = raw < min / 2 && !now.began ? min / 2 - resist(min / 2 - raw) : raw;
       if (tasks) return { aside, size: Math.min(max, hand) };
       if (now.began) return { aside: !pulledOut(x - now.start, aside), size: aside ? now.size - (x - now.start) : size };
       return putAside ? pull(width, left, hand, aside) : { aside, size: Math.min(max, hand) };
@@ -284,8 +299,9 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
         data-hidden={choice.hidden || undefined} aria-valuemin={choice.hidden ? size : min}
         aria-valuemax={Math.round(parked ? width - left : max)} aria-valuenow={Math.round(parked ? width - left : size)}
         aria-valuetext={choice.hidden ? "hidden" : parked ? "page hidden" : `${Math.round(size)} pixels${choice.width === null ? ", automatic" : ""}`}
+        onClick={event => { if (choice.hidden && event.detail === 0) reveal(); }}
         onDoubleClick={() => {
-          if (!choice.hidden && !aside && performance.now() - returned.current > 600) reset();
+          if (!choice.hidden && !aside && performance.now() - (returned.current[side] ?? -Infinity) > 600) reset();
         }}
         onKeyDown={event => {
           if (drag) return;
@@ -319,10 +335,12 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
         onPointerDown={event => {
           if (event.button !== 0 || live.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          const offset = Number.parseFloat(getComputedStyle(document.documentElement)
-            .getPropertyValue(tasks ? "--list-motion" : "--talk-motion")) || 0;
+          const style = getComputedStyle(document.documentElement);
+          const part = tasks ? "list" : "talk";
+          const offset = Number.parseFloat(style.getPropertyValue(`--${part}-motion`)) || 0;
+          const drawing = choice.hidden && offset > 0 ? style.getPropertyValue(`--${part}-drawing`) : undefined;
           hold({ side, pointer: event.pointerId, start: event.clientX, size: size + offset, preview: size + offset,
-            moved: false, hidden: choice.hidden, began: aside, put: putAside });
+            moved: false, hidden: choice.hidden, drawing, began: aside, put: putAside });
         }}
         onPointerMove={event => {
           const drag = live.current;
@@ -339,14 +357,14 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           hold(null);
           if (drag.hidden) {
             if (!drag.moved || pulledOut(direction * (event.clientX - drag.start), true)) {
-              returned.current = performance.now();
+              returned.current[side] = performance.now();
               reveal();
             }
             return;
           }
           if (!drag.moved) {
             if (!parked) return;
-            returned.current = performance.now();
+            returned.current[side] = performance.now();
             put(false);
             return;
           }
