@@ -6404,14 +6404,16 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         page = self.showing(m)
 
-        # A fresh point waits to be drawn, and never brings the page back.
+        # The link led to a different page. It has no such passage, so
+        # there's no cue and Skink doesn't bring it back.
         self.real_click(m, "[data-testid=page-toggle]")
         aside(True)
         used = self.data_root / "used"
         used.unlink(missing_ok=True)
         self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_point", {"text": self.WOODS}]]) + Keys.ENTER)
         self.wait(lambda: used.exists() and used.read_text().endswith("\n"), "the call")
-        self.assertFalse(json.loads(used.read_text().splitlines()[-1])["failed"])
+        self.assertTrue(json.loads(used.read_text().splitlines()[-1])["failed"])
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=see-page]')"))
         aside(True)
 
         # A sign-in shows over it, and leaves it aside.
@@ -22047,7 +22049,7 @@ sys.exit(proc.wait())
         self.assertIn("Skink never types passwords", turns()[-1])
         ask("Look at this page.", opening("check"))
         self.assertEqual(cue(), "See " + base.split("//")[1])
-        self.assertNotIn("That part is yours", turns()[-1])
+        self.assertNotIn("that part is yours", turns()[-1].lower())
         self.real_click(m, "[data-testid=see-page]")
         self.wait(lambda: self.showing(m) == base + "/check.html" and not cue(), "the check in front")
 
