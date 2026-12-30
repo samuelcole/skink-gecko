@@ -62,6 +62,9 @@ SITES = {
     "renamed": (form() + """<script>document.forms[0].addEventListener("submit", () => { const box = document.querySelector("#box");
         box.name = box.value.slice(0, 5); }, true)</script>""", None),
     "sign-in": (form("q", "/search", more="<input type=password name=p>"), None),
+    # "Show password" makes it a plain text box, with a name that says nothing.
+    "revealed": (form(box='<input id=box name={name} type=password><button type=button id=show>Show</button>') +
+        "<script>document.querySelector('#show').onclick = () => { document.querySelector('#box').type = 'text'; }</script>", None),
     "email": (form(), None),
     "number": (form(), None),
     "card": (form("q", "/search", more="<input name=n autocomplete=cc-number>"), None),
@@ -184,6 +187,9 @@ class UISearches(UIPages):
             words = {"email": "reader@example.org", "number": "81726354"}.get(name, WORDS)
             self.press(m, *words)
             self.wait(lambda: self.value(m, "#box") == words, f"the words in {name}'s box")
+            if name == "revealed":
+                self.click_page(m, "#show")
+                self.wait(lambda: self.in_page(m, "#box", "box.type") == "text", "the password to be shown")
             if name == "stopped":
                 self.click_page(m, "#go")
                 time.sleep(0.5)
