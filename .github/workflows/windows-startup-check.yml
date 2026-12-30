@@ -1,0 +1,54 @@
+name: Diagnose Windows preview startup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  startup:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify the source run and artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52783405134" > source.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52783405134/artifacts" > artifacts.json
+          python - <<'PY'
+          import json, os
+          with open('source.json') as f:
+              run = json.load(f)
+          with open('artifacts.json') as f:
+              artifacts = json.load(f)['artifacts']
+          assert run['head_repository']['full_name'] == os.environ['GITHUB_REPOSITORY'] == 'samuelcole/skink-gecko'
+          assert run['path'] == '.github/workflows/windows.yml' and run['event'] == 'workflow_dispatch'
+          assert run['head_branch'] == 'sam/skk-815-windows-try' and run['conclusion'] == 'success'
+          assert run['head_sha'] == '81eef6d64c4ea222728b52dd21b9a0288106da21'
+          assert [(a['id'], a['expired']) for a in artifacts if a['name'] == 'skink-gecko-windows'] == [(18262153578, False)]
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skink-gecko-windows
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: 52783405134
+      - name: Install the exact preview and check it as a standard user
+        shell: powershell
+        run: scripts/check-windows-startup.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-startup-diagnostics
+          path: startup-results/*.json
+          if-no-files-found: ignore
