@@ -213,7 +213,11 @@ export function ReplyEdge({ section, about, aside, putAside, fold }: {
           if (drag?.pointer !== event.pointerId) return;
           hold(null);
           if (!drag.moved) {
-            if (!aside) return;
+            if (!aside) {
+              // Where only a finger can take it, a tap is a press on the page.
+              if (event.clientY < (section.current?.getBoundingClientRect().top ?? 0) - 12) fold();
+              return;
+            }
             returned.current = performance.now();
             put(false);
             return;

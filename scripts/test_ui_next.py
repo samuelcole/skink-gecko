@@ -6417,6 +6417,27 @@ class UINext(unittest.TestCase):
                 time.sleep(0.5)
                 self.assertEqual((bar(), aside()), ("away", False))
 
+    def test_reply_edge_under_a_finger(self):
+        """On a touch screen the edge can be taken from over the page. A tap
+        there puts Skink away, like any other on the page."""
+        m = self.start_beside_page()
+        m.execute_script("Services.prefs.setIntPref('ui.primaryPointerCapabilities', 1)")
+        self.look(m, 390, 800)
+        self.wait(lambda: m.execute_script("return matchMedia('(pointer: coarse)').matches"), "a touch screen", 5)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        if bar() == "away":
+            self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the open reply")
+        self.columns_settled(m)
+        above = m.execute_script("""
+            const top = document.querySelector("[data-testid=conversation]").getBoundingClientRect().top;
+            return [innerWidth / 2, top - 30, document.elementFromPoint(innerWidth / 2, top - 30)?.getAttribute("role")];
+        """)
+        self.assertEqual(above[2], "separator")
+        for event in ("mousemove", "mousedown", "mouseup"):
+            m.execute_script("window.synthesizeMouseEvent(arguments[0], arguments[1], arguments[2], {button: 0, clickCount: 1}, {});", script_args=[event, *above[:2]])
+        self.wait(lambda: bar() == "away", "the bar", 5)
+
     def test_reply_edge_and_a_question(self):
         """In a narrow window, a question calls off a drag of the reply's edge."""
         m = self.start_beside_page()
