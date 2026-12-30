@@ -329,33 +329,116 @@ function clickableName(acc, element, R) {
   return !said || said.includes(seenWords) ? said || seenWords : `${said}: ${seenWords}`;
 }
 
-const ENTITIES = { "&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "apos" };
-/** A character as itself, or as HTML, JSON or a script writes it, with the few
- * backslashes that text quoted inside other text gets. */
-function written(char) {
-  if (char === " ") return String.raw`(?:\s|&nbsp;|\\{1,9}[nrt])+`;
-  const hex = (code, size) => code.toString(16).padStart(size, "0").replace(/[a-f]/g, a => `[${a}${a.toUpperCase()}]`);
-  const code = char.codePointAt(0), units = [...Array(char.length).keys()].map(i => String.raw`\\{1,9}u` + hex(char.charCodeAt(i), 4)).join("");
-  return String.raw`(?:\\{0,9}(?:${RegExp.escape(char)}|&(?:#0*${code}|#[xX]0*${hex(code)}|${ENTITIES[char] ?? "#"});)|${units})`;
+// What plain() joins or takes out, as one run.
+const UNSEEN = /[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/gu;
+// How HTML, JSON, a script or an address writes a character. Several
+// backslashes are one text quoted inside another.
+const WRITTEN = /\\+(?:u\{([\da-f]{1,6})\}|u([\da-f]{4})|x([\da-f]{2})|([^]|$))|&#x([\da-f]{1,6});|&#(\d{1,7});|&(amp|lt|gt|quot|apos|nbsp);|%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}/gi;
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function unwritten(all, brace, unit, byte, after, hex, decimal, name) {
+  if (name) return ENTITIES[name.toLowerCase()];
+  if (after !== undefined) return /[nrt]/.test(after) ? " " : after;
+  const code = decimal ? +decimal : parseInt(brace ?? unit ?? byte ?? hex, 16);
+  try {
+    return all[0] === "%" ? decodeURIComponent(all) : String.fromCodePoint(code);
+  } catch {
+    return all;
+  }
 }
 
-// A long number is the same one however it's spaced. A pattern can hold only
-// so much, and a page can fill a field with more.
-function masker(value) {
-  if (value.length > 1000) return value;
+/** `layer` with what `pattern` finds put as `to` says. `start` and `end` keep
+ * which part of the first text each character came from. */
+function redone({ text, start, end }, pattern, to) {
+  const next = { text: "", start: [], end: [] };
+  let from = 0;
+  const keep = until => {
+    next.text += text.slice(from, until);
+    for (; from < until; from++) {
+      next.start.push(start ? start[from] : from);
+      next.end.push(end ? end[from] : from + 1);
+    }
+  };
+  for (const found of text.matchAll(pattern)) {
+    const { 0: all, index } = found, put = to(...found), last = index + all.length - 1;
+    if (put === all) continue;
+    keep(index);
+    next.text += put;
+    for (let i = 0; i < put.length; i++) {
+      next.start.push(start ? start[index] : index);
+      next.end.push(end ? end[last] : last + 1);
+    }
+    from = last + 1;
+  }
+  if (!from) return { text, start, end };
+  keep(text.length);
+  return next;
+}
+
+/** `text` as plain() has it, then with one layer of writing undone at a time.
+ * Each step reads it once, so a page can't make this slow. */
+function* layers(text) {
+  const seen = layer => redone(layer, UNSEEN, run => plain(`.${run}.`).slice(1, -1));
+  let layer = seen({ text });
+  yield layer;
+  for (let i = 0, last; i < 4; i++) {
+    last = layer.text;
+    layer = seen(redone(layer, WRITTEN, unwritten));
+    if (layer.text === last) return;
+    yield layer;
+  }
+}
+
+/** What to look for. A long number is the same one however it's spaced. A
+ * pattern can hold only so many digits, and a page can fill a field with more. */
+function sought(value) {
   const digits = value.replace(new RegExp(SPACERS, "gu"), "");
-  return /^\d{12,}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu")
-    : new RegExp([...value.replace(/\\+/g, "\\")].map(written).join("[\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]*"), "gu");
+  if (/^\d{12,1000}$/.test(digits)) return [new RegExp([...digits].join(SPACERS + "*"), "gu")];
+  // Undone as the text is. Too little can be left of one to look for.
+  return [...new Set([value, ...[...layers(value)].map(layer => layer.text.trim()).filter(form => form.length >= 4)])];
 }
 
-/** `text` without the private values: the long ones, or those in `values`. The
- * longest goes first, or a part of it could hide the rest. A number by itself
- * in JSON leaves a string there, so that it's still JSON. */
-export function conceal(text, hidden, values = hidden.values) {
-  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  return [...values].sort((a, b) => b.length - a.length).reduce((left, value) => left.replaceAll(maskers.get(value), (found, at, whole) =>
-    /^\d{6,}$/.test(found) && /[:[,]\s*$/.test(whole.slice(Math.max(0, at - 9), at)) && /^\s*[,}\]]/.test(whole.slice(at + found.length, at + found.length + 9))
-      ? '"[private]"' : "[private]"), text);
+function* finds(text, form) {
+  if (typeof form !== "string") for (const { 0: is, index } of text.matchAll(form)) yield [index, is.length];
+  else for (let at = 0; (at = text.indexOf(form, at)) >= 0; at += form.length) yield [at, form.length];
+}
+
+/** `text` without the private values: the long ones, or those in `values`. In
+ * `json`, a number by itself leaves a string there, so that it's still JSON. */
+export function conceal(text, hidden, values = hidden.values, json = false) {
+  if (!values.size) return text;
+  const forms = hidden.forms ??= new Map(), found = [];
+  let undone = false; // a short one is looked for only as it is: it's in too much else
+  for (const layer of layers(text)) {
+    for (const value of values) {
+      if (!value || (undone && value.length < 6)) continue;
+      if (!forms.has(value)) forms.set(value, sought(value));
+      for (const form of forms.get(value)) {
+        for (const [index, size] of finds(layer.text, form)) {
+          const last = index + size - 1;
+          let end = layer.end ? layer.end[last] : last + 1;
+          if (value.endsWith("\\")) while (text[end] === "\\") end++;
+          found.push([layer.start ? layer.start[index] : index, end]);
+        }
+      }
+    }
+    undone = true;
+  }
+  let out = "", from = 0, until = 0;
+  const put = () => {
+    if (!until) return;
+    const alone = json && /^\d+$/.test(text.slice(from, until)) && /[:[,]\s*$/.test(out.slice(-9)) && /^\s*[,}\]]/.test(text.slice(until, until + 9));
+    out += alone ? '"[private]"' : "[private]";
+  };
+  for (const [start, end] of found.sort((a, b) => a[0] - b[0])) {
+    if (start >= until) {
+      put();
+      out += text.slice(until, start);
+      from = start;
+    }
+    until = Math.max(until, end);
+  }
+  put();
+  return out + text.slice(until);
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
@@ -682,7 +765,7 @@ export function giveReading(win, box, global, refuse) {
   function text({ id }) {
     const from = wanted(id);
     const hidden = secrets();
-    return short(conceal(from.live ? document.body?.innerText ?? "" : from.text, hidden));
+    return short(from.live ? conceal(document.body?.innerText ?? "", hidden) : conceal(from.text, hidden, undefined, true));
   }
 
   // A page that starts to go elsewhere ends what it was getting, before it's
