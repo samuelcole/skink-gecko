@@ -202,10 +202,15 @@ conversation moves to one, only after a yes (see "Online models" below); `open`
 refuses before anything is spawned if that provider isn't signed in, and
 there is no setup or sign-in flow here either way. From the bundle, only
 `initialize`, `session/new`, `session/load`, `session/prompt`,
-`session/cancel`, `skink/items` (the to-do list), `skink/suggestions` and
-`skink/drafts` (words typed and not sent) reach the agent, each
-rebuilt from only the fields that method needs rather than whatever else
-the bundle sent. `skink/items` stays out of `SkinkUIParent`'s own
+`session/cancel`, `skink/items` (the to-do list), `skink/suggestions`,
+`skink/drafts` (words typed and not sent) and `skink/preferences` (the two
+sides of a page) reach the agent, each rebuilt from only the fields that
+method needs rather than whatever else the bundle sent. For preferences,
+the host returns just the revision and `layout.tasks` and `layout.conversation`.
+Each side has a `hidden` boolean and a `width` (a fraction between zero and
+one, or null for automatic). On a write the host merges those choices into
+the matching revision it read. Other clients’ settings never go to the window.
+A stale write requires a fresh read. This is not a page or model tool. `skink/items` stays out of `SkinkUIParent`'s own
 `METHODS`: the old UI's renderer has no use for the list. For `session/new`
 and `session/load`, `cwd` must be the configured working directory. Any
 other method is refused with a `-32601` JSON-RPC error on the `message`
@@ -314,8 +319,11 @@ other tools doesn't matter. While a web page is on show beside the chat, each
 `tools/list` reply also names it, as `_meta.skink.openPage`
 (`{host, path, title}`, the site's own words, without the address's sign-in
 part, query or fragment). The agent tells the model the person chose: the local
-one, or an online one that can search and read pages. No other page tool exists
-here: no reads, no snapshots, no clicks, no linked sites.
+one, or an online one that can search and read pages. The rest are
+`baseTools()`: reading the page (`webpane_read`, `webpane_snapshot`), pointing
+at words, acting on it (`webpane_targets`, `webpane_act`) and setting a site's
+level. A page the person put aside can still be read. Pointing and acting need
+it on show, and so do its own tools.
 
 ## Actions
 
