@@ -3040,7 +3040,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(now["level"], now)
         for off in now["columns"]:
             self.assertAlmostEqual(off, 0, delta=0.8, msg=f"in the tasks' own columns: {now}")
-        self.assertIn(now["title"], ("New task (⌘T)", "New task (Ctrl+T)"))
+        self.assertEqual(now["title"], "New task (⌘N or ⌘T)" if MAC else "New task (Ctrl+N or Ctrl+T)")
         self.real_click(m, "[data-testid=new-task]")
         self.wait(lambda: look()["focus"] == "add-input", "the keyboard in the box")
 
@@ -4947,7 +4947,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "opening turn finished")
             self.press_page(m)
             self.wait(lambda: m.execute_script("return document.activeElement === window.skinkPaneHost.selected()"), "page has the keyboard")
-            self.new_task_key(m)
+            self.new_task_key(m, "n")
             on_list("")
             self.new_task_key(m)
             self.wait(lambda: bar() == "away" and document_id() == original, "back to the same page")
@@ -4969,7 +4969,8 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script("return matchMedia('(prefers-color-scheme: dark)').matches") == bool(i % 2), "theme")
             if page and i == 1:
                 self.real_click(m, "[data-testid=earlier]")
-            self.real_type(m, "[data-testid=bar]" if page and not i else reply, shortcut)
+            self.real_type(m, "[data-testid=bar]" if page and not i else reply,
+                           (Keys.META if MAC else Keys.CONTROL) + "n" if i == 1 else shortcut)
             on_list("another task" if i else "")
             time.sleep(0.5)  # Let the list and the box finish fading in for the picture.
             self.screenshot(m, f"{self._testMethodName}-{via}-list")
@@ -5081,17 +5082,66 @@ class UINext(unittest.TestCase):
         self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
         self.wait(lambda: any(row["open"] for row in self.rows(m)), "back to the completed task")
 
-    def new_task_key(self, m):
+    def new_task_key(self, m, key="t"):
         m.execute_script("""
             const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
             if (!tip.beginInputTransactionForTests(window)) throw new Error("no input transaction");
             const modifier = new KeyboardEvent("", {key: arguments[0], code: arguments[0] + "Left"});
-            const t = new KeyboardEvent("", {key: "t", code: "KeyT", keyCode: 84});
+            const key = arguments[1], upper = key.toUpperCase();
+            const letter = new KeyboardEvent("", {key, code: "Key" + upper, keyCode: upper.charCodeAt(0)});
             tip.keydown(modifier);
-            tip.keydown(t);
-            tip.keyup(t);
+            tip.keydown(letter);
+            tip.keyup(letter);
             tip.keyup(modifier);
-        """, script_args=["Meta" if MAC else "Control"])
+        """, script_args=["Meta" if MAC else "Control", key])
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_the_page_line_stays_behind_new_task(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("hours", "slow"):
+            (folder / f"{name}.html").write_text(f"<!doctype html><title>{name}</title><h1>{name}</h1>")
+        base = self.pages_server(folder)
+        calls = [dict(name="pages__webpane_open", arguments=dict(url=f"{base}/{name}.html")) for name in ("hours", "slow")]
+        # Hold the line still, with its gap at the top centre.
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"ui.prefersReducedMotion": 1})
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "Compare hours. CALL " + json.dumps(calls))
+        self.wait(lambda: self.slow_requests, "the second page", timeout=30)
+        for width in (1280, 390):
+            for dark in (False, True):
+                name = f"page-line-{width}-{'dark' if dark else 'light'}"
+                self.look(m, width, 800, dark)
+                self.wait(lambda: m.execute_script("return !!document.querySelector('.skink-page-line[data-on] g path')"), "the page line")
+                before = self.shot_pixels(m, name + "-before")
+                self.new_task_key(m)
+                self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid === 'add-input'"), "new task")
+                after = self.shot_pixels(m, name)
+                with self.subTest(width=width, dark=dark):
+                    if width == 390:
+                        # The list replaces the page here, rather than covering it.
+                        self.assertFalse(m.execute_script("return !!document.querySelector('.skink-page-line[data-on]')"))
+                        # Across the six-pixel mat at the left edge of the page.
+                        points = [(x, 80) for x in range(6)]
+                    else:
+                        left, top, right, bottom = m.execute_script("""
+                            const box = document.querySelector('[data-testid=add]').getBoundingClientRect();
+                            const y = document.getElementById('panes').getBoundingClientRect().top - 4;
+                            return [box.left, y, box.right, box.bottom];
+                        """)
+                        self.assertGreater(bottom, top + 5)
+                        # Clear of the hint, caret and centre gap. The stroke must
+                        # be visible before opening, then give way to solid fill.
+                        points = [(left + (right - left) / 4, top + dy) for dy in range(-4, 5)]
+
+                    def contrast(shot):
+                        scale = shot[0] / width
+                        colours = [pixel_at(shot, x * scale, y * scale) for x, y in points]
+                        return max(max(c) - min(c) for c in zip(*colours))
+
+                    self.assertGreater(contrast(before), 40, name)
+                    self.assertLess(contrast(after), 5, name)
+                self.new_task_key(m)
 
     def test_new_task_opens_the_box_fresh_over_a_page(self):
         """Command-T (Control-T elsewhere), with a page already open: the
@@ -5143,7 +5193,20 @@ class UINext(unittest.TestCase):
                         listLeft: document.querySelector('.skink-list').getBoundingClientRect().left};
             """)
 
-        new_task()
+        if MAC:
+            # Exercise the command behind the Mac menu's key equivalent, not a DOM keydown.
+            label = m.execute_script("""
+                const doc = Services.appShell.hiddenDOMWindow.document;
+                const item = doc.getElementById('menu_newNavigator');
+                const key = doc.getElementById(item.getAttribute('key'));
+                key.doCommand();
+                return [item.label, key.getAttribute('key').toLowerCase(), key.getAttribute('modifiers')];
+            """)
+            self.wait(lambda: box_state()["over"], "Mac menu opened New task")
+            self.assertEqual(label, ["New task", "n", "accel"])
+            new_task()
+            self.wait(lambda: not box_state()["over"], "Command-T closed it")
+        self.new_task_key(m, "n")
         self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
                   "the box to take the keyboard")
         self.wait(grown, "the box at its size")
@@ -17515,7 +17578,7 @@ sys.exit(proc.wait())
     def test_no_menu_opens_a_firefox_window(self):
         """Nothing in the Mac's menu bar or the Dock's menu opens a plain Firefox window, offers a Mozilla
         account or starts a second copy: with Skink's window open, from the Library's own copy of the menu
-        bar, and with no window open. New Window and a page in History open in Skink instead."""
+        bar, and with no window open. New task and a page in History open in Skink instead."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / "garden.html").write_text("<title>The garden</title><h1>The garden</h1>")
         page = self.pages_server(folder) + "/garden.html"
@@ -17634,7 +17697,7 @@ sys.exit(proc.wait())
             choose(where, "menu_newNavigator")
             time.sleep(2)
             if kinds().count("skink:app") != 1 or "navigator:browser" in kinds():
-                problems.append(f"{name}: New Window left {windows()}")
+                problems.append(f"{name}: New task left {windows()}")
                 close_all()
 
         new_window("Library in front", "Places:Organizer")
@@ -17662,10 +17725,10 @@ sys.exit(proc.wait())
         if profiles != [False, False]:
             problems.append(f"Firefox's profiles are on: {profiles}")
 
-        # macOS keeps the app running with no window. New Window brings Skink's back.
+        # macOS keeps the app running with no window. Command-N brings Skink's back.
         m.execute_script("""const hidden = Services.appShell.hiddenDOMWindow, skink = window;
             hidden.setTimeout(() => skink.close(), 0);
-            hidden.setTimeout(() => hidden.document.getElementById("menu_newNavigator").doCommand(), 3000);""")
+            hidden.setTimeout(() => hidden.document.getElementById("key_newNavigator").doCommand(), 3000);""")
         time.sleep(6)
         deadline = time.monotonic() + 15
         while not (found := find_skink()) and time.monotonic() < deadline:
@@ -17673,8 +17736,10 @@ sys.exit(proc.wait())
         if found:
             self.wait_agent_ready(m)
             self.assertEqual(kinds(), ["skink:app"])
+            self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input",
+                      "ready to type a new task")
         else:
-            problems.append("no window open: New Window didn't open Skink's")
+            problems.append("no window open: New task didn't open Skink's")
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
     @unittest.skipUnless(MAC, "only the Mac's menu bar opens the Library")
@@ -18116,6 +18181,82 @@ sys.exit(proc.wait())
         self.wait(lambda: 'couldn’t read' in self.setting(m, 'memories')[0], 'unreadable, not empty')
         self.assertIsNone(self.setting(m, 'memories')[2])
         self.memory_list_pictures(m, 'unreadable')
+
+    def test_choice_sign_ins(self):
+        """The choice names the default and other sign-ins, including after a restart."""
+        server = self.stand_in()
+        server.issues = "a-key"
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+
+        def notes():
+            return m.execute_script("""
+                const svc = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+                return [...document.querySelectorAll('[data-testid=choice][open] .skink-choice-place')].map(button => {
+                  const name = svc.getAccessibleFor(button)?.name ?? "";
+                  const notes = text => text.match(/Using now|Signed in/g) ?? [];
+                  return [notes(button.innerText), notes(name)];
+                });""")
+
+        def check(otari, chatgpt):
+            expected = [[[note], [note]] if note else [[], []] for note in (otari, "", chatgpt)]
+            self.wait(lambda: notes() == expected, f"visible and spoken notes {expected}")
+
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT in use")
+
+        def change_ai():
+            self.open_settings(m)
+            self.real_click(m, "[data-testid=settings-ai] button")
+
+        change_ai()
+        check("", "Using now")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari in use")
+        change_ai()
+        check("Using now", "Signed in")
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 840, dark)
+                self.screenshot(m, f"choice-{width}-{'dark' if dark else 'light'}")
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        change_ai()
+        check("Using now", "Signed in")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "otari")[2] == "Sign out", "the signed-in server")
+        self.real_click(m, "[data-testid=settings-otari] button")
+        check("", "Signed in")
+
+        # An answer from a closed dialog must not fill in for a failed read.
+        self.real_click(m, "[data-testid=choice-cancel]")
+        m.execute_script("""
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            const accounts = ChatGPT.accounts.bind(ChatGPT);
+            ChatGPT.accounts = async () => {
+              if (window.releaseAccounts) {
+                window.readFailed = true;
+                throw new Error("Unavailable");
+              }
+              await new Promise(resolve => { window.releaseAccounts = resolve; });
+              return accounts();
+            };
+        """)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!window.releaseAccounts"), "the pending read")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!window.readFailed"), "the failed read")
+        m.execute_script("window.releaseAccounts()")
+        time.sleep(0.5)
+        check("", "")
 
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the

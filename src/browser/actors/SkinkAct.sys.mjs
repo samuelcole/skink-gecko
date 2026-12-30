@@ -249,6 +249,11 @@ export function refusal(step, now, approved) {
 export function questionMeta({ title, _meta }, page) {
   if (!page && title === "pages__web_search" && _meta?.skink?.lookedInCompletedTasks === true)
     return { skink: { page: null, lookedInCompletedTasks: true } };
+  // A tool Skink wrote. The site is the one its code is for, not what the
+  // agent calls it.
+  const saved = _meta?.skink?.savedTool;
+  const site = saved && URL.parse(String(saved.origin))?.host;
+  if (site) return { skink: { page: null, saved: { site, does: String(saved.description), code: String(saved.code) } } };
   const ask = !page && ["pages__webpane_act", "pages__set_site_level"].includes(title) && _meta?.skink?.ask;
   return { skink: { page: page ? { site: page.site, tool: page.tool } : null, ...(ask ? { ask } : {}) } };
 }

@@ -394,10 +394,11 @@
   stroke-linejoin: round;
 }
 
-/* The same line, around the page while Skink has it. */
+/* Just above the page, below everything that opens over it. In particular,
+   the new task box comes earlier in the document, so a tie puts it under. */
 .skink-page-line {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -1888,6 +1889,27 @@
   margin: 0;
 }
 
+.skink-tool-code {
+  margin: 10px 0 0;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-tool-code summary {
+  width: fit-content;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.skink-tool-code pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 12px / 17px ui-monospace, Menlo, monospace;
+}
+
 /* What Skink wants to do on a page. */
 .skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
   font-weight: 600;
@@ -2192,6 +2214,12 @@
 .skink-choice-place strong {
   display: block;
   font: 17px / 24px var(--serif);
+}
+
+.skink-choice-place strong small {
+  display: inline;
+  margin-inline-start: 8px;
+  font: 12px / 18px var(--sans);
 }
 
 .skink-choice-place span {
