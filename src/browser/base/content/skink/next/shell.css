@@ -2467,7 +2467,13 @@
   list-style: none;
 }
 
-.skink-memories > input {
+.skink-memory-reason {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-block-start: 8px;
+}
+
+.skink-memories input {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -2482,7 +2488,11 @@
   font: inherit;
 }
 
-.skink-memories > input::placeholder {
+.skink-memory-reason input {
+  margin-block: 4px;
+}
+
+.skink-memories input::placeholder {
   color: var(--quiet);
   opacity: 1;
 }
@@ -2496,8 +2506,27 @@
   white-space: pre-wrap;
 }
 
-.skink-memories li span {
+.skink-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   font-size: 13px;
+  gap: 4px;
+}
+
+.skink-pane-root .skink-memory-actions .skink-plain {
+  flex: none;
+  padding: 0 8px;
+  min-height: 24px;
+  font: inherit;
+}
+
+.skink-memory-reason + .skink-plain {
+  margin-inline-start: -8px; /* Align the button text with the memory above. */
+}
+
+.skink-memory-actions span:empty {
+  margin-inline-start: -12px;
 }
 
 .skink-pane-root .skink-memories > .skink-plain {
@@ -2633,7 +2662,7 @@
     inset-block-start: 12px;
   }
 
-  .skink-memories > input {
+  .skink-memories input {
     font-size: 16px;
   }
 

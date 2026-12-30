@@ -18209,7 +18209,7 @@ sys.exit(proc.wait())
 
     @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
     def test_settings_what_skink_remembers(self):
-        """Only the current, visible memories. No action on a row, even on hover."""
+        """Only current memories, shown as plain text with one Forget button each."""
         facts = [{"id": str(n), "content": f"Errand number {n}", "checked": True,
                   "provenance": {"source": "user_turn", "chat_id": "a", "at": f"2026-11-{n // 24 + 1:02}T{n % 24:02}:00:00Z"}}
                  for n in range(61)]
@@ -18226,7 +18226,8 @@ sys.exit(proc.wait())
         words = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=memory] p")].map(p => p.textContent)')
         self.wait(lambda: len(words()) == 50, "the newest fifty")
         self.assertEqual(words(), [f["content"] for f in facts[59:9:-1]])
-        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,button,input,img,b)")'))
+        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,input,img,b)")'))
+        self.assertEqual(m.execute_script('return document.querySelectorAll("[data-testid=memory] button").length'), 50)
         self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
         self.memory_list_pictures(m, "many")
         m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
@@ -18269,6 +18270,110 @@ sys.exit(proc.wait())
         self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
         self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
                          (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_forget_one_memory(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'My favorite fruit is pineapple.'},
+                 {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+
+        def show(m, count):
+            self.wait_agent_ready(m)
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'memory list ready')
+            self.assertIn(count, self.setting(m, 'memories')[0])
+            self.real_click(m, '[data-testid=settings-memories] button')
+            self.wait(lambda: 'pineapple' in self.memory_list_text(m), 'the other memory')
+
+        show(m, '2 things')
+        forget, confirm = '[data-testid=memory-forget]', '[data-testid=memory-confirm]'
+        self.assertTrue(m.execute_script('return !!document.querySelector(arguments[0])', script_args=[forget]), 'Forget button')
+        self.real_click(m, forget)
+        keep = '[data-testid=memory-keep]'
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0])?.getAttribute("aria-label")',
+                                          script_args=[keep]), 'Keep: I live on Harbor Street.')
+        self.assertIn('Keep', self.memory_list_text(m))
+        self.real_click(m, keep)
+        self.wait(lambda: 'Keep' not in self.memory_list_text(m), 'kept')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
+        self.real_type(m, confirm, Keys.ESCAPE)
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m) and 'Keep' not in self.memory_list_text(m), 'kept with Escape')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
+        self.memory_list_pictures(m, 'forget')
+        self.real_type(m, confirm, Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'the service confirmed')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True, scripted_model=True)
+        show(m, '1 thing')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_optional_forget_reason(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'I like tea.'}, {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        forget, why = '[data-testid=memory-forget]', '[data-testid=memory-why]'
+        self.real_click(m, forget)
+        self.assertIn('Why forget this?', self.memory_list_text(m))
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-why', 'reason focused')
+        self.real_type(m, why, 'Do not save' + Keys.ESCAPE)
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-forget', 'Keep focus')
+        self.real_click(m, forget)
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).value', script_args=[why]), '')
+        self.memory_list_pictures(m, 'reason')
+        self.assertTrue(m.execute_script('''
+          const row = document.querySelector('[data-testid=memory]');
+          const words = document.createRange();
+          words.selectNodeContents(row.querySelector('[data-testid=memory-confirm]'));
+          return Math.abs(words.getBoundingClientRect().left - row.querySelector('p').getBoundingClientRect().left) < 1;
+        '''), 'Forget lines up with the memory')
+        self.assertEqual(m.execute_script("return document.getElementById('memory-reason-info').textContent"),
+                         'Skink keeps this with your request and won’t use it in answers.')
+        self.real_type(m, why, 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'marked despite reason refusal')
+        self.assertIn('couldn’t keep the reason', self.memory_list_text(m))
+        self.assertNotIn('Moved away', self.memory_list_text(m))
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertIn('I like tea.', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_reason_after_switching_online(self):
+        server = self.stand_in()
+        server.issues = 'first-key'
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'unchecked', 'content': 'I like tea.'},
+                 {'id': 'online', 'content': 'I live on Harbor Street.', 'checked': True}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.wait_memory(m, 'installed', 30)
+        agents = self.agents()
+        self.sign_in(m, server, 'first-key')
+        self.use_otari(m, server)
+        self.assertEqual(self.agents(), agents)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('sends your reason to Otari', self.memory_list_text(m))
+        self.real_type(m, '[data-testid=memory-why]', 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'checked as online, not local')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('Forget this memory?', self.memory_list_text(m))
+        self.assertNotIn('Why forget this?', self.memory_list_text(m))
+        self.real_click(m, '[data-testid=memory-confirm]')
+        self.wait(lambda: 'I like tea.' not in self.memory_list_text(m), 'unchecked memory forgotten without a note')
 
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")

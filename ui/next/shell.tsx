@@ -276,6 +276,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   }));
   const [memories] = useState(() => new Memories({
     list: (query, after) => wire.page.memories(query, after),
+    forget: (id, reason, revision) => wire.page.forgetMemory(id, reason, revision),
   }));
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
