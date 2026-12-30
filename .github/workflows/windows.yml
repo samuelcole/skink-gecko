@@ -114,8 +114,10 @@ jobs:
       - name: Fetch Firefox
         run: scripts/fetch.sh
 
-      - name: Apply Skink
-        run: scripts/apply.sh
+      - name: Apply Skink and check the per-user install path
+        run: |
+          scripts/apply.sh
+          python scripts/check-windows-install-path.py firefox
 
       - name: Build and package
         run: |
@@ -318,6 +320,11 @@ jobs:
             Native.test_gateway_restore Native.test_gateway_history \
             Native.test_gateway_page_permissions Native.test_gateway_page_permissions_early Native.test_gateway_page_permissions_covered \
             Native.test_gateway_switch_failure Native.test_gateway_reset_provider
+
+      - name: Check that the browser profile chooser opens
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: scripts/check-windows-profile-chooser.ps1
 
       - name: Update, then remove
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
