@@ -786,7 +786,7 @@ export function connect(window) {
 
   function onFront(session, uri) {
     const pane = panes.get(session);
-    if (pane?.attention && !currentAttention(pane)) clearAttention(pane);
+    updateAttention(pane);
     if (viewing === session) stopHiddenQuestion(session);
     if (session === leaving) return;
     if (!uri && session === failing) {
@@ -929,6 +929,7 @@ export function connect(window) {
         }
       },
       report() {
+        updateAttention(pane);
         offerTools(pane.task);
       },
       event(type) {
@@ -1220,18 +1221,32 @@ export function connect(window) {
       window.skinkPaneHost?.frontOf(pane.task) === pane.browser ? cue.info : null;
   }
 
+  function updateAttention(pane) {
+    const cue = pane?.attention;
+    if (!cue) return;
+    if (!currentAttention(pane)) {
+      clearAttention(pane);
+      // If the page changed before it was ever shown, deliver the original
+      // chunk once. A reloaded session already has the words from replay.
+      if (cue.fallback && registries.get(pane.task) === cue.registry) emit(cue.fallback);
+    } else if (window.skinkPaneHost.selected() === pane.browser) {
+      cue.fallback = null;
+    }
+  }
+
   function clearAttention(pane) {
     if (!pane?.attention) return;
     pane.attention = null;
     window.dispatchEvent(new window.Event("skink-attention"));
   }
 
-  function requestAttention(pane, global, reason) {
+  function requestAttention(pane, global, reason, fallback = null) {
     const page = webDocument(pane?.browser);
     if (!page || page.global !== global || pane.browser.skinkCovered ||
         window.skinkPaneHost?.frontOf(pane.task) !== pane.browser) return false;
     const info = { reason, site: page.uri.displayHostPort, origin: page.uri.prePath };
-    pane.attention = { global, url: page.uri.spec, info };
+    pane.attention = { global, url: page.uri.spec, info, registry: registries.get(pane.task),
+      fallback: window.skinkPaneHost.selected() === pane.browser ? null : fallback };
     window.dispatchEvent(new window.Event("skink-attention"));
     return true;
   }
@@ -2021,7 +2036,8 @@ export function connect(window) {
             const source = reason === "bot_check" ? live?.lastRead : reason === "sign_in" ? live?.secretPage : null;
             const pane = panes.get(sessionId);
             if (source && !live.stopping && !live.cancelled && update.content?.type === "text" &&
-                source.url === pane?.browser?.currentURI.spec && requestAttention(pane, source.global, reason)) return;
+                source.url === pane?.browser?.currentURI.spec &&
+                requestAttention(pane, source.global, reason, { channel: id, type, text })) return;
           }
           if (parsed.method === "_skink/task") {
             const one = turns.get(parsed.params?.sessionId);
