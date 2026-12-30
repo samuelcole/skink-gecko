@@ -134,9 +134,9 @@ question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
 if the last yes was for the same tool and input on the same document. The page
 actor's `runTool` does the running and needs no AI turn. A failure that was the
 tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
-With `skink.tasks.several` on, the host acts as if `skink.ui.siteLearning` were off:
-it does none of this, runs no saved tool, and fetches no site's guide.
-`skink.ui.siteGuides` still works there.
+With `skink.tasks.several` on, each task reads guides and learns steps from
+its own pages. The agent can ask for a note only after a task that ran alone,
+while no other task needs the AI. The host still disables saved tools in this mode.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

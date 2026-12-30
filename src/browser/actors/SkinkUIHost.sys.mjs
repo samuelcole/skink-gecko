@@ -1569,9 +1569,8 @@ export function connect(window) {
   }
 
   // Tools Skink wrote run only while both settings are on, in a window that
-  // isn't private, on an https page. Never beside several tasks: see
-  // learnsSites().
-  const authorsSites = () => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
+  // isn't private, on an https page. Keep saved tools off with several tasks.
+  const authorsSites = () => !several && learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
   const runsSavedTools = session => authorsSites() && !isPrivate() &&
     visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
 
@@ -1612,9 +1611,7 @@ export function connect(window) {
   // A page opened beside the list belongs to no chat yet.
   const isPrivate = () => window.browsingContext?.usePrivateBrowsing !== false;
 
-  // Not beside several tasks: the agent has one stop for all it learns from, so
-  // one task would end, or wait for, what another is teaching it.
-  const learnsSites = () => !several && Services.prefs.getBoolPref("skink.ui.siteLearning", false);
+  const learnsSites = () => Services.prefs.getBoolPref("skink.ui.siteLearning", false);
 
   // The open site's /llms.txt, or a page it links to: see readSiteFile(). The
   // agent says whose guide it means, since the page can have moved on.
