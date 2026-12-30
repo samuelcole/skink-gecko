@@ -431,18 +431,17 @@ class UISavedTools(site_files.UISiteFiles):
             left = self.tool_scripts(m)
             print('batch', batch + 1, 'scripts before and after release:', held, left)
             self.assertEqual(left, 0)
-        # Keep one batch pending across Back. A fresh document starts at zero;
-        # if Firefox restored the old one, exercise its callbacks too.
+        # Require Back to restore the same document, with callbacks pending.
+        # A reload would have no callbacks to stop.
         for kind in range(3):
             self.run_tool(m, code, {'kind': kind}, stop_after=100 if kind == 2 else None)
         self.assertEqual(json.loads(self.shown(m)['text'])['ticks'], 123)
         self.move(m, "location.href = '/shelf'", '/shelf')
-        self.assertEqual(self.tool_scripts(m), 0)
         self.move(m, 'history.back()', '/')
         self.page_script(m, "dispatchEvent(new Event('release'))")
         now = json.loads(self.shown(m)['text'])
         print('ticks after Back:', now['ticks'])
-        self.assertIn(now['ticks'], (0, 123))
+        self.assertEqual(now['ticks'], 123)
         self.assertEqual(now['late'], 0)
         self.assertEqual(self.tool_scripts(m), 0)
 
