@@ -330,7 +330,7 @@ function hasPlace(id) {
   return !isAside(task) && (front.has(task) || coming.has(task) || !!(task && host.pageComes?.(task)));
 }
 
-function render() {
+function render(pageButton = false) {
   for (const b of panes.children) {
     const on = b === shown;
     if (on || b.skinkTask === viewing) b.skinkIdleSince = null;
@@ -347,7 +347,7 @@ function render() {
   const beside = opening === undefined ? place : hasPlace(opening);
   const any = place && (beside || opening === null);
   const moves = beside !== root.hasAttribute("beside") && root.hasAttribute("open");
-  const travelled = moves ? host.columnsTravel?.() : null;
+  const travelled = moves ? host.columnsTravel?.(pageButton) : null;
   drawCover();
   panes.hidden = !any;
   root.toggleAttribute("pages", any);
@@ -482,7 +482,7 @@ const host = {
   // Only for something the person did. Leaves the keyboard where it is, unless
   // it was in the page. `hold`: the hand is still on the edge. Says whether the
   // page is now as asked.
-  setAside(name, on, hold = false) {
+  setAside(name, on, hold = false, fromButton = false) {
     const task = now(name), page = front.get(task), tried = trying === task;
     if (tried) trying = null;
     const was = lifted?.task === task ? lifted.page : null;
@@ -513,7 +513,7 @@ const host = {
     if (task !== viewing) return true;
     if (on && typingIn(shown)) document.activeElement.blur();
     shown = toShow(task);
-    render();
+    render(fromButton);
     return true;
   },
   address,

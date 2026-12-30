@@ -6222,6 +6222,250 @@ class UINext(unittest.TestCase):
                     return before.left === during.left && before.width === during.width;
                 """))
 
+    def test_corner_edge_icons_are_quiet_and_legible(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        results = []
+        for dark in (0, 1):
+            self.look(m, 1280, 800, bool(dark))
+            m.execute_script("window.synthesizeMouseEvent('mousemove', innerWidth / 2, 2, {}, {})")
+            self.screenshot(m, f"edge-icons-{'dark' if dark else 'light'}")
+            for selector in ('.tasks .edge-toggle', '.conversation .edge-toggle', '.edge-page'):
+                results.extend(m.execute_script(r"""
+                    const button = document.querySelector(arguments[0]);
+                    const svg = button.querySelector('svg');
+                    const r = button.getBoundingClientRect();
+                    const move = (x, y) => window.synthesizeMouseEvent('mousemove', x, y, {}, {});
+                    const style = getComputedStyle(document.documentElement);
+                    const luma = color => color.match(/[0-9.]+/g).slice(0, 3).map(Number)
+                      .map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+                      .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+                    const sample = (state, back) => {
+                      const stroke = getComputedStyle(svg).stroke;
+                      const [dark, light] = [luma(stroke), luma(back)].sort((a,b) => a-b);
+                      return [state, stroke, (light + .05) / (dark + .05),
+                              style.getPropertyValue('--tick').trim(), getComputedStyle(svg).fill];
+                    };
+                    move(innerWidth / 2, 2);
+                    const rest = sample('rest', getComputedStyle(document.getElementById('shell-body')).backgroundColor);
+                    move(r.x + r.width / 2, r.y + r.height / 2);
+                    return [rest, sample('hover', getComputedStyle(button).backgroundColor)];
+                """, script_args=[selector]))
+        for state, stroke, contrast, tick, fill in results:
+            with self.subTest(state=state, stroke=stroke, contrast=contrast):
+                self.assertGreaterEqual(contrast, 3)
+                self.assertNotEqual(fill, 'none', 'open icons have a fill')
+                self.assertEqual(tuple(map(int, re.findall(r'\d+', stroke))),
+                                 tuple(int(tick[i:i+2], 16) for i in (1, 3, 5)))
+
+    def test_hidden_side_handles(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        for side, direction, attr in [('tasks', 1, 'tasks-hidden'), ('conversation', -1, 'talk-hidden')]:
+            toggle = f'.{side} .edge-toggle'
+            handle = f'.{side} [role=separator]'
+            hidden = lambda: m.execute_script('return document.documentElement.hasAttribute(arguments[0])', script_args=[attr])
+            for gesture in ('click', 'drag', 'keyboard'):
+                with self.subTest(side=side, gesture=gesture):
+                    if not hidden():
+                        self.real_click(m, toggle)
+                    self.wait(hidden, f'{side} hidden')
+                    self.assertEqual(m.execute_script("""
+                        const edge = document.querySelector(arguments[0]);
+                        if (!edge) return null;
+                        const line = getComputedStyle(edge, '::after');
+                        return [edge.tabIndex, edge.getAttribute('aria-valuetext'), line.content];
+                    """, script_args=[handle]), [0, 'hidden', '\"\"'])
+                    if gesture == 'keyboard':
+                        self.real_type(m, handle, Keys.ENTER)
+                    elif gesture == 'drag':
+                        drop = self.page_edge(m, direction * 120, drop=False, side=side)
+                        m.execute_script('return document.activeElement').send_keys(Keys.ESCAPE)
+                        drop()
+                        self.assertTrue(hidden(), 'Escape cancels reopening')
+                        self.page_edge(m, direction * 120, side=side)
+                    else:
+                        self.page_edge(m, side=side)
+                    self.wait(lambda: not hidden(), f'{side} shown again')
+                    self.columns_settled(m)
+
+    def test_side_edge_travel(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 0)")
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.ui_in_pane(m, tab, """
+            const widths = document.documentElement.dataset;
+            window.addEventListener('resize', () => widths.edgeWidths += `,${window.innerWidth}`);
+        """)
+        for controls, attr in [(['.tasks .edge-toggle'], 'tasks-hidden'),
+                               (['.conversation .edge-toggle'], 'talk-hidden'),
+                               (['.edge-page'], 'page-aside'),
+                               (['.tasks .edge-toggle', '.conversation .edge-toggle'], 'tasks-hidden')]:
+            for hiding in (True, False):
+                with self.subTest(controls=controls, hiding=hiding):
+                    self.ui_in_pane(m, tab, 'document.documentElement.dataset.edgeWidths = String(window.innerWidth)')
+                    seen = m.execute_async_script("""
+                        const [controls, attr, done] = arguments;
+                        const root = document.documentElement;
+                        const stack = document.getElementById('panes');
+                        const page = stack.querySelector('browser');
+                        const viewportWidths = new Set([page.offsetWidth]);
+                        const edges = new Set();
+                        const samples = [];
+                        let uncovered = 0;
+                        for (const selector of controls) document.querySelector(selector).click();
+                        const start = performance.now();
+                        requestAnimationFrame(function frame() {
+                          viewportWidths.add(page.offsetWidth);
+                          const rect = stack.getBoundingClientRect();
+                          uncovered = Math.max(uncovered, rect.width - page.offsetWidth);
+                          edges.add(Math.round(attr === 'tasks-hidden' ? rect.left : rect.right));
+                          const moves = document.getAnimations().filter(a => a.id === 'skink-edge-travel');
+                          for (const move of moves) {
+                            const progress = move.effect.getComputedTiming().progress;
+                            if (progress > 0 && progress < 1) samples.push(progress);
+                          }
+                          if (performance.now() - start < 400) requestAnimationFrame(frame);
+                          else done({samples, uncovered, edges: [...edges], sizes: [...viewportWidths], hidden: root.hasAttribute(attr)});
+                        });
+                    """, script_args=[controls, attr])
+                    self.assertEqual(seen['hidden'], hiding)
+                    self.assertGreaterEqual(len(set(seen['samples'])), 2, 'the control draws intermediate frames')
+                    self.assertLessEqual(seen['uncovered'], 1, 'no blank strip inside the moving page')
+                    if attr != 'page-aside':
+                        self.assertGreaterEqual(len(seen['edges']), 3, 'the stack takes intermediate positions')
+                        self.assertEqual(len(seen['sizes']), 2, 'the browser goes right to its new width')
+                        changes = self.ui_in_pane(m, tab, 'return document.documentElement.dataset.edgeWidths.split(",").map(Number)')
+                        self.assertEqual(changes, seen['sizes'], 'the site gets one resize, to its final width')
+
+        # Reverse while still moving, and make sure a closing pane doesn't get
+        # the keyboard or stay in the accessibility tree during the movement.
+        self.assertEqual(m.execute_async_script("""
+            const done = arguments[0];
+            const toggle = document.querySelector('.conversation .edge-toggle');
+            const input = document.querySelector('[data-testid=composer-input]');
+            const svc = Cc['@mozilla.org/accessibilityService;1'].getService(Ci.nsIAccessibilityService);
+            toggle.click();
+            requestAnimationFrame(() => {
+              input.focus();
+              const inaccessible = !svc.getAccessibleFor(input);
+              const hasKeys = document.activeElement === input;
+              const moving = document.documentElement.hasAttribute('side-travel');
+              toggle.click();
+              requestAnimationFrame(() => done([moving, hasKeys, inaccessible, toggle.getAttribute('aria-expanded')]));
+            });
+        """), [True, False, True, 'true'])
+        self.columns_settled(m)
+
+        # Both the return to the minimum and a snap all the way shut start at
+        # the position where the hand let go.
+        drag_tasks = lambda *moves: self.page_edge(m, *moves, drop=False, side='tasks')
+        for dx, expected in [(-58, 170), (-155, 16)]:
+            drop = drag_tasks(dx)
+            if expected == 16:
+                self.assertGreater(m.execute_script("return document.getElementById('panes').getBoundingClientRect().left"), 24,
+                                   'there is still something to snap shut, even far past the limit')
+            drop()
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('side-travel')"))
+            self.wait(lambda: m.execute_script("return document.getElementById('panes').getBoundingClientRect().left") == expected,
+                      f'tasks settle at {expected}px')
+
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.real_click(m, '.conversation .edge-toggle')
+        self.assertEqual(m.execute_script("""
+            const stack = document.getElementById('panes');
+            return [document.documentElement.hasAttribute('talk-hidden'),
+                    document.getAnimations().some(a => a.id === 'skink-edge-travel'),
+                    Math.abs(stack.offsetWidth - stack.querySelector('browser').offsetWidth) <= 1];
+        """), [True, False, True])
+
+    def test_tasks_handle_focus_with_page_aside(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        self.real_click(m, '.edge-page')
+        self.real_click(m, '.tasks .edge-toggle')
+        self.columns_settled(m)
+        self.real_type(m, '.tasks [role=separator]', Keys.ENTER)
+        self.assertTrue(m.execute_script("return document.activeElement?.matches('.tasks .edge-toggle')"))
+
+    def test_page_button_from_hidden_conversation(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        self.real_click(m, '.conversation .edge-toggle')
+        self.columns_settled(m)
+        before, after = m.execute_async_script("""
+            const done = arguments[0];
+            const words = document.querySelector('[data-testid=transcript]');
+            document.querySelector('.edge-page').click();
+            requestAnimationFrame(() => {
+              const move = words.getAnimations().find(a => a.id === 'skink-edge-travel');
+              move.pause();
+              move.currentTime = 16;
+              const left = words.getBoundingClientRect().left;
+              move.finish();
+              done([left, words.getBoundingClientRect().left]);
+            });
+        """)
+        self.assertGreaterEqual(before, after - 1, 'the conversation does not fly in from across the list')
+
+    def test_edge_grab_mid_movement(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        toggle = '.tasks .edge-toggle'
+        self.real_click(m, toggle)
+        self.columns_settled(m)
+
+        def move_then_hold():
+            self.assertTrue(m.execute_async_script("""
+                const done = arguments[0];
+                document.querySelector('.tasks .edge-toggle').click();
+                requestAnimationFrame(() => {
+                  const move = document.getAnimations().find(a => a.id === 'skink-edge-travel');
+                  if (!move) return done(false);
+                  move.pause();
+                  move.currentTime = 85;
+                  done(true);
+                });
+            """))
+            return self.page_edge(m, drop=False, side='tasks')
+
+        drop = move_then_hold()
+        with self.subTest('a stationary grab resumes the opening when released'):
+            self.assertTrue(m.execute_script("""
+                const stack = document.getElementById('panes');
+                return stack.querySelector('browser').offsetWidth + 1 >= stack.offsetWidth;
+            """), 'grabbing an opening edge keeps the site under it')
+            drop()
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('side-travel')"))
+        self.columns_settled(m)
+        drop = move_then_hold()
+        with self.subTest('a grabbed closing side still draws, but is inert'):
+            self.assertEqual(m.execute_script("""
+                const rows = document.querySelector('.skink-rows');
+                return [rows.getBoundingClientRect().width > 0, rows.inert];
+            """), [True, True])
+        m.execute_script("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))")
+        drop()
+        self.columns_settled(m)
+
+    def test_hiding_the_conversation_brings_the_page_back_at_its_final_width(self):
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.real_click(m, '.edge-page')
+        self.columns_settled(m)
+        self.ui_in_pane(m, tab, """
+            const widths = document.documentElement.dataset;
+            widths.edgeWidths = String(window.innerWidth);
+            window.addEventListener('resize', () => widths.edgeWidths += `,${window.innerWidth}`);
+        """)
+        self.real_click(m, '.conversation .edge-toggle')
+        self.columns_settled(m)
+        widths = self.ui_in_pane(m, tab, 'return document.documentElement.dataset.edgeWidths.split(",").map(Number)')
+        self.assertLessEqual(len(widths), 2, widths)
+        self.assertEqual(widths[-1], m.execute_script('return window.skinkPaneHost.selected().offsetWidth'))
+
     def test_page_edges(self):
         site = self.two_pages()
         m = self.run_app(ui_next=True)
@@ -6302,9 +6546,9 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         self.assertEqual(widths()[:2], [16, 16])
         self.real_click(m, '[aria-label="Show the conversation"]')
-        self.assertEqual(widths()[:2], [16, 572])
+        self.wait(lambda: widths()[:2] == [16, 572], 'the conversation returns to its saved width')
         self.real_click(m, '[aria-label="Show tasks"]')
-        self.assertEqual(widths()[0], 268)
+        self.wait(lambda: widths()[0] == 268, 'the list returns to its saved width')
         key(1, 'Enter')
         for count in (1, 2):
             mouse('mousedown', 263, count)
