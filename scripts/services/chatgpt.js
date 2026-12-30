@@ -107,10 +107,13 @@ function stops(account) {
   if (light) {
     const add = (stop, {model, name}, effort) => choices.push({stop, model, name, effort});
     const middle = light.levels.includes("medium") ? "medium" : light.levels.find(e => e === "low") ?? light.levels[0];
-    const first = light.levels[0], last = strong.levels.at(-1);
+    const first = light.levels[0];
+    // Catalog levels are sorted weakest first. Prefer high without jumping
+    // above it unless every listed level is above high.
+    const deep = strong.levels.findLast(e => efforts.indexOf(e) <= efforts.indexOf("high")) ?? strong.levels[0];
     if (first !== middle) add("Quick", light, first);
     add("Everyday", light, middle);
-    if (strong !== light || last !== middle) add("Deep", strong, last);
+    if (strong !== light || deep !== middle) add("Deep", strong, deep);
   }
   const selected = account.stop ?? "Everyday";
   return {choices, selected, missing: !choices.some(c => c.stop === selected)};
