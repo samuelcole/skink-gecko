@@ -6298,6 +6298,31 @@ class UINext(unittest.TestCase):
         self.click_passage(m)
         self.wait(lambda: self.marked(m) == self.WOODS, "the passage to be marked")
         self.assertFalse(m.execute_script(self.ASIDE)["aside"])
+        aside = lambda yes: (self.wait(lambda: m.execute_script(self.ASIDE)["aside"] is yes, f"aside: {yes}", 5), self.columns_settled(m))
+        # A link in the answer, too.
+        self.real_click(m, "[data-testid=page-toggle]")
+        aside(True)
+        self.real_click(m, "[data-testid=turn-text] a, [data-testid=turn-text] button")
+        aside(False)
+        self.assertEqual(self.showing(m), page)
+
+        # Skink can't point at a page nobody sees, and doesn't bring it back.
+        self.real_click(m, "[data-testid=page-toggle]")
+        aside(True)
+        used = self.data_root / "used"
+        used.unlink(missing_ok=True)
+        self.real_type(m, "[data-testid=composer-input]", "use " + json.dumps([["webpane_point", {"text": self.WOODS}]]) + Keys.ENTER)
+        self.wait(lambda: used.exists() and used.read_text().endswith("\n"), "the call")
+        self.assertTrue(json.loads(used.read_text().splitlines()[-1])["failed"])
+        aside(True)
+
+        # A sign-in shows over it, and leaves it aside.
+        m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn(arguments[0], () => {})", script_args=[page])
+        aside(False)
+        self.assertTrue(m.execute_script("return window.skinkPaneHost.signingIn() && window.skinkPaneHost.asidePage([...document.querySelectorAll('#panes > browser')][0].skinkTask) === null"))
+        m.execute_script("window.endSignIn()")
+        aside(True)
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.asidePage(document.querySelector('#panes > browser').skinkTask)?.currentURI.spec"), page)
 
     def test_page_aside_when_narrow(self):
         """The same edge, on its side: up past the limit and the reply has the
