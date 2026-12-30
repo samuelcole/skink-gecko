@@ -15,6 +15,8 @@ under made-up names:
 - test_only_the_agent_gets_a_pages_own_menus: beside an opened, read or outlined
   page, signed in or not. Not a menu in its header, or any of it in a private
   window or with learning off.
+- test_nothing_is_learned_with_several_tasks_on: no menus are sent, and no
+  site is asked for its guide.
 - test_signed_in_or_not_it_learns_the_same: a word the person only said stays in
   the first part of an address, and one in the site's menus in a later part too.
 - test_a_page_that_moves_on_is_not_asked_for_the_last_ones_links
@@ -70,6 +72,9 @@ class Sites(BaseHTTPRequestHandler):
         if name == "leaving" and self.path == "/":
             return self.answer(200, "<!doctype html><title>front</title><p>Welcome to leaving.<script>"
                                "fetch('/wait').then(() => { location.href = 'https://away.example/'; })</script>", "text/html")
+        if self.path.startswith("/held"):
+            self.guided.wait(60)
+            return self.answer(200, "<!doctype html><title>Held</title><p>Open until nine.", "text/html")
         if name in ("menus", "member") and "." not in self.path:
             return self.answer(200, MENUS.format(title="Page"), "text/html",
                                **({"Set-Cookie": "session_id=abc; Secure; HttpOnly; Path=/"} if name == "member" else {}))
@@ -115,7 +120,7 @@ class Sites(BaseHTTPRequestHandler):
 
 
 class UISiteFiles(UIPages):
-    def start(self, on=True, shot=True):
+    def start(self, on=True, several=False, authors=False, shot=True):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=plain.example",
                         "-keyout", scratch / "key", "-out", scratch / "cert"], check=True, capture_output=True)
@@ -129,6 +134,8 @@ class UISiteFiles(UIPages):
         Sites.asked = []
         m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={
             "skink.ui.siteLearning": on,
+            "skink.tasks.several": several,
+            "skink.ui.siteAuthoring": authors,
             "network.dns.localDomains": ",".join(f"{name}.example" for name in SITES + MOVERS),
             "network.socket.forcePort": f"443={server.server_port}",
             "network.lna.address_space.public.override": self.internet,
@@ -264,8 +271,11 @@ class UISiteFiles(UIPages):
 
         ask("tools/list")
         # The app answers on its main thread, which Marionette isn't holding here.
-        return [ask("tools/call", name=tool, arguments=args) for tool, args in (
+        told = [ask("tools/call", name=tool, arguments=args) for tool, args in (
             ("webpane_open", dict(url=f"https://{name}.example/openings")), ("webpane_read", {}), ("webpane_snapshot", {}))]
+        # And what it answers the agent that asks for the open site's guide.
+        self.guide = ask("skink/site_file", origin=f"https://{name}.example", path="/llms.txt").get("text")
+        return told
 
     def menus(self, results):
         for result in results:
@@ -277,9 +287,20 @@ class UISiteFiles(UIPages):
         for name in ("menus", "member"): # signed out, and signed in
             with self.subTest(name):
                 self.assertEqual(self.menus(self.results(m, name)), ["Home Openings Marlowe\nCatalogue"] * 3)
+                self.assertEqual(self.guide, GUIDE)
         with self.subTest("turned off"):
             m.execute_script("Services.prefs.setBoolPref('skink.ui.siteLearning', false)")
             self.assertEqual(self.menus(self.results(m, "menus")), [None] * 3)
+
+    def test_nothing_is_learned_with_several_tasks_on(self):
+        """Beside several tasks Skink doesn't learn from sites yet."""
+        m = self.start(several=True)
+        results = self.results(m, "menus")
+        with self.subTest("menus"):
+            self.assertEqual(self.menus(results), [None] * 3)
+        with self.subTest("guide"):
+            self.assertIsNone(self.guide)
+            self.assertNotIn("/llms.txt", [path for _, path, _ in Sites.asked])
 
     def test_no_menus_when_learning_was_never_on(self):
         self.assertEqual(self.menus(self.results(self.start(on=False), "menus")), [None] * 3)
@@ -338,6 +359,104 @@ class UISiteFiles(UIPages):
         self.clear(m, "page", "plain")
         self.wait(lambda: self.learned() == ["member"], "the site with no history left to go", timeout=15)
         self.wait(lambda: not m.execute_script("return Services.prefs.getBoolPref('skink.ui.siteGuides.cleared', false)"), "nothing left to clear")
+
+    def waiting_to_clear(self, m):
+        return m.execute_script("return Services.prefs.getBoolPref('skink.ui.siteGuides.cleared', false)")
+
+    def test_clearing_a_site_reaches_a_task_still_there(self):
+        """Nothing is saved for the site yet, so no list names it. The same
+        task on another site, with nothing cleared, does save what it learned."""
+        self.addCleanup(Sites.guided.set)
+        m = self.start()
+        call = lambda tool, **args: dict(name=f"pages__webpane_{tool}", arguments=args)
+        for name in ("member", "menus"):
+            Sites.guided.clear()
+            self.run_item(m, f"TELL me about https://{name}.example/hours and https://plain.example/held-{name} CALL " + json.dumps([
+                call("open", url=f"https://{name}.example/hours"), call("read"),
+                call("open", url=f"https://plain.example/held-{name}"), call("read")]))
+            self.wait(lambda: any(path == f"/held-{name}" for _, path, _ in Sites.asked), "the task to be held", timeout=30)
+            self.assertNotIn(name, self.learned())
+            if name == "menus":
+                # From history: clearing its data would also stop the page still opening.
+                self.clear(m, "visit", name)
+                self.clear(m, "page", name)
+                time.sleep(2)
+                self.wait(lambda: not self.waiting_to_clear(m), "the clearing to finish")
+            self.assertFalse(Sites.guided.is_set())
+            Sites.guided.set()
+            if name == "member":
+                self.wait(lambda: name in self.learned(), "what it learned with nothing cleared", timeout=40)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'"),
+                  "the task to end", timeout=40)
+        said = m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
+        self.assertIn("Open until nine.", said)  # a task that failed would learn nothing anyway
+        time.sleep(5)
+        self.assertIn("member", self.learned())
+        self.assertNotIn("menus", self.learned())
+
+    def test_clearing_a_site_removes_a_damaged_file(self):
+        m = self.start()
+        self.learn(m, "menus", "plain")
+        file = next(self.root.rglob("https-menus.example.json"))
+        file.write_text("damaged")
+        self.clear(m, "site", "menus")
+        self.wait(lambda: self.learned() == ["plain"], "the damaged file to go", timeout=15)
+
+    def test_clearing_beside_several_tasks(self):
+        """Skink learns nothing new there, but what it saved before still goes,
+        also while one task is at work and another waits for this Mac's AI, and
+        both go on."""
+        self.addCleanup(Sites.guided.set)
+        Sites.guided.clear()
+        m = self.start(several=True)
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("member", "menus", "plain"):
+            (folder / f"https-{name}.example.json").write_text(json.dumps({"version": 1, "site": f"https://{name}.example",
+                "searches": [dict(path="/search", key="q", misses=0, checkedForOthers=True)]}))
+        held = ("/held-one", "/held-two")
+        for path in held:
+            url = f"https://plain.example{path}"
+            self.run_item(m, f"TELL me about {url} CALL " + json.dumps([
+                dict(name="pages__webpane_open", arguments=dict(url=url)), dict(name="pages__webpane_read", arguments={})]))
+        asked = lambda: [path for _, path, _ in Sites.asked if path in held]
+        self.wait(lambda: asked() == ["/held-one"], "the first task to be at work", timeout=30)
+        self.wait(lambda: "Waiting for this Mac’s AI" in [row["status"] for row in self.rows(m)], "the second to wait", timeout=30)
+        self.clear(m, "site", "menus")
+        self.wait(lambda: self.learned() == ["member", "plain"], "only that site to go", timeout=5)
+        self.clear(m, "visit", "member")
+        self.clear(m, "history")
+        self.wait(lambda: self.learned() == [], "everything to go", timeout=5)
+        self.wait(lambda: not self.waiting_to_clear(m), "nothing left to clear")
+        self.assertEqual(asked(), ["/held-one"], "the first was still at work, and the second still waiting")
+        Sites.guided.set()
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText.includes('Open until nine.')"),
+                  "the second to finish, after the first", timeout=40)
+
+    def test_a_removed_page_waits_from_the_start(self):
+        """Quitting before Firefox has answered whether other visits are left
+        doesn't lose the clearing."""
+        m = self.start()
+        self.learn(m, "plain")
+        self.clear(m, "visit", "plain")
+        m.execute_async_script("""
+            const {PlacesUtils} = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            PlacesUtils.history.insert({url: "https://plain.example/other", visits: [{date: new Date()}]}).then(() => arguments[0]())""")
+        waits = lambda path: m.execute_async_script("""
+            const [url, done] = arguments;
+            const {PlacesUtils} = ChromeUtils.importESModule("resource://gre/modules/PlacesUtils.sys.mjs");
+            const heard = () => {
+              PlacesUtils.observers.removeListener(["page-removed"], heard);
+              done(Services.prefs.getBoolPref("skink.ui.siteGuides.cleared", false));
+            };
+            PlacesUtils.observers.addListener(["page-removed"], heard); // after Skink's own
+            PlacesUtils.history.remove(url);""", script_args=[f"https://plain.example{path}"])
+        self.assertTrue(waits("/other"))
+        self.wait(lambda: not self.waiting_to_clear(m), "nothing left to clear")
+        self.assertEqual(self.learned(), ["plain"], "there's another visit left")
+        # The page the task opened, and any other visit to the site.
+        self.assertTrue(waits("/hours"))
+        self.wait(lambda: self.learned() == [], "the site with no history left to go", timeout=15)
 
     def test_a_site_clearing_itself_removes_nothing(self):
         m = self.start()

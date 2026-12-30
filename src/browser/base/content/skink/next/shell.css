@@ -394,10 +394,11 @@
   stroke-linejoin: round;
 }
 
-/* The same line, around the page while Skink has it. */
+/* Just above the page, below everything that opens over it. In particular,
+   the new task box comes earlier in the document, so a tie puts it under. */
 .skink-page-line {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -496,6 +497,93 @@
 .skink-pane-root .skink-box-foot button:hover {
   color: var(--ink);
 }
+
+.skink-answer-choice {
+  display: block;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.skink-answer-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 4px 0;
+  border-top: 1px solid var(--line);
+  font: 14px / 20px var(--sans);
+  color: var(--ink);
+}
+
+.skink-stops {
+  display: flex;
+  justify-content: space-between;
+  position: relative;
+}
+
+.skink-wedge {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 24px;
+  pointer-events: none;
+}
+
+.skink-wedge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--tick) var(--position), var(--press) var(--position));
+  clip-path: polygon(0 92%, 100% 0, 100% 100%, 0 100%);
+}
+
+.skink-wedge[data-marked]::after {
+  content: "";
+  position: absolute;
+  left: var(--position);
+  transform: translateX(-50%);
+  width: 8px;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ink);
+  outline: 3px solid var(--type);
+}
+
+.skink-pane-root .skink-answer-options [data-stop] {
+  flex: 1;
+  min-width: 0;
+  padding: 32px 0 6px;
+  text-align: center;
+  color: var(--quiet);
+}
+
+.skink-stops [data-stop]:first-of-type { text-align: left; }
+.skink-stops [data-stop]:last-of-type { text-align: right; }
+.skink-pane-root .skink-answer-options [aria-pressed="true"] { font-weight: 600; color: var(--ink); }
+.skink-stop-example { display: block; font: 17px / 23px var(--serif); }
+.skink-answer-links { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 13px; }
+.skink-answer-links button:last-child { margin-inline-start: auto; }
+.skink-model .skink-answer-options { font-size: 13px; }
+.skink-model .skink-wedge { display: none; }
+.skink-pane-root .skink-model [data-stop] { padding-top: 0; }
+.skink-model .skink-stops { flex-wrap: wrap; gap: 8px; }
+.skink-pane-root .skink-model .skink-stops button { flex: none; }
+
+@media (min-width: 900px) {
+  :root:has(.skink-box-foot .skink-answer-options) { --open-line: min(466px, 76vh); }
+}
+
+@media (width < 900px) {
+  .skink-pane-root .skink-answer-choice button { min-height: 44px; }
+}
+
+[data-testid="add"]:has(.skink-answer-options) {
+  max-height: 90vh;
+  overflow-y: auto;
+  align-items: start;
+}
+
+/* Use the room below Go as well as below the name. */
+.skink-box-foot .skink-answer-options { margin-inline-end: -76px; }
 
 [data-testid="add"] .skink-main {
   width: 64px;
@@ -1758,6 +1846,34 @@
   content: " · no answer in time";
 }
 
+/* Leave the status its full measure. When the two don't fit, the AI
+   takes the last line rather than taking space from the status. */
+:is(.skink-item-note, .skink-task-status):has(> .skink-task-ai) {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: start;
+  align-items: end;
+  column-gap: 12px;
+}
+
+.skink-task-ai {
+  margin-inline-start: auto;
+  text-align: end;
+  font: 400 12px/18px var(--sans);
+  color: var(--ghost);
+}
+
+/* Ghost alone loses contrast against the open row's fill. */
+.skink-item[data-open] .skink-task-ai {
+  color: color-mix(in srgb, var(--quiet) 80%, var(--ghost));
+}
+
+/* Keep the row's usual clearance for the dot when there is one. */
+.skink-item:not(:has(.skink-item-mark > span)) .skink-item-note:has(> .skink-task-ai) {
+  padding-inline-end: 0;
+}
+
 .skink-task-status {
   min-width: 0;
   /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
@@ -1858,6 +1974,27 @@
 
 .skink-site-values dd {
   margin: 0;
+}
+
+.skink-tool-code {
+  margin: 10px 0 0;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-tool-code summary {
+  width: fit-content;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.skink-tool-code pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 12px / 17px ui-monospace, Menlo, monospace;
 }
 
 /* What Skink wants to do on a page. */
@@ -2166,6 +2303,12 @@
   font: 17px / 24px var(--serif);
 }
 
+.skink-choice-place strong small {
+  display: inline;
+  margin-inline-start: 8px;
+  font: 12px / 18px var(--sans);
+}
+
 .skink-choice-place span {
   display: block;
   font-size: 14px;
@@ -2324,7 +2467,13 @@
   list-style: none;
 }
 
-.skink-memories > input {
+.skink-memory-reason {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-block-start: 8px;
+}
+
+.skink-memories input {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -2339,7 +2488,11 @@
   font: inherit;
 }
 
-.skink-memories > input::placeholder {
+.skink-memory-reason input {
+  margin-block: 4px;
+}
+
+.skink-memories input::placeholder {
   color: var(--quiet);
   opacity: 1;
 }
@@ -2353,8 +2506,27 @@
   white-space: pre-wrap;
 }
 
-.skink-memories li span {
+.skink-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   font-size: 13px;
+  gap: 4px;
+}
+
+.skink-pane-root .skink-memory-actions .skink-plain {
+  flex: none;
+  padding: 0 8px;
+  min-height: 24px;
+  font: inherit;
+}
+
+.skink-memory-reason + .skink-plain {
+  margin-inline-start: -8px; /* Align the button text with the memory above. */
+}
+
+.skink-memory-actions span:empty {
+  margin-inline-start: -12px;
 }
 
 .skink-pane-root .skink-memories > .skink-plain {
@@ -2490,7 +2662,7 @@
     inset-block-start: 12px;
   }
 
-  .skink-memories > input {
+  .skink-memories input {
     font-size: 16px;
   }
 

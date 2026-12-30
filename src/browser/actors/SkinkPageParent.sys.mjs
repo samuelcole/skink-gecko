@@ -9,7 +9,11 @@
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   SkinkAgent: "resource:///actors/SkinkAgent.sys.mjs",
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
+
+const TOOL_WAIT_MS = 25000; // longer than the page gives a tool: TOOL_MS
 
 const scopes = new Map([
   ["model:prompt", "send prompts to a model"],
@@ -68,7 +72,52 @@ export class SkinkPageParent extends JSWindowActorParent {
     return this.sendQuery("Skink:Observe", {enabled});
   }
 
+  #tools = new Map(); // id -> gives a tool's code out, once
+
+  /**
+   * Runs a tool Skink wrote in this document. No AI turn is needed: the caller
+   * has asked the person about exactly this code and input.
+   *
+   * @param {object} tool
+   * @param {string} tool.origin  The site it was made for.
+   * @param {string} tool.code  The body of an async function of `input`.
+   * @param {object} tool.input
+   * @param {AbortSignal} signal
+   * @param {() => boolean} may  Asked again just before the code is given out.
+   * @returns {Promise<{text?: string, error?: string, fault?: boolean}>} JSON from
+   *   the page, or why there's none. `fault`: it was the tool's own.
+   */
+  async runTool({ origin, code, input }, signal, may) {
+    const id = Services.uuid.generateUUID().toString();
+    const { promise: stopped, resolve: stop } = Promise.withResolvers();
+    const onAbort = () => stop({ error: "Stopped" });
+    // The page stops it itself. This is for one that's too busy to.
+    const timer = lazy.setTimeout(() => stop({ error: "The page didn't answer." }), TOOL_WAIT_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+    this.#tools.set(id, () => !signal.aborted && may() ? { origin, code, input: JSON.stringify(input) } : null);
+    try {
+      if (signal.aborted) return { error: "Stopped" };
+      return await Promise.race([stopped, this.sendQuery("Skink:RunTool", { id })]);
+    } catch {
+      return { error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." };
+    } finally {
+      lazy.clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      this.#tools.delete(id);
+      try {
+        this.sendAsyncMessage("Skink:StopTool", { id });
+      } catch {
+        // The page is gone, and the tool with it.
+      }
+    }
+  }
+
   receiveMessage({ name, data }) {
+    if (name === "Skink:TakeTool") {
+      const take = this.#tools.get(data?.id);
+      this.#tools.delete(data?.id);
+      return take?.() ?? null;
+    }
     const browser = this.browsingContext.top.embedderElement;
     if (!browser) {
       return;

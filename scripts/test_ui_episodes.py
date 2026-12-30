@@ -57,7 +57,7 @@ class Episodes(UISearches):
             const resolves = local.resolvesHere.bind(local);
             local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
 
-    def shop(self, memory='installed', enabled=True, visits=False):
+    def shop(self, memory='installed', enabled=True, visits=False, several=False):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
             <label>Private <input type=password id=secret name=p></label>
@@ -72,7 +72,7 @@ class Episodes(UISearches):
         self.words = 'quillfeather'
         m = self.run_app(True, agent=AGENT, memory='stand-in', files={memory: True}, extra_prefs={
             **self.shop_prefs(), 'skink.ui.siteEpisodes': enabled, 'skink.ui.siteGuides': True,
-            'skink.ui.siteLearning': True, 'skink.ui.browsingMemory': visits,
+            'skink.ui.siteLearning': True, 'skink.ui.browsingMemory': visits, 'skink.tasks.several': several,
             'skink.test.episodeIdleMs': 300,
         })
         self.public_shop(m)
@@ -284,6 +284,9 @@ class Episodes(UISearches):
 
     def test_memory_unknown(self):
         self.no_observation(memory='pending', visits=True)
+
+    def test_several_tasks_do_not_capture_visits(self):
+        self.no_observation(several=True, visits=True)
 
     def test_switch_off(self):
         self.no_observation(enabled=False)

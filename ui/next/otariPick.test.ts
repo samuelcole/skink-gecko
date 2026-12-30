@@ -19,7 +19,7 @@ Object.assign(globalThis, {
   ChromeUtils: { importESModule: () => ({ otariRequestApi: (api: string) => api }) },
 });
 const module = "../../src/browser/actors/SkinkProviders.sys.mjs";
-const { chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, saveGateway, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
+const { otariStops, chooseZeroRetention, mayKeep, newestPick, onlineRoute, pickAgain, pickModel, pickOffering, sameAccount, saveGateway, unsureServer, useModelAnyway, useServerAnyway } = await import(module);
 
 const LARGE = "mistralai/mistral-large-4", GLM = "z-ai/glm-5.3", FIRST = "a/first";
 const listed = (...ids: string[]) => ids.map(id => ({ id }));
@@ -42,7 +42,115 @@ function server(models: Record<string, Offering[]>, then = () => {}) {
 const choose = (...ids: string[]) => chooseZeroRetention(globalThis, API, listed(...ids));
 const large = [offering("mistral:mistral-large-4", true)];
 
-test("Mistral Large 4 comes first, by its provider's exact name", async () => {
+const DEEP = "moonshotai/kimi-k3.1-pro", QUICK = "deepseek/deepseek-v4.1-flash-1214";
+
+test("a new Otari sign-in and Skink's previous pick both start on the checked Quick offering", async () => {
+  const models = { [LARGE]: large, [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false), offering("c:kimi", true)] };
+  server(models);
+  const first = await pickModel(globalThis, API);
+  assert.equal(first.model, "a:flash");
+  saved = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
+  try {
+    await pickAgain(globalThis);
+    assert.equal(JSON.parse(saved).model, first.model);
+    assert.equal(await pickAgain(globalThis), null, "a restart keeps the new choice");
+  } finally {
+    saved = "";
+  }
+});
+
+test("if Quick has no marked offering, prefer checked Deep to the old default", async () => {
+  server({ [LARGE]: large, [QUICK]: [offering("a:flash", false)], [DEEP]: [offering("b:kimi", true)] });
+  assert.equal((await pickModel(globalThis, API)).model, "b:kimi");
+});
+
+test("a waiting Quick keeps its offering after choosing Deep for the next message", async () => {
+  const before = saved;
+  try {
+    const quick = await onlineRoute({ provider: "Otari", destination: API, model: "a:flash", name: QUICK });
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, version: 3, stop: "Deep" });
+    assert.deepEqual(await newestPick(quick, true), quick);
+    assert.equal((await newestPick(quick)).model, "b:kimi");
+    saveGateway({ api: API, model: quick.model, name: QUICK, stop: "Quick", unmarked: true });
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, stop: "Deep" });
+    assert.equal(mayKeep(await newestPick(quick, true)), true, "the old offering still needs its own warning");
+  } finally { saved = before; }
+});
+
+test("only an automatic Deep pick moves to Quick on upgrade", async () => {
+  const before = saved;
+  try {
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", true)] });
+    for (const stop of [undefined, "Deep"]) {
+      saveGateway({ api: API, name: DEEP, model: "b:kimi", version: 2, checked: true, stop });
+      await pickAgain(globalThis);
+      assert.equal(JSON.parse(saved).model, stop ? "b:kimi" : "a:flash");
+    }
+  } finally { saved = before; }
+});
+
+test("only named, marked options appear; a removed Quick stays blocked rather than becoming Deep", async () => {
+  const before = saved;
+  try {
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false)] });
+    const options = await otariStops(globalThis, API);
+    assert.deepEqual(options.map((o: { stop: string }) => o.stop), ["Quick"]);
+    saveGateway(options[0]);
+    assert.equal(JSON.parse(saved).stop, "Quick");
+    server({ [DEEP]: [offering("b:kimi", true)] });
+    assert.equal(await pickAgain(globalThis), null);
+    assert.equal(JSON.parse(saved).unmarked, true);
+    const route = await onlineRoute({ provider: "Otari", destination: API, model: "a:flash" });
+    await assert.rejects(newestPick(route));
+  } finally { saved = before; }
+});
+
+test("opening the picker stops use of an exact offering that lost its mark, even with another Deep offering", async () => {
+  const before = saved;
+  try {
+    const route = await onlineRoute({ provider: "Otari", destination: API, model: "b:kimi", name: DEEP });
+    for (const alternative of [false, true]) {
+      saved = "";
+      saveGateway({ api: API, model: route.model, name: DEEP, checked: true, version: 2, stop: "Deep" });
+      server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", false), offering("c:kimi", alternative)] });
+      await otariStops(globalThis, API);
+      if (alternative) assert.equal((await newestPick(route)).model, "c:kimi");
+      else await assert.rejects(newestPick(route), { name: "SkinkChoiceGone" });
+      assert.equal(mayKeep(route), true, "an explicit task using the old offering still needs a warning");
+    }
+  } finally { saved = before; }
+});
+
+test("choosing the same Otari sign-in again keeps Quick and a failed catalog lookup leaves the other choice", async () => {
+  const before = saved;
+  try {
+    saveGateway({ api: API, model: "a:flash", name: QUICK, checked: true, version: 2, stop: "Quick" });
+    server({ [QUICK]: [offering("a:flash", true)], [DEEP]: [offering("b:kimi", true)] });
+    assert.equal((await pickModel(globalThis, API)).stop, "Quick");
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).endsWith(DEEP) ? Promise.reject(new Error()) : fetch(url, init);
+    assert.deepEqual((await otariStops(globalThis, API)).map((p: { stop: string }) => p.stop), ["Quick"]);
+  } finally { saved = before; }
+});
+
+test("returning to Otari can take checked Quick if the last Deep is gone, but not on an inconclusive check", async () => {
+  const before = saved;
+  try {
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, version: 2, stop: "Deep" });
+    const quick = { [QUICK]: [offering("a:flash", true)] };
+    for (const models of [quick, { ...quick, [DEEP]: [offering("b:kimi", false)] }]) {
+      server(models);
+      const pick = await pickModel(globalThis, API);
+      assert.deepEqual([pick.name, pick.model, pick.checked], [QUICK, "a:flash", true]);
+    }
+    server({ ...quick, [DEEP]: [] });
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).endsWith(DEEP) ? Promise.reject(new Error()) : fetch(url, init);
+    await assert.rejects(pickModel(globalThis, API), /couldn’t check/);
+  } finally { saved = before; }
+});
+
+test("when neither new model is listed, the old order still uses the provider's exact name", async () => {
   server({ [FIRST]: [offering("a:first", true)], [GLM]: [offering("nebius:zai-org/GLM-5.3", true)], [LARGE]: large });
   const pick = await choose(FIRST, GLM, LARGE);
   assert.equal(pick.model, "mistral:mistral-large-4");
@@ -173,7 +281,7 @@ test("what's saved stays when nothing will do, or the server doesn't say", async
   assert.equal(saved, old);
 });
 
-const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 1, checked: true });
+const PINNED = JSON.stringify({ api: API, model: "mistral:mistral-large-4", name: LARGE, version: 3, checked: true });
 
 test("a pick whose mark still holds is looked at on its own, and kept", async () => {
   saved = PINNED;
