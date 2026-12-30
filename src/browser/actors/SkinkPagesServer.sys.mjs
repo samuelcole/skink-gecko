@@ -239,20 +239,34 @@ async function handle(method, path, headers, body) {
       inflight.set(key, controller);
       try {
         const name = msg.params?.name;
+        const proposed = msg.params?._meta?.skink?.expectedEffect;
+        const expected = proposed === "mediaStart" ? "mediaStarted" :
+          typeof proposed === "string" && /^e[0-9]{1,10}$/.test(proposed) ? proposed : null;
+        // Only a browser host calls this closure. Neither the tool's content
+        // nor a renderer-supplied structured result can certify an observation.
+        let observedEffect = "unknown", playbackStarted;
+        const observe = (value, playback) => {
+          if (expected && value === expected) observedEffect = value;
+          playbackStarted = typeof playback === "boolean" ? playback : null;
+        };
         // A tool Skink wrote comes with its code, and is never listed here. A
         // tool of the site's own by that name wins.
         const saved = msg.params._meta?.skink?.savedTool;
         const listed = binding.listed.get(name);
         const document = saved ? !listed && { kind: "saved", saved } : listed;
         const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
-          msg.params._meta?.skink)
+          msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
+        // For the agent alone: preserve siteMenus() alongside browser observations.
+        const skink = {};
+        if (result.navigation) skink.navigation = result.navigation;
+        if (!result.isError && expected) skink.observedEffect = observedEffect;
+        if (!result.isError && playbackStarted !== undefined) skink.playbackStarted = playbackStarted;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,
           ...(structured && typeof structured === "object" && !Array.isArray(structured) &&
             { structuredContent: structured }),
-          // For the agent alone: see siteMenus() in SkinkUIHost.sys.mjs.
-          ...(result.navigation && { _meta: { skink: { navigation: result.navigation } } }) });
+          ...(Object.keys(skink).length && { _meta: { skink } }) });
       } finally {
         inflight.delete(key);
       }

@@ -775,6 +775,53 @@ export class SkinkPageChild extends JSWindowActorChild {
     return { role, name, type:el.type };
   }
 
+  // A proposal can only refer to this window's most recent snapshot. Keep
+  // the node in the child and check the same object on both sides of the call.
+  watchSiteEffect(expected, classic) {
+    const epoch = this.#inputEpoch, doc = this.document, win = this.contentWindow;
+    const current = () => this.#inputEpoch === epoch && this.manager.isCurrentGlobal &&
+      this.browsingContext.isActive && !doc.hidden;
+    if (!current()) return null;
+    if (expected === "mediaStart") {
+      const active = () => [...doc.querySelectorAll("audio,video")].filter(m => !m.paused && !m.ended);
+      if (active().length) return null;
+      let player, time;
+      return () => {
+        if (!current()) return "unknown";
+        const playing = active();
+        if (playing.length > 1) return "unknown";
+        const media = playing[0];
+        if (!media || media.seeking) {
+          player = null;
+          return media ? null : "idle";
+        }
+        if (player === media && media.currentTime > time) return "mediaStarted";
+        player = media;
+        time = media.currentTime;
+        return null;
+      };
+    }
+    if (typeof expected !== "string" || !/^e[0-9]{1,10}$/.test(expected)) return null;
+    const target = () => classic ? this.#refs.get(expected)?.el : this.#outlined.get(expected);
+    const el = target();
+    if (!el?.isConnected || el.ownerDocument !== doc) return null;
+    const visible = () => {
+      const r = el.getBoundingClientRect();
+      const left = Math.max(0, r.left), right = Math.min(win.innerWidth, r.right);
+      const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+      if (left >= right || top >= bottom ||
+          !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      // A box in the viewport may still be clipped by a scrolling ancestor
+      // or covered. Require a hit inside the target before reporting it.
+      return el.contains(doc.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+    };
+    if (visible()) return null;
+    return () => {
+      if (!current() || el !== target() || !el.isConnected || el.ownerDocument !== doc) return "unknown";
+      return visible() ? expected : null;
+    };
+  }
+
   #snapshot(first) {
     this.#refs.clear();
     const lines = [];

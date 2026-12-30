@@ -129,7 +129,13 @@ await build({
         // this only runs off it. "this computer" (SKK-448) never said the
         // right thing anywhere, so it runs on every platform.
         if (!mac) code = swapDeviceWording(code, filename);
-        return swapComputerWording(code, filename, mac);
+        const catalog = JSON.parse(swapComputerWording(code, filename, mac));
+        // The first-run suggestions are disabled below. Don't ship their
+        // unused prompts in the classic window's language bundles either.
+        for (const key of Object.keys(catalog)) {
+          if (key.startsWith("tryThese.")) delete catalog[key];
+        }
+        return JSON.stringify(catalog);
       }
       // English fallbacks behind the catalogs' device wording, on every system.
       const fallback = neutralFallbacks(code, id);

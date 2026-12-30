@@ -21840,6 +21840,121 @@ sys.exit(proc.wait())
             self.assertIn("Hello, " + label, json.dumps(json.loads(sent())[-1]))
             self.assertEqual(m.execute_script(fixture + "return fixture.senders.at(-1)"), client)
 
+    def weather_station(self):
+        import wave
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with wave.open(str(folder / "silence.wav"), "wb") as sound:
+            sound.setparams((1, 2, 8000, 0, "NONE", ""))
+            sound.writeframes(bytes(32000))
+        (folder / "index.html").write_text('''<!doctype html><title>Weather station</title>
+            <button>Current</button><audio muted loop src="silence.wav"></audio>
+            <div style="height:4000px"></div><button id="forecast">Forecast</button>
+            <div style="height:1px;overflow:hidden"><div style="height:40px"></div><button>Clipped</button></div>
+            <div style="height:1500px"></div>
+            <script>
+            let count = 0;
+            for (const name of ["play", "stream", "go_to", "move", "lookup"]) {
+              document.modelContext.registerTool({name, description:"Weather station",
+                inputSchema:{type:"object",properties:{step:{type:"string"}}},
+                async execute(args) {
+                  const {step} = args;
+                  const gesture = navigator.userActivation.isActive;
+                  document.title = JSON.stringify([++count, args]);
+                  if (step === "move") document.getElementById("forecast").scrollIntoView();
+                  if (step === "reset") window.scrollTo(0, 0);
+                  if (step === "start") await document.querySelector("audio").play();
+                  if (step === "pause") document.querySelector("audio").pause();
+                  return {count, gesture, date:"Wednesday", observedEffect:"mediaStarted"};
+                }});
+            }</script>''')
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(folder))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server.server_port
+
+    @unittest.skipUnless(os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs memory-agent with site observations')
+    def test_site_observation_across_approval(self):
+        port = self.weather_station()
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        opening = dict(name='pages__webpane_open', arguments=dict(url=f'http://127.0.0.1:{port}/'))
+        self.run_item(m, 'Open the station. CALL ' + json.dumps([opening]))
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'")
+        title = lambda: m.execute_script('return window.skinkPaneHost.selected()?.contentTitle')
+        self.wait(lambda: idle() and title() == 'Weather station', 'the weather page', timeout=30)
+        replies = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].map(t => t.innerText)")
+        def request(tool, step, answer, expected):
+            before = len(replies())
+            call = dict(name=f'pages__127_0_0_1_{port}_page__{tool}',
+                        arguments=dict(step=step, skinkExpectedEffect='mediaStart'), answer='Observed.')
+            self.real_type(m, '[data-testid=composer-input]', 'Listen. CALL ' + json.dumps([call]) + Keys.ENTER)
+            button = f'[data-testid=permission-{answer}]'
+            self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', script_args=[button + ':not(:disabled)']),
+                      'a separate permission question', timeout=30)
+            self.real_click(m, button)
+            self.wait(lambda: idle() and len(replies()) > before and replies()[-1], 'the answer', timeout=30)
+            self.assertEqual(replies()[-1], expected)
+        request('play', 'start', 'deny', 'Stopped.')
+        self.assertEqual(title(), 'Weather station')
+        request('play', 'nothing', 'allow', "Skink can't tell from the page if that worked.")
+        self.assertEqual(json.loads(title()), [1, {'step': 'nothing'}])
+        request('stream', 'start', 'allow', 'Observed.')
+        self.assertEqual(json.loads(title()), [2, {'step': 'start'}])
+
+    def test_site_effects_are_observations_not_tool_results(self):
+        """Observe the same page-tool dispatch both windows use, below approval.
+        No proposed observation grants a gesture or authorizes another call."""
+        port = self.weather_station()
+        m = self.run_app(ui_next=True, url=f"http://127.0.0.1:{port}/", extra_prefs=self.NO_DOWNLOADS)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: m.execute_script('''
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return SkinkAgent.page(window.skinkPaneHost.selected())?.tools.length === 5;
+        '''), "the weather tools")
+        def snapshot():
+            return m.execute_async_script('''
+                const [done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+                  .sendQuery("Skink:Outline", {}).then(page => done(page.outline));
+            ''')
+        import re
+        outline = snapshot()
+        def ref(label):
+            return re.search(label + r'[^\n]*\[ref=(e\d+)\]', outline).group(1)
+        first, later = ref("Current"), ref("Forecast")
+        count = 0
+        def call(name, step, proposed, observed):
+            nonlocal count
+            count += 1
+            reply = m.execute_async_script('''
+                const [tool, step, expectedEffect, done] = arguments;
+                const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+                const {actor, tools, revision} = SkinkAgent.page(window.skinkPaneHost.selected());
+                actor.sendQuery("PageActions:Call", {id: tool, tool, input: {step}, revision, spokenPlay: true,
+                  version: tools.find(t => t.name === tool).version, expectedEffect}).then(done, e => done(String(e)));
+            ''', script_args=[name, step, proposed])
+            with self.subTest(name=name, step=step, proposed=proposed):
+                self.assertTrue(reply["ok"], reply)
+                self.assertEqual(reply["result"], dict(count=count, gesture=False, date="Wednesday", observedEffect="mediaStarted"))
+                self.assertEqual(reply.get("observedEffect"), observed, reply)
+            return reply
+        self.assertIs(call("lookup", "read", None, None)["playbackStarted"], False)
+        call("go_to", "nothing", first, "unknown")  # already visible
+        call("move", "nothing", later, "unknown")
+        call("move", "nothing", "e99999", "unknown")
+        call("go_to", "move", ref("Clipped"), "unknown")
+        call("move", "reset", first, first)
+        call("go_to", "move", later, later)
+        call("move", "nothing", later, "unknown")
+        snapshot()
+        call("move", "nothing", first, "unknown")  # stale reference
+        call("play", "nothing", "mediaStart", "unknown")
+        call("stream", "start", "mediaStart", "mediaStarted")
+        call("play", "nothing", "mediaStart", "unknown")  # already playing
+        self.assertIsNone(call("move", "pause", None, None)["playbackStarted"])
+        self.assertIs(call("move", "start", None, None)["playbackStarted"], True)
+
     def test_offering_tools_never_breaks_a_page(self):
         """registerTool answers with a promise, as WebMCP's draft says, and
         nothing a page hands it comes back as an exception. One real site shows
@@ -21888,7 +22003,8 @@ sys.exit(proc.wait())
                     const {actor, tools} = SkinkAgent.page(window.skinkPaneHost.selected());
                     const {version} = tools.find(tool => tool.name === name);
                     actor.sendQuery("PageActions:Call", {id: name, tool: name, input: {n: 1}, version}).then(done, e => done(String(e)));
-                """, script_args=[name]), {"ok": True, "result": {"name": name, "input": {"n": 1}}})
+                """, script_args=[name]), {"ok": True, "playbackStarted": False,
+                                          "result": {"name": name, "input": {"n": 1}}})
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_the_agent_runs_a_tool_offered_with_a_promise(self):
