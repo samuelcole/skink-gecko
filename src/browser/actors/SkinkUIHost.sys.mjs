@@ -984,6 +984,8 @@ export function connect(window) {
     if (!host) return;
     host.holderOf = holder;
     host.view(session || null);
+    // A switch away and back can precede the visibility observer's callback.
+    if (several) watchPage();
     if (session) stopHiddenQuestion(session);
   }
 
@@ -3332,8 +3334,9 @@ export function connect(window) {
     });
   });
   function mayObserve() {
-    // A pane can change tasks mid-visit. Site learning alone can't tell us whose steps these are.
-    return !several && proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
+    // In a several-task window only visits use the hand-input listener.
+    return (!several || Services.prefs.getBoolPref("skink.ui.browsingMemory", false)) &&
+      proc && memoryOn && memoryWorks === true && !memoryStarting && !isPrivate() &&
       learnsSites() && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false);
   }
 
@@ -3342,6 +3345,8 @@ export function connect(window) {
     const browser = window.skinkPaneHost?.selected();
     if (!browser?.skinkChat?.observeStep || browser.skinkCovered || !browser.docShellIsActive ||
         browser.browsingContext?.usePrivateBrowsing !== false) return null;
+    if (several && (!viewing || browser.skinkChat.task !== viewing || browser.skinkTask !== viewing ||
+        !rememberVisits())) return null;
     const page = webDocument(browser);
     if (page?.uri.scheme !== "https" || page.uri.userPass || SkinkAgent.localAddresses.onlyLocal(page.uri)) return null;
     return { ...page, pane: browser.skinkChat };
@@ -3408,7 +3413,7 @@ export function connect(window) {
     episode = null;
     clearTimeout(old.timer);
     observePage(old, false);
-    if (save && mayObserve() && old.steps.some(step => step.do === "click")) {
+    if (save && !several && mayObserve() && old.steps.some(step => step.do === "click")) {
       episodeRequest(GUIDE + Services.uuid.generateUUID(), {
         action: "learn", generation: old.generation, origin: old.origin, steps: old.steps,
       });
@@ -3418,7 +3423,8 @@ export function connect(window) {
   function watchPage() {
     const page = episodePage();
     if (!rememberVisits()) visits.discard();
-    else if (!page || episode && episode.origin !== page.uri.prePath) visits.leave(null);
+    else if (!page || episode && (episode.origin !== page.uri.prePath ||
+        episode.pane !== page.pane || episode.chatId !== page.pane.task)) visits.leave(null);
     if (stillHere(episode) && episode.visits === rememberVisits()) return watchStay();
     endEpisode(true);
     if (!page) return;
@@ -3438,11 +3444,12 @@ export function connect(window) {
         pane !== current.pane || !stillHere(current) || !current.steps.length || current.steps.length >= 32) return;
     watchStay();
     const step = data.step;
-    if (rememberVisits() && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
+    if (inFront(current) && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
       const title = pane.browser.contentTitle;
-      visits.record({pane, origin: current.origin, generation: current.generation},
+      visits.record(current,
         {title, search: data.search, opened: step?.name});
     }
+    if (several) return; // No guide steps from concurrent tasks.
     if (!step || !(step.do === "type" ? ["textbox", "searchbox"].includes(step.role) :
         step.do === "click" && ["link", "button"].includes(step.role)) ||
         typeof step.name !== "string" || !step.name || step.name.length > 80 || /[\d@\r\n]/.test(step.name)) return;

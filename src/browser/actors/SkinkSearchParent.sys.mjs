@@ -57,13 +57,16 @@ export function browsingVisits(save, clock = lazy) {
   }
 
   function record(page, action) {
+    const { origin, generation, pane, chatId } = page;
+    // A delayed first input must neither start a visit for the new owner nor
+    // flush that owner's pending search.
+    if (!chatId || pane.task !== chatId) return;
     leave(page);
-    const { origin, generation, pane } = page;
     const search = clean(action.search), opened = clean(action.opened), title = clean(action.title);
-    if (!pane.task || typeof generation !== "string" || (!search && !opened) || search.length > 200 || opened.length > 120) return;
+    if (typeof generation !== "string" || (!search && !opened) || search.length > 200 || opened.length > 120) return;
     if (search) finish();
     if (!current) {
-      current = { origin, generation, pane, chatId: pane.task, at: new Date().toISOString(),
+      current = { origin, generation, pane, chatId, at: new Date().toISOString(),
         title: title.length <= 120 ? title : "", search, opened: [] };
     } else {
       clock.clearTimeout(current.timer);
