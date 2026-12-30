@@ -595,6 +595,8 @@ export function connect(window) {
   }
 
   function onAside(session) {
+    // Putting the page away again isn't a new request to see it.
+    if (window.skinkPaneHost.selected() === panes.get(session)?.browser) clearAttention(panes.get(session));
     stopActing(session);
     if (viewing === session) stopHiddenQuestion(session);
   }
@@ -1113,7 +1115,7 @@ export function connect(window) {
     // be had is never an error: the page is read instead.
     const kept = pane.outline?.global === shown.global && pane.outline.url === url &&
       pane.outline.online === online ? pane.outline : null;
-    if (kept?.parts[args.part - 1]) return { text: partReply(kept, args.part) };
+    if (kept?.parts[args.part - 1]) return { source: kept.global, text: partReply(kept, args.part) };
     const page = await askPage(shown.global, "Skink:Outline", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
     const now = webDocument(pane.browser);
@@ -1161,7 +1163,7 @@ export function connect(window) {
     if (!found || page()?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
   }
 
   // One step, already decided by the agent for the document and the target it
@@ -1556,7 +1558,7 @@ export function connect(window) {
           }
           return { text: failed, isError: true };
         }
-        return { text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
+        return { source: searched.from, text: JSON.stringify({ ...JSON.parse(searched.text), note: "This is where the site's own search led. Check that it shows results." }) };
       }
       if (SkinkAgent.localAddresses.refused(browser)) {
         // The same for a name that leads nowhere and one that's there: which it
@@ -1580,7 +1582,7 @@ export function connect(window) {
     if (!page || url.hash || page.uri.spec !== url.href || browser.webProgress.isLoadingDocument) return null;
     const status = await askPage(page.global, "Skink:ResponseStatus", {}, signal);
     if (signal.aborted || webDocument(browser)?.global !== page.global || !(status < 400)) return null;
-    return { text: JSON.stringify({ url: Services.io.createExposableURI(page.uri).spec, title: browser.contentTitle || "" }), there: true };
+    return { source: page.global, text: JSON.stringify({ url: Services.io.createExposableURI(page.uri).spec, title: browser.contentTitle || "" }), there: true };
   }
 
   // Opens the page for showPage(). `there` says whether the pane ended up on a
@@ -1626,7 +1628,7 @@ export function connect(window) {
     const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
     if (typeof status === "number" && status >= 400) {
       const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (!NO_SUCH_PAGE.has(status)) return { text, isError: true, there: true };
+      if (!NO_SUCH_PAGE.has(status)) return { source: loaded.global, text, isError: true, there: true };
       await takeAway(session, browser);
       return { text, isError: true };
     }
@@ -1828,7 +1830,19 @@ export function connect(window) {
   // `session` is the one the registry was made for, so a late call can only
   // reach that session's own page.
   async function dispatchTool(session, name, args, binding, signal, meta) {
-    const { from, ...result } = await runTool(session, name, args, binding, signal, meta);
+    const turn = turns.get(session);
+    // Keep the source local. A bot check ends the turn at this result, but
+    // fields can be followed by more calls before the agent hands them back.
+    const { from, source = from, ...result } = await runTool(session, name, args, binding, signal, meta);
+    if (turn && running(turn) && !signal.aborted) {
+      const page = webDocument(panes.get(session)?.browser);
+      const match = page && page.global === source ? { global: source, url: page.uri.spec } : null;
+      if (["read", "snapshot", "open"].includes(binding?.kind)) turn.lastRead = match;
+      if (binding?.kind === "targets" && result.structuredContent?.targets?.some(t => t?.secret)) {
+        const prior = turn.secretPage;
+        turn.secretPage = prior === undefined || (prior && prior.global === source && prior.url === match?.url) ? match : null;
+      }
+    }
     if (from && !result.isError) result.navigation = await siteMenus(from, signal);
     if (binding?.kind !== "open" && SkinkAgent.localAddresses.stopped(panes.get(session)?.browser)) {
       result.text = "Skink's note, not the page's: this page tried to go to an address on the user's own computer or local network, " +
@@ -1997,6 +2011,17 @@ export function connect(window) {
               procRef.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: parsed.id,
                 result: { outcome: { outcome: "selected", optionId: yes ? "allow" : "deny" } } }) + "\n")).catch(() => {});
             return;
+          }
+          // Only replace this one tagged chunk, never the rest of the answer
+          // or a saved message replayed without its live document.
+          if (parsed.method === "session/update" && parsed.params?.update?.sessionUpdate === "agent_message_chunk") {
+            const { sessionId, update } = parsed.params;
+            const reason = update._meta?.skink?.needsEyes?.reason;
+            const live = turns.get(sessionId);
+            const source = reason === "bot_check" ? live?.lastRead : reason === "sign_in" ? live?.secretPage : null;
+            const pane = panes.get(sessionId);
+            if (source && !live.stopping && !live.cancelled && update.content?.type === "text" &&
+                source.url === pane?.browser?.currentURI.spec && requestAttention(pane, source.global, reason)) return;
           }
           if (parsed.method === "_skink/task") {
             const one = turns.get(parsed.params?.sessionId);

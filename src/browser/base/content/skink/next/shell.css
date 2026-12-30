@@ -887,7 +887,6 @@
   text-align: start;
   white-space: normal;
   overflow-wrap: anywhere;
-  & img { flex: none; }
   &:hover { background: var(--press); }
 }
 
@@ -2684,7 +2683,8 @@
   color: var(--ink);
 }
 
-.skink-known-sites img {
+.skink-known-sites img,
+[data-testid="see-page"] img {
   /* Firefox’s fallback globe uses context-fill. */
   -moz-context-properties: fill;
   fill: currentColor;
