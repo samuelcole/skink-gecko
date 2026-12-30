@@ -8,6 +8,8 @@ type Drag = {
   side: Side; pointer: number; start: number; size: number; preview: number; moved: boolean;
   /** Whether the page was aside when it began: Escape goes back to that. */
   began: boolean;
+  /** Whether this is the handle of a hidden side, rather than a resize. */
+  hidden: boolean;
   /** For the task it began on. */
   put: PutAside | null;
 };
@@ -167,7 +169,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     const now = live.current;
     if (!now) return;
     hold(null);
-    if (now.side === "conversation") now.put?.(now.began);
+    if (now.side === "conversation" && !now.hidden) now.put?.(now.began);
   }
 
   const shown = { ...choices };
@@ -176,8 +178,8 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   if (needsList) shown.tasks = { ...choices.tasks, hidden: false };
   const [left, right] = fit(width, shown);
   const wide = active && width >= 900;
-  // Hidden from the keyboard, with the hand still on it.
-  const lost = !!drag && (drag.side === "tasks" ? shown.tasks.hidden || aside : shown.conversation.hidden);
+  // Don't continue a gesture if the side changed under the hand.
+  const lost = !!drag && (shown[drag.side].hidden !== drag.hidden || drag.side === "tasks" && aside !== drag.began);
   useLayoutEffect(() => { if (lost) cancel(); }, [lost]);
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -207,10 +209,12 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     const max = Math.min(limit, width - pageMinimum - (tasks ? right : left));
     const canHide = tasks ? !needsList : !required;
     const parked = !tasks && aside;
+    const reveal = () => change(side, { ...choice, hidden: false });
     const reset = () => change(side, { hidden: false, width: null });
     const resize = (px: number) => change(side, { hidden: false, width: Math.min(max, Math.max(min, px)) / width });
     // Where a hand at `x` has the edge, and whether that puts the page aside.
     const follow = (now: Drag, x: number) => {
+      if (now.hidden) return { aside, size: now.size + resist(Math.max(0, direction * (x - now.start))) };
       const hand = Math.max(canHide ? 16 : min, now.size + direction * (x - now.start));
       if (tasks) return { aside, size: Math.min(max, hand) };
       if (now.began) return { aside: !pulledOut(x - now.start, aside), size: aside ? now.size - (x - now.start) : size };
@@ -239,15 +243,22 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
         <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="2" width="16" height="14" rx="2.4"/><path d="M1 6h16M3.5 4h.01M5.500 4h.01"/></svg>
       </button>}
       {!tasks && choice.hidden && stop && <button type="button" className="edge-stop" onClick={stop}>Stop</button>}
-      {!choice.hidden && !(tasks && aside) && <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`${name} width`}
-        aria-valuemin={min} aria-valuemax={Math.round(parked ? width - left : max)} aria-valuenow={Math.round(parked ? width - left : size)}
-        aria-valuetext={parked ? "page hidden" : `${Math.round(size)} pixels${choice.width === null ? ", automatic" : ""}`}
+      {(!tasks || !aside || choice.hidden) && <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`${name} width`}
+        data-hidden={choice.hidden || undefined} aria-valuemin={choice.hidden ? size : min}
+        aria-valuemax={Math.round(parked ? width - left : max)} aria-valuenow={Math.round(parked ? width - left : size)}
+        aria-valuetext={choice.hidden ? "hidden" : parked ? "page hidden" : `${Math.round(size)} pixels${choice.width === null ? ", automatic" : ""}`}
         onDoubleClick={() => {
-          if (tasks || !aside && performance.now() - returned.current > 600) reset();
+          if (!choice.hidden && !aside && performance.now() - returned.current > 600) reset();
         }}
         onKeyDown={event => {
           if (drag) return;
           const step = event.key === "ArrowLeft" ? -direction : event.key === "ArrowRight" ? direction : 0;
+          if (choice.hidden) {
+            if (step <= 0 && event.key !== "Enter" && event.key !== "End") return;
+            event.preventDefault();
+            reveal();
+            return;
+          }
           if (parked) {
             if (!step && !["Home", "End", "Enter"].includes(event.key)) return;
             event.preventDefault();
@@ -269,17 +280,18 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           event.preventDefault();
         }}
         onPointerDown={event => {
-          if (event.button !== 0 || drag) return;
+          if (event.button !== 0 || live.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           setBack(null);
-          hold({ side, pointer: event.pointerId, start: event.clientX, size, preview: size, moved: false, began: aside, put: putAside });
+          hold({ side, pointer: event.pointerId, start: event.clientX, size, preview: size,
+            moved: false, hidden: choice.hidden, began: aside, put: putAside });
         }}
         onPointerMove={event => {
           const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
           if (!drag.moved && Math.abs(event.clientX - drag.start) < 3) return;
           const next = follow(drag, event.clientX);
-          if (!tasks) drag.put?.(next.aside, true);
+          if (!tasks && !drag.hidden) drag.put?.(next.aside, true);
           hold({ ...drag, moved: true, preview: next.size });
         }}
         onLostPointerCapture={event => { if (event.pointerId === live.current?.pointer) cancel(); }}
@@ -287,6 +299,13 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
           hold(null);
+          if (drag.hidden) {
+            if (!drag.moved || pulledOut(direction * (event.clientX - drag.start), true)) {
+              returned.current = performance.now();
+              reveal();
+            }
+            return;
+          }
           if (!drag.moved) {
             if (!parked) return;
             returned.current = performance.now();

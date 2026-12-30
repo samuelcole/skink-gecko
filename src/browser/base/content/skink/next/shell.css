@@ -852,13 +852,13 @@
   background: var(--quiet);
   opacity: .75;
 }
-/* What's left of a page that was put aside: a faint line to bring it back by. */
+/* A hidden side or a page put aside leaves a faint line to bring it back by. */
 :root[page-aside] .conversation [role="separator"] {
   right: auto;
   left: var(--list-width);
   translate: var(--edge-pull, 0) 0;
 }
-:root[page-aside] .conversation [role="separator"]:not(:hover, :focus-visible, :active)::after {
+:is(:root[page-aside] .conversation [role="separator"], .skink-edge [role="separator"][data-hidden]):not(:hover, :focus-visible, :active)::after {
   content: "";
   position: absolute;
   inset: 0 4.5px;
@@ -875,6 +875,7 @@
   color: var(--quiet);
 }
 .skink-edge button:hover:enabled { background: var(--press); }
+.skink-edge :is(.edge-toggle, .edge-page) { color: var(--tick); }
 .skink-edge svg {
   display: block;
   fill: none;
@@ -883,7 +884,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.skink-edge [aria-expanded="true"] svg { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.skink-edge [aria-expanded="true"] svg { fill: color-mix(in srgb, currentColor 18%, transparent); }
 .tasks .edge-toggle { left: 10px; }
 .conversation .edge-toggle { right: 10px; }
 .edge-page { right: 46px; }
