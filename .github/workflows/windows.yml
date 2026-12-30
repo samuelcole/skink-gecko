@@ -214,6 +214,9 @@ jobs:
           assert manifest == {"build": os.environ["SKINK_BUILD_NUMBER"], "sha256": digest}, manifest
           EOF
 
+      - name: Check that packaging does not launch the app
+        run: scripts/test-package-windows.sh
+
       - name: Make the installer
         run: SKINK_WINDOWS_CHECK_DIR="$RUNNER_TEMP/skink-windows-stage" scripts/package-windows.sh
 
