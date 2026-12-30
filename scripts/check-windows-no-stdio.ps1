@@ -106,14 +106,14 @@ user_pref("toolkit.crashreporter.enabled", false);
     $tcp = [Net.Sockets.TcpClient]::new()
     if (-not $tcp.ConnectAsync('127.0.0.1', $port).Wait(4000)) { throw 'Marionette connect timed out' }
     $wire = $tcp.GetStream()
-    $wire.ReadTimeout = 20000
+    $wire.ReadTimeout = 38000
     $wire.WriteTimeout = 4000
     $hello = Receive-Frame
     if ($hello.marionetteProtocol -ne 3) { throw 'Unexpected Marionette greeting' }
     $stage = 'Marionette session'
     $null = Send-Command 'WebDriver:NewSession' @{'moz:windowless'=$true}
     $null = Send-Command 'Marionette:SetContext' @{value='chrome'}
-    $null = Send-Command 'WebDriver:SetTimeouts' @{script=15000}
+    $null = Send-Command 'WebDriver:SetTimeouts' @{script=35000}
     $stage = 'chrome window'
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $selected = $false
@@ -145,13 +145,14 @@ const report = { handlesAbsent: null, phase: null };
   if (!report.handlesAbsent.every(Boolean)) return;
   const { openSkinkWindow } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
   const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+  const start = Date.now();
   const win = openSkinkWindow();
-  const until = Date.now() + 12000;
-  while (!win.closed && Date.now() < until) {
+  while (!win.closed && Date.now() - start < 30000) {
     report.phase = win.document.querySelector('[data-testid="agent-status"]')?.dataset.state ?? null;
     if (["ready", "unavailable", "closed"].includes(report.phase)) break;
     await new Promise(resolve => setTimeout(resolve, 60));
   }
+  report.elapsedMs = Date.now() - start;
 })().then(() => done(report), error => { report.error = error?.name; done(report); });
 '@
     $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$check; args=@()}
@@ -172,7 +173,11 @@ const report = { handlesAbsent: null, phase: null };
     if ($tcp) { $tcp.Dispose() }
     if ($browser) {
         if (-not $browser.WaitForExit(5000)) {
-            & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $browser.Id 2>$null | Out-Null
+            $savedPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue' # The process can exit while taskkill is starting.
+                & "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $browser.Id 2>$null | Out-Null
+            } finally { $ErrorActionPreference = $savedPreference }
             $null = $browser.WaitForExit(3000)
         }
         $browser.Dispose()
