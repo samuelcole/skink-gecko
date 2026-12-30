@@ -171,6 +171,16 @@ test("a confirmed mark does not promise a missing reason was kept", async () => 
   }
 });
 
+test("browsing memories show first visits in the time zone where they happened", () => {
+  const row = { id: "v", content: "Visited harbor.example.", browsing: true as const,
+    provenance: { source: "observed", site: "https://harbor.example", at: "2026-12-04T01:20:00+09:00" } };
+  assert.match(memoryLine(row, "Otari"), /From harbor.example/);
+  const visits = ["2026-12-04T01:20:00+09:00", "2026-12-05T23:45:00-08:00"];
+  const line = memoryLine({ ...row, visits }, "Otari");
+  assert.match(line, /2 days/);
+  assert.match(line, /23:45.*01:20/);
+});
+
 test("unchecked records are not described as private everywhere", () => {
   const memory = page("x").memories[0];
   assert.equal(memoryLine(memory, "ChatGPT"), "Not brought up with an online AI");

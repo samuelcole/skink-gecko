@@ -950,6 +950,8 @@ export function connect(window) {
         clearAttention(this);
         // SkinkAgent keeps how the page was last used; inUse() asks it.
         this.onUse?.(input);
+        // SkinkAgent updates the hand-input timestamp just after this callback.
+        if (episode?.pane === this && episode.visits && !episode.stayTimer) Promise.resolve().then(watchStay);
       },
       stop() {
         // Nothing of our own to cancel here: a site-tool call's own abort
@@ -2006,9 +2008,10 @@ export function connect(window) {
             }
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) {
               if (episode?.id === parsed.id && !parsed.error && typeof parsed.result?.generation === "string" &&
-                  episodePage()?.global === episode.global) {
+                  stillHere(episode)) {
                 episode.generation = parsed.result.generation;
-                observePage(episode, true);
+                if (episode.steps.length) observePage(episode, true);
+                watchStay();
               }
               return;
             }
@@ -3341,8 +3344,50 @@ export function connect(window) {
         browser.browsingContext?.usePrivateBrowsing !== false) return null;
     const page = webDocument(browser);
     if (page?.uri.scheme !== "https" || page.uri.userPass || SkinkAgent.localAddresses.onlyLocal(page.uri)) return null;
-    return page;
+    return { ...page, pane: browser.skinkChat };
   }
+
+  function stillHere(current) {
+    if (!current || episode !== current) return false;
+    const page = episodePage();
+    return page?.global === current.global && page.pane === current.pane &&
+      current.chatId === current.pane.task && page.uri.prePath === current.origin;
+  }
+
+  // A guide can finish and restart while the same page stays open. That isn't
+  // another visit. Nor is leaving it open overnight, or clearing its history.
+  const counted = new WeakSet();
+  function inFront(current) {
+    return rememberVisits() && stillHere(current) && window.document.hasFocus() &&
+      window.windowState !== window.STATE_MINIMIZED && !current.pane.browser.skinkHeld?.signIn &&
+      SkinkAgent.localAddresses.persons(current.pane.browser, true);
+  }
+  function watchStay() {
+    const current = episode;
+    if (!current?.visits || current.stayTimer || !current.chatId || current.generation === undefined ||
+        counted.has(current.global) || !inFront(current)) return;
+    const entered = new Date();
+    const front = current.pane.browser.currentURI.spec === current.origin + "/";
+    const timer = setTimeout(() => {
+      if (current.stayTimer !== timer) return;
+      current.stayTimer = null;
+      if (!inFront(current)) return;
+      counted.add(current.global);
+      const browser = current.pane.browser;
+      const address = browser.currentURI.spec;
+      const title = front && address === current.origin + "/" ? browser.contentTitle : null;
+      visits.stay({...current, entered}, address, title);
+    }, 30000);
+    current.stayTimer = timer;
+  }
+  function cancelStay() {
+    if (episode?.stayTimer) {
+      clearTimeout(episode.stayTimer);
+      episode.stayTimer = null;
+    }
+  }
+  window.addEventListener("deactivate", cancelStay);
+  window.addEventListener("activate", watchStay);
 
   function observePage(current, enabled) {
     try {
@@ -3359,6 +3404,7 @@ export function connect(window) {
   function endEpisode(save) {
     const old = episode;
     if (!old) return;
+    cancelStay();
     episode = null;
     clearTimeout(old.timer);
     observePage(old, false);
@@ -3373,21 +3419,24 @@ export function connect(window) {
     const page = episodePage();
     if (!rememberVisits()) visits.discard();
     else if (!page || episode && episode.origin !== page.uri.prePath) visits.leave(null);
-    if (episode?.global === page?.global) return;
+    if (stillHere(episode) && episode.visits === rememberVisits()) return watchStay();
     endEpisode(true);
     if (!page) return;
-    const {global, uri} = page;
+    const {global, uri, pane} = page;
     const path = uri.filePath;
-    if (!/^\/[a-zA-Z._/-]{0,127}$/.test(path) || path.includes("//")) return;
+    const guide = /^\/[a-zA-Z._/-]{0,127}$/.test(path) && !path.includes("//");
+    if (!guide && !rememberVisits()) return;
     const id = GUIDE + Services.uuid.generateUUID();
-    episode = {global, id, origin: uri.prePath, steps: [{do: "open", path}]};
+    episode = {global, id, origin: uri.prePath, pane, chatId: pane.task, visits: rememberVisits(),
+      steps: guide ? [{do: "open", path}] : []};
     episodeRequest(id, {action: "start"});
   }
 
   function observed(pane, global, data) {
     const current = episode;
     if (!current || current.global !== global || current.id !== data?.episode || current.generation === undefined ||
-        pane.browser !== window.skinkPaneHost?.selected() || episodePage()?.global !== global || current.steps.length >= 32) return;
+        pane !== current.pane || !stillHere(current) || !current.steps.length || current.steps.length >= 32) return;
+    watchStay();
     const step = data.step;
     if (rememberVisits() && (typeof data.search === "string" || step?.do === "click" && step.role === "link")) {
       const title = pane.browser.contentTitle;
@@ -3412,6 +3461,7 @@ export function connect(window) {
     window.addEventListener("unload", () => Services.prefs.removeObserver(pref, watchPage), {once: true});
   }
   function pendingChanged() {
+    if (episode) counted.add(episode.global);
     visits.discard();
     endEpisode(false);
     const pending = Services.prefs.getBoolPref(clearing, false);
