@@ -6362,6 +6362,14 @@ class UINext(unittest.TestCase):
                 let_go()
                 m.execute_script("document.querySelector(arguments[0]).click()", script_args=[button])
 
+    def test_page_edge_past_its_smallest(self):
+        """One more press hides the side, at a width where rounding is off."""
+        m = self.start_beside_page()
+        self.look(m, 1600, 800)
+        self.edge_key(m, "Home")
+        self.edge_key(m, "ArrowRight")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('talk-hidden')"), "the conversation to go", 5)
+
     def test_page_edge_of_a_side_a_question_brought_back(self):
         """Its new width stays, though the side was hidden."""
         m = self.start_beside_page()
@@ -6390,14 +6398,24 @@ class UINext(unittest.TestCase):
         bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
         if bar() == "away":
             self.real_click(m, "[data-testid=bar]")
-        self.wait(lambda: bar() == "up", "the open reply")
-        self.columns_settled(m)
-        let_go = self.page_edge(m, -40, drop=False, axis="y")
-        m.execute_script("document.querySelector('[data-testid=put-away]').click()")
-        self.wait(lambda: bar() == "away", "the bar", 5)
-        let_go()
-        time.sleep(0.5)
-        self.assertEqual(bar(), "away")
+        aside = lambda: m.execute_script(self.ASIDE)["aside"]
+        for began, by in ((False, -40), (True, 300)):
+            with self.subTest(aside=began):
+                if bar() == "away":
+                    self.real_click(m, "[data-testid=bar]")
+                self.wait(lambda: bar() == "up", "the open reply")
+                self.columns_settled(m)
+                if began:
+                    self.page_edge(m, -40, -700, axis="y")
+                    self.wait(aside, "the page to go", 5)
+                    self.columns_settled(m)
+                let_go = self.page_edge(m, by / 2, by, drop=False, axis="y")
+                self.wait(lambda: not aside(), "the page", 5)
+                m.execute_script("document.querySelector('[data-testid=put-away]').click()")
+                self.wait(lambda: bar() == "away", "the bar", 5)
+                let_go()
+                time.sleep(0.5)
+                self.assertEqual((bar(), aside()), ("away", False))
 
     def test_reply_edge_and_a_question(self):
         """In a narrow window, a question calls off a drag of the reply's edge."""

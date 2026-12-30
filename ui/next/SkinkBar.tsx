@@ -126,11 +126,14 @@ export function ReplyEdge({ section, about, aside, putAside, fold }: {
     };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
+    // A button pressed from the keyboard: the drag is over before it acts.
+    window.addEventListener("click", cancel, true);
     // Let go where the edge no longer is. On the edge itself, it's over by now.
     for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, ended);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
+      window.removeEventListener("click", cancel, true);
       for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);

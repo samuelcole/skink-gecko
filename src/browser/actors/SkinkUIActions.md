@@ -327,8 +327,11 @@ other tools doesn't matter. While a web page is on show beside the chat, each
 `tools/list` reply also names it, as `_meta.skink.openPage`
 (`{host, path, title}`, the site's own words, without the address's sign-in
 part, query or fragment). The agent tells the model the person chose: the local
-one, or an online one that can search and read pages. No other page tool exists
-here: no reads, no snapshots, no clicks, no linked sites.
+one, or an online one that can search and read pages. The rest are
+`baseTools()`: reading the page (`webpane_read`, `webpane_snapshot`), pointing
+at words, acting on it (`webpane_targets`, `webpane_act`) and setting a site's
+level. Skink can read and act on a page the person put aside, and prepare a
+passage to highlight when it comes back. Its own site tools still need it on show.
 
 ## Actions
 

@@ -133,11 +133,14 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
+    // A button pressed from the keyboard: the drag is over before it acts.
+    window.addEventListener("click", cancel, true);
     // Let go where the edge no longer is. On the edge itself, it's over by now.
     for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, ended);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
+      window.removeEventListener("click", cancel, true);
       for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, ended);
     };
   }, [!!drag]);
@@ -255,7 +258,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
             // At its limit one more press goes past it. A key held down stops there.
             case "ArrowLeft": case "ArrowRight":
               if (step > 0 && !tasks && putAside && size >= max - 1) { if (!event.repeat) put(true); }
-              else if (step < 0 && canHide && size <= min) { if (!event.repeat) change(side, { ...choice, hidden: true }); }
+              else if (step < 0 && canHide && size <= min + 1) { if (!event.repeat) change(side, { ...choice, hidden: true }); }
               else resize(size + step * 16);
               break;
             case "Home": resize(min); break;
