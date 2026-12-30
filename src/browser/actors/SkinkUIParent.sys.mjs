@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
+import { startWithDiscardedStderr } from "resource:///actors/SkinkSubprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, checkGrant, checkMovedSignIn, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
@@ -199,7 +199,7 @@ export async function startAgent(model, gateway, options = {}) {
         environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", runtimeFolder(sha256), "runtime");
     }
   }
-  const proc = await Subprocess.call({
+  const proc = await startWithDiscardedStderr({
     command: PathUtils.join(bin, WINDOWS ? "skink-agent.exe" : "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: {

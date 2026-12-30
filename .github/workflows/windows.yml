@@ -294,6 +294,16 @@ jobs:
           python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
             UINext.test_a_new_person_starts_in_the_new_window
 
+      - name: Check agent startup without console handles
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path results -Force | Out-Null
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -File scripts/check-windows-no-stdio.ps1 > results/windows-no-stdio.json
+          $code = $LASTEXITCODE
+          Get-Content results/windows-no-stdio.json
+          exit $code
+
       - name: Check conversations, pages and Settings with a stand-in AI
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |

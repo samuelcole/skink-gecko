@@ -2,7 +2,7 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,22 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,23 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
@@ -18,6 +18,7 @@ index 04f4e98640..4e04228047 100644
 +    "SkinkSearchChild.sys.mjs",
 +    "SkinkSearchParent.sys.mjs",
 +    "SkinkServices.sys.mjs",
++    "SkinkSubprocess.sys.mjs",
 +    "SkinkUIChild.sys.mjs",
 +    "SkinkUIHost.sys.mjs",
 +    "SkinkUIParent.sys.mjs",
