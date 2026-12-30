@@ -3185,12 +3185,16 @@ export function connect(window) {
     if (!current?.visits || current.stayTimer || !current.chatId || current.generation === undefined ||
         counted.has(current.global) || !inFront(current)) return;
     const entered = new Date();
+    const front = current.pane.browser.currentURI.spec === current.origin + "/";
     const timer = setTimeout(() => {
       if (current.stayTimer !== timer) return;
       current.stayTimer = null;
       if (!inFront(current)) return;
       counted.add(current.global);
-      visits.stay({...current, entered});
+      const browser = current.pane.browser;
+      const address = browser.currentURI.spec;
+      const title = front && address === current.origin + "/" ? browser.contentTitle : null;
+      visits.stay({...current, entered}, address, title);
     }, 30000);
     current.stayTimer = timer;
   }

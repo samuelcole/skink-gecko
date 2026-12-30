@@ -75,14 +75,16 @@ export function browsingVisits(save, clock = lazy) {
     current.timer = timer;
   }
 
-  function stay({origin, generation, pane, chatId, entered}) {
+  function stay({origin, generation, pane, chatId, entered}, address, pageTitle) {
     if (!chatId || pane.task !== chatId || typeof generation !== "string") return;
     // Preserve the date on the person's clock, including when UTC is a day away.
     const offset = -entered.getTimezoneOffset();
     const local = new Date(entered.getTime() + offset * 60000).toISOString().slice(0, 19);
     const digits = n => String(n).padStart(2, "0");
     const zone = `${offset < 0 ? "-" : "+"}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
-    save({origin, generation, chatId, kind: "stay", at: local + zone, text: `Visited ${new URL(origin).host}.`});
+    const title = address === origin + "/" ? clean(pageTitle) : "";
+    save({origin, generation, chatId, kind: "stay", at: local + zone, text: `Visited ${new URL(origin).host}.`,
+      ...(title && title.length <= 120 && {title})});
   }
 
   return { record, leave, discard, stay };

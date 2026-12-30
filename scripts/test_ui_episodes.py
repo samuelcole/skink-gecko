@@ -57,7 +57,7 @@ class Episodes(UISearches):
             const resolves = local.resolvesHere.bind(local);
             local.resolvesHere = async channel => channel.URI.host === 'books.example' ? false : resolves(channel);''')
 
-    def shop(self, memory='installed', enabled=True, visits=False, several=False):
+    def shop(self, memory='installed', enabled=True, visits=False, several=False, front=False):
         form = '''<button id=next onclick="this.textContent='Advanced'">Next</button>
           <form autocomplete=off onsubmit="event.preventDefault(); document.title='Submitted'">
             <label>Private <input type=password id=secret name=p></label>
@@ -66,7 +66,9 @@ class Episodes(UISearches):
             <label>Code <input autocomplete=one-time-code id=code></label><button id=login>Sign in</button>
           </form><form autocomplete=off onsubmit="event.preventDefault(); document.title='Results'">
           <label>Search <input id=box name=q type=search></label><button id=go>Search</button>
-          </form><script>history.replaceState(null, '', '/books.html?q=old#ignored')</script>'''
+          </form>'''
+        if not front:
+            form += "<script>history.replaceState(null, '', '/books.html?q=old#ignored')</script>"
         self.enterContext(mock.patch.dict(SITES, books=(form, None)))
         self.origin = 'https://books.example'
         self.words = 'quillfeather'
@@ -303,6 +305,15 @@ class Episodes(UISearches):
         self.assertEqual(observation['text'], 'Visited books.example.')
         self.assertTrue(observation['chatId'])
         self.assertRegex(observation['at'], r'T\d\d:\d\d:\d\d[+-]\d\d:\d\d$')
+
+    def test_stay_on_front_page(self):
+        m = self.shop(visits=True, front=True)
+        self.click_page(m, '#box')
+        stays = lambda: [e for e in self.episodes() if e.get('observation', {}).get('kind') == 'stay']
+        self.wait(stays, 'a stay at the site root', timeout=38)
+        visit, = stays()
+        self.assertEqual(visit['observation']['title'], 'front')
+        self.assertEqual(visit['observation']['text'], 'Visited books.example.')
 
     def test_several_tasks_do_not_capture_visits(self):
         self.no_observation(several=True, visits=True)

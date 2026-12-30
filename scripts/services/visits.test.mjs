@@ -69,6 +69,14 @@ assert.equal(Date.parse(saved[7].at), stay.entered.getTime());
 first.pane.task = "other";
 visits.stay({ ...stay, pane: first.pane });
 assert.equal(saved.length, 8);
+for (const path of ["/article", "/?name=someone", "/#private", "/?", "/#"]) {
+  visits.stay(stay, page.origin + path, "Not the front page");
+  assert.ok(!("title" in saved.at(-1)));
+}
+visits.stay(stay, page.origin + "/", "  One  |\nWorld news  ");
+assert.equal(saved.at(-1).title, "One | World news");
+visits.stay(stay, page.origin + "/", "x".repeat(121));
+assert.ok(!("title" in saved.at(-1)));
 assert.doesNotMatch(saved[6].text, /clay/);
 visits.record({ ...page, pane: { task: null } }, search);
 assert.equal(timer, null);
