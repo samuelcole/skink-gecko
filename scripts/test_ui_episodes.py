@@ -285,6 +285,25 @@ class Episodes(UISearches):
     def test_memory_unknown(self):
         self.no_observation(memory='pending', visits=True)
 
+    def test_stay_without_a_search(self):
+        m = self.shop(visits=True)
+        stays = lambda: [e for e in self.episodes() if e.get('observation', {}).get('kind') == 'stay']
+        # Skink opened it. Prove the AI-only control for a full dwell interval.
+        time.sleep(31)
+        self.assertFalse(stays())
+        self.click_page(m, '#box')
+        self.wait(lambda: self.in_page(m, '#box', 'box.matches(":focus")'), 'the person took the page')
+        time.sleep(28)
+        self.assertFalse(stays(), 'a short look does not count')
+        self.wait(stays, 'a visit without a search or link', timeout=8)
+        visit, = stays()
+        self.assertEqual(visit['origin'], self.origin)
+        observation = visit['observation']
+        self.assertEqual(set(observation), {'kind', 'chatId', 'at', 'text'})
+        self.assertEqual(observation['text'], 'Visited books.example.')
+        self.assertTrue(observation['chatId'])
+        self.assertRegex(observation['at'], r'T\d\d:\d\d:\d\d[+-]\d\d:\d\d$')
+
     def test_several_tasks_do_not_capture_visits(self):
         self.no_observation(several=True, visits=True)
 
