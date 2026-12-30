@@ -122,9 +122,12 @@ export function ReplyEdge({ section, about, aside, putAside, fold }: {
     };
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", cancel);
+    // Let go where the edge no longer is. On the edge itself, it's over by now.
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, cancel);
     return () => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", cancel);
+      for (const end of ["pointerup", "pointercancel"]) window.removeEventListener(end, cancel);
     };
   }, [!!drag]);
   const height = aside ? null : drag?.moved ? drag.now : high === null ? null : Math.min(high, most);

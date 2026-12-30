@@ -431,6 +431,12 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
+/** Which question a task has for the person now. Empty without one: the
+ * requests kept for each session include answered ones. */
+function asks(item: Item, view: TaskView, share: ShareAsked | undefined): string {
+  return String(view.waiting?.requestId ?? share?.id ?? (item.status === "waiting" ? "waiting" : ""));
+}
+
 /** What a click on a passage came to, when it can't be shown. */
 const NOT_SHOWN = {
   notFound: "No longer on the page",
@@ -2029,7 +2035,7 @@ function Conversation({
         {itemName(item)}
       </h2>
       <PageLine place={place} narrow={bar} runs={onPage && working} />
-      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} about={`${id} ${asking || !!share || !!(item.sessionId && permissionRequests[item.sessionId])}`} aside={aside} putAside={putAside} fold={putAway} />}
+      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} about={`${id} ${asks(item, view, share)}`} aside={aside} putAside={putAside} fold={putAway} />}
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
@@ -2301,6 +2307,8 @@ function ListScreen({
   const pageShown = usePageShown();
   const pageAside = usePageAside();
   const signingIn = useSigningIn();
+  const openView = useTaskView(open && list ? list.conversation(open.identifier) : null);
+  const question = open ? asks(open, openView, shareAsked.find(({ session }) => session === open.sessionId)) : "";
   const nothingOpen = !conversationShown && !pageShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
@@ -2583,10 +2591,10 @@ function ListScreen({
         </div>
       </main>
       <UnderPage />
-      <PageEdges client={agent?.client ?? null} task={open?.identifier ?? null} active={pageShown || (pageAside && conversationShown)}
+      <PageEdges client={agent?.client ?? null} about={`${openId} ${question}`} active={pageShown || (pageAside && conversationShown)}
         aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold) => !!paneHost()?.setAside?.(viewed, on, hold) : null}
         needsList={!!asking || !!state.error || !!trouble}
-        required={!!open && (open.status === "waiting" || !!open.sessionId && (!!permissionRequests[open.sessionId] || shareAsked.some(asked => asked.session === open.sessionId)))}
+        required={question !== ""}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
           state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : null} />
       {

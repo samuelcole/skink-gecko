@@ -494,8 +494,9 @@ const host = {
       else if (!on && hold && was) lifted = { task, page: was };
       return true;
     }
-    // Called off once a sign-in had opened: aside again when that closes.
-    if (on && was && signInOf(page)) {
+    // Called off once a sign-in had opened, or the page had failed: the next
+    // one to show here is aside again.
+    if (on && was && (!page || signInOf(page))) {
       aside.set(task, was);
       return true;
     }
@@ -705,7 +706,10 @@ const host = {
     }
     // One behind a page that hasn't loaded yet is still the one last reported.
     if (!putAway && (wasFront || b.skinkAddress)) frontChanged(b.skinkTask, true);
-    if (!failed && !putAway && !lastOf(b.skinkTask)) aside.delete(b.skinkTask);
+    if (!failed && !putAway && !lastOf(b.skinkTask)) {
+      aside.delete(b.skinkTask);
+      if (lifted?.task === b.skinkTask) lifted = null;
+    }
     if (shown === b) shown = toShow(viewing);
     if (!failed && !lastOf(b.skinkTask)) coming.delete(b.skinkTask);
     render();
