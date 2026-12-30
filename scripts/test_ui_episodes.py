@@ -315,12 +315,69 @@ class Episodes(UISearches):
         self.assertEqual(visit['observation']['title'], 'front')
         self.assertEqual(visit['observation']['text'], 'Visited books.example.')
 
-    def test_several_tasks_do_not_capture_visits(self):
-        self.no_observation(several=True, visits=True)
+    def test_several_tasks_without_visits(self):
+        self.no_observation(several=True)
 
-    def test_several_tasks_do_not_capture_front_page_stays(self):
-        # Even when several tasks can learn site guides, a full foreground
-        # stay must not send the site or its title to browsing memory.
+    def test_several_tasks_same_site(self):
+        m = self.shop(several=True, visits=True)
+        owner = lambda: m.execute_script('return window.skinkPaneHost.selected()?.skinkChat?.task')
+        first = owner()
+        self.assertTrue(first)
+        self.words = 'linen'
+        self.submit(m)
+        self.ask_scripted_calls(m, [['webpane_open', {'url': self.origin + '/'}]], same_task=False)
+        self.wait(lambda: self.title(m) == 'front' and owner() != first, 'second bookshop')
+        second = owner()
+        self.assertTrue(second)
+        self.words = 'paper'
+        self.submit(m)
+        self.wait(lambda: len(self.episodes()) >= 2, 'a visit for each task', timeout=22)
+        a, b = self.episodes()
+        for visit, task, words, other in [(a, first, 'linen', 'paper'), (b, second, 'paper', 'linen')]:
+            self.assertEqual(visit['action'], 'observe')
+            self.assertEqual(visit['observation']['chatId'], task)
+            self.assertIn(words, visit['observation']['text'])
+            self.assertNotIn(other, visit['observation']['text'])
+
+    def test_transfer_and_clear_during_a_search(self):
+        m = self.shop(several=True, visits=True)
+        self.words = 'linen'
+        self.submit(m)
+        # Reproduce adoptPage's ownership change without loading a new document.
+        # Move back before replaying a late input: owner and global match again,
+        # so only the episode id can distinguish it from a fresh search.
+        owner = m.execute_script('''
+          const host = window.skinkPaneHost, pane = host.selected().skinkChat;
+          const old = pane.task, global = pane.browser.browsingContext.currentWindowGlobal;
+          const input = window.messages.filter(([name]) => name === 'Skink:Observed')
+            .map(([, data]) => JSON.parse(data)).find(data => data.search);
+          window.lateInput = () => pane.observeStep(global, {...input, search: 'late'});
+          for (const task of ['temporary', old]) {
+            const from = pane.task;
+            pane.task = task;
+            host.adopt(from, task);
+            pane.report();
+          }
+          return input?.episode && old;
+        ''')
+        self.assertTrue(owner)
+        self.wait(lambda: self.episodes(), 'the original visit on transfer')
+        visit, = self.episodes()
+        self.assertEqual(visit['observation']['chatId'], owner)
+        self.assertIn('linen', visit['observation']['text'])
+        self.wait(lambda: self.title(m) == 'Results', 'the same document back')
+        self.click_page(m, '#box')
+        self.press(m, 's')
+        self.click_page(m, '#go')
+        self.wait(lambda: m.execute_script('''return window.messages.some(([name, data]) =>
+            name === 'Skink:Observed' && JSON.parse(data).search === 'linens')'''), 'fresh episode')
+        m.execute_script('''window.lateInput();
+          Services.obs.notifyObservers(null, 'browser:purge-sessionStorage', null);''')
+        self.wait(lambda: (self.data_root / 'tried-memory').exists(), 'history clear')
+        time.sleep(16)  # past the buffer's 15-second flush
+        self.assertEqual(self.episodes(), [visit])
+
+    def test_several_tasks_front_page_stay(self):
         m = self.shop(several=True, visits=True, front=True)
         self.click_page(m, '#box')
         focused = lambda: self.in_page(m, '#box', 'box.matches(":focus")')
@@ -328,7 +385,11 @@ class Episodes(UISearches):
         time.sleep(35)
         self.assertTrue(focused())
         self.assertEqual(self.title(m), 'front')
-        self.assertFalse(self.episodes(), 'a front-page stay escaped the several-task gate')
+        visit, = self.episodes()
+        self.assertEqual(visit['observation']['kind'], 'stay')
+        self.assertEqual(visit['observation']['title'], 'front')
+        self.assertEqual(visit['observation']['chatId'],
+                         m.execute_script('return window.skinkPaneHost.selected().skinkChat.task'))
 
     def test_switch_off(self):
         self.no_observation(enabled=False)

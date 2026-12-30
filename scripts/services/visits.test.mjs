@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 
-// Site learning can work across tasks before hand observations can. Exercise
-// the host's own gate with learning allowed, even in a several-task window.
+// Concurrent tasks opt into visits separately from site learning.
 const host = readFileSync(new URL("../../src/browser/actors/SkinkUIHost.sys.mjs", import.meta.url), "utf8");
 const gate = host.match(/function mayObserve\(\) \{[^]*?\n  \}/)[0];
-const allowsObservation = several => runInNewContext(`${gate}\nmayObserve()`, {
+const allowsObservation = (several, visits = false) => runInNewContext(`${gate}\nmayObserve()`, {
   several, proc: true, memoryOn: true, memoryWorks: true, memoryStarting: false,
   isPrivate: () => false, learnsSites: () => true,
-  Services: { prefs: { getBoolPref: name => name === "skink.ui.siteEpisodes" } },
+  Services: { prefs: { getBoolPref: name => name === "skink.ui.siteEpisodes" || visits && name === "skink.ui.browsingMemory" } },
 });
 assert.equal(allowsObservation(false), true);
-assert.equal(allowsObservation(true), false, "several tasks must not observe even with site learning on");
+assert.equal(allowsObservation(true), false);
+assert.equal(allowsObservation(true, true), true);
 
 const source = readFileSync(new URL("../../src/browser/actors/SkinkSearchParent.sys.mjs", import.meta.url));
 const { browsingVisits } = await import("data:text/javascript;base64," + source.toString("base64"));
@@ -23,8 +23,8 @@ const visits = browsingVisits(visit => saved.push(visit), {
   setTimeout(fn, delay) { assert.equal(delay, 15000); return timer = fn; },
   clearTimeout(fn) { assert.equal(fn, timer); timer = null; },
 });
-const page = { origin: "https://one.example", generation: "g", pane: { task: "a" } };
-const elsewhere = { ...page, pane: { task: "b" } };
+const page = { origin: "https://one.example", generation: "g", chatId: "a", pane: { task: "a" } };
+const elsewhere = { ...page, chatId: "b", pane: { task: "b" } };
 const search = { title: "One  \n Catalog", search: "clay" };
 visits.record(page, search);
 const late = timer;
@@ -63,14 +63,19 @@ assert.doesNotMatch(saved[4].text, /clay/);
 
 // The first generation is the empty string. A pane can move to another
 // task without changing identity; never attach the new task's link to it.
-const first = { ...page, generation: "", pane: { task: "old" } };
+const first = { ...page, generation: "", chatId: "old", pane: { task: "old" } };
 visits.record(first, search);
 first.pane.task = "new";
-visits.record(first, { opened: "New task" });
+visits.record(first, { opened: "Late input" });
+assert.equal(saved.length, 5);
+visits.record({ ...first, chatId: "new" }, { opened: "New task" });
 timer();
 assert.equal(saved[5].chatId, "old");
 assert.doesNotMatch(saved[5].text, /New task/);
 assert.equal(saved[6].chatId, "new");
+assert.doesNotMatch(JSON.stringify(saved), /Late input/);
+visits.record(first, search);
+assert.equal(timer, null, "an old episode cannot start a visit after transfer");
 
 // A stay is a fact about the site alone, not the page's title or its contents.
 const stay = { ...page, chatId: "a", entered: new Date(2026, 11, 4, 11, 23) };
