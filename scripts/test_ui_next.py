@@ -1329,7 +1329,7 @@ class UINext(unittest.TestCase):
         (self.output / f"{name}.png").write_bytes(data)
         return decode_png(data)
 
-    def ui_in_pane(self, m: Marionette, tab_id: str, code: str, *values):
+    def ui_in_pane(self, m: Marionette, tab_id: str, code: str, *values, sandbox="skk438"):
         """Run `code` inside a specific pane's content document, through the
         same mechanism scripts/e2e.py's Skink.ui() already uses for the old
         UI's chat browser: MarionetteCommands, the JSWindowActor Marionette
@@ -1338,13 +1338,13 @@ class UINext(unittest.TestCase):
         custom chrome window where Marionette's own content-context window
         enumeration does not (see R3's note in the method below)."""
         result = m.execute_async_script("""
-            const [tabId, code, values, done] = arguments;
+            const [tabId, code, values, sandboxName, done] = arguments;
             const b = window.skinkPaneHost.find(tabId);
             const g = b && b.browsingContext && b.browsingContext.currentWindowGlobal;
             if (!g) { done({error: "no windowGlobal for pane " + tabId}); return; }
-            g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName: "skk438", newSandbox: true, timeout: 5000})
+            g.getActor("MarionetteCommands").executeScript(code, values, {sandboxName, newSandbox: true, timeout: 5000})
                 .then(value => done({value}), e => done({error: String(e)}));
-        """, script_args=[tab_id, code, list(values)])
+        """, script_args=[tab_id, code, list(values), sandbox])
         if "error" in result:
             self.fail(f"content script in pane {tab_id} failed: {result['error']}")
         return result.get("value")
@@ -1781,6 +1781,53 @@ class UINext(unittest.TestCase):
         self.assertEqual(result["during"]["access"], ["https://permissions-test.invalid"],
                          "a load during a save must not answer with the policy from before it")
         self.assertEqual(result["next"], "saved")
+
+    def test_video_stays_in_the_page(self):
+        # Run from the Firefox tree with mach python. Its eight-second test
+        # clip needs a shorter minimum than Firefox's usual 45 seconds.
+        clip = Path('toolkit/components/pictureinpicture/tests/test-video-long.mp4')
+        if not clip.is_file():
+            self.skipTest('needs the Firefox test video; run with scripts/slot.sh tool -- ./mach python')
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copyfile(clip, folder / 'clip.mp4')
+        (folder / 'index.html').write_text('''<!doctype html>
+            <video controls muted autoplay loop width="480" src="clip.mp4"></video>
+            <script>
+              const video = document.querySelector('video');
+              video.dataset.media = typeof video.requestPictureInPicture;
+            </script>''')
+        url = self.pages_server(folder) + '/index.html'
+        m = self.run_app(True, extra_prefs={
+            'media.videocontrols.picture-in-picture.video-toggle.min-video-secs': 5,
+        })
+        self.wait(lambda: m.execute_script('return !!window.skinkPaneHost'), 'pane host')
+        m.execute_script('window.skinkPaneHost.open(arguments[0], {})', script_args=[url])
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'video page')
+        tab = str(m.execute_script(self.PAGE)['id'])
+        self.wait(lambda: self.ui_in_pane(m, tab, '''
+            const v = document.querySelector('video');
+            return v && !v.paused && v.currentTime > 0.5 && v.videoWidth > 0;
+        '''), 'video playing')
+        m.execute_script('''
+            const rect = window.skinkPaneHost.selected().getBoundingClientRect();
+            window.synthesizeMouseEvent('mousemove', rect.x + 120, rect.y + 120, {}, {});
+        ''')
+        self.wait(lambda: self.ui_in_pane(m, tab, '''
+            const v = document.querySelector('video');
+            return v.matches(':hover') && v.currentTime > 1;
+        '''), 'pointer over the playing video')
+        state = self.ui_in_pane(m, tab, '''
+            const v = document.querySelector('video');
+            const toggle = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
+            return [toggle.hidden, v.dataset.media];
+        ''', sandbox='system')  # Only chrome can inspect Firefox's closed video controls.
+        self.screenshot(m, 'video-in-page')
+        self.assertEqual(state, [True, 'undefined'])
+        # Skink has neither Firefox's video menu nor its key binding. Check
+        # the switch used by nsContextMenu and PictureInPicture.onCommand.
+        self.assertFalse(m.execute_script('''
+            return Services.prefs.getBoolPref('media.videocontrols.picture-in-picture.enabled');
+        '''))
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the

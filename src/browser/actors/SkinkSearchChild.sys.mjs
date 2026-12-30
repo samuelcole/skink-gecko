@@ -18,7 +18,8 @@ export function searchWords(form) {
   let words = null;
   for (const field of form.elements) {
     if (!["input", "textarea"].includes(field.localName)) continue;
-    if (PERSONAL.has(field.type)) return null;
+    // hasBeenTypePassword is Firefox's own: "Show password" makes one plain text.
+    if (PERSONAL.has(field.type) || field.hasBeenTypePassword) return null;
     // Firefox's own reading of autocomplete: a name, an address, a card.
     if (!["", "on", "off"].includes(field.getAutocompleteInfo?.()?.fieldName ?? "")) return null;
     if (FILLED.has(field.type) && field.value !== field.defaultValue) return null;
