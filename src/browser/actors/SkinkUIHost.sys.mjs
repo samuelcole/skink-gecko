@@ -573,6 +573,8 @@ export function connect(window) {
     const question = turn?.question;
     if (!question) return false;
     if (several && !answered && window.skinkPaneHost?.signingIn()) return false;
+    // The person may still let the edge go back.
+    if (!answered && window.skinkPaneHost?.tryingAside?.(session)) return false;
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
@@ -590,6 +592,11 @@ export function connect(window) {
     } catch {
       // The page is gone, and the step with it.
     }
+  }
+
+  function onAside(session) {
+    stopActing(session);
+    if (viewing === session) stopHiddenQuestion(session);
   }
 
   function revokeRegistries(...maps) {
@@ -734,7 +741,7 @@ export function connect(window) {
     // Its pages were opened before it had a session to keep them by.
     if (session && !moved.has(key)) {
       // A sign-in belongs to the window, not the agent's pane map.
-      if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key)) adoptPage(key, session);
+      if (panes.has(key) || viewing === key || window.skinkPaneHost?.hasPage(key) || window.skinkPaneHost?.keepsAside?.(key)) adoptPage(key, session);
       moved.set(key, session);
       if (added?.key === key) added = null;
       addresses.delete(key);
@@ -945,6 +952,7 @@ export function connect(window) {
     const host = window.skinkPaneHost;
     check(host);
     host.onFront = onFront;
+    host.onAside = onAside;
     const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
     return pane;
@@ -1153,7 +1161,8 @@ export function connect(window) {
     // standing permission. A sensitive step still needs its own approval.
     const page = webDocument(browser);
     const finishAfterSwitch = several && order.finishAfterSwitch === true && !!page &&
-      turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser;
+      turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser &&
+      !window.skinkPaneHost.isAside(session);
     const shown = finishAfterSwitch ? page : visibleDocument(browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");

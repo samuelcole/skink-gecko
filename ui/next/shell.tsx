@@ -762,7 +762,7 @@ interface PaneHost {
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
   /** Puts a task's page aside, still loaded, or brings it back. */
-  setAside?(task: string, on: boolean): void;
+  setAside?(task: string, on: boolean, hold?: boolean): boolean;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
   taskIdle?: (task: string) => boolean;
@@ -860,6 +860,17 @@ function usePageAside(): boolean {
       return () => window.removeEventListener("skink-address", changed);
     },
     () => document.documentElement.hasAttribute("page-aside"),
+  );
+}
+
+/** Whether a sign-in is in front. It can't be put aside. */
+function useSigningIn(): boolean {
+  return useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-address", changed);
+      return () => window.removeEventListener("skink-address", changed);
+    },
+    () => !!paneHost()?.signingIn?.(),
   );
 }
 
@@ -1904,10 +1915,12 @@ function Conversation({
     // The box it was in is going.
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]")?.focus());
   }, []);
-  const putAside = (on: boolean) => {
-    paneHost()?.setAside?.(pages, on);
+  const signingIn = useSigningIn();
+  const putAside = (on: boolean, hold = false) => {
+    const done = !!paneHost()?.setAside?.(pages, on, hold);
     // The page is back over the reply, whoever opened it.
     if (!on) setUp(true);
+    return done;
   };
   const handBack = () => {
     // On a phone you see the page again; the button is still there, as Stop.
@@ -2016,7 +2029,7 @@ function Conversation({
         {itemName(item)}
       </h2>
       <PageLine place={place} narrow={bar} runs={onPage && working} />
-      {narrow && (aside || (bar && up)) && <ReplyEdge section={sectionRef} aside={aside} putAside={putAside} fold={putAway} />}
+      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} aside={aside} putAside={putAside} fold={putAway} />}
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
@@ -2287,6 +2300,7 @@ function ListScreen({
   // with none gives its suggestions a fill.
   const pageShown = usePageShown();
   const pageAside = usePageAside();
+  const signingIn = useSigningIn();
   const nothingOpen = !conversationShown && !pageShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
@@ -2570,7 +2584,7 @@ function ListScreen({
       </main>
       <UnderPage />
       <PageEdges client={agent?.client ?? null} active={pageShown || (pageAside && conversationShown)}
-        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null ? on => paneHost()?.setAside?.(viewed, on) : null}
+        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold) => !!paneHost()?.setAside?.(viewed, on, hold) : null}
         needsList={!!asking || !!state.error || !!trouble}
         required={!!open && (open.status === "waiting" || !!open.sessionId && (!!permissionRequests[open.sessionId] || shareAsked.some(asked => asked.session === open.sessionId)))}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||

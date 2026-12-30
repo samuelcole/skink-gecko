@@ -8,14 +8,18 @@ type Drag = {
   side: Side; pointer: number; start: number; size: number; preview: number; moved: boolean;
   /** Whether the page was aside when it began: Escape goes back to that. */
   began: boolean;
+  /** For the task it began on. */
+  put: PutAside | null;
 };
+/** `hold`: the hand is still on the edge. False when the page couldn't go. */
+export type PutAside = (on: boolean, hold?: boolean) => boolean;
 
 export function PageEdges({ client, active, aside, putAside, required, needsList, stop }: {
   client: AcpClient | null; active: boolean; required: boolean; needsList: boolean; stop: (() => void) | null;
   /** The page is out of the way, for the conversation to have its room. */
   aside: boolean;
-  /** Null beside no task: there's no conversation to give the room to. */
-  putAside: ((on: boolean) => void) | null;
+  /** Null beside no task, where no conversation can have the room, and on a sign-in. */
+  putAside: PutAside | null;
 }) {
   const [choices, setChoices] = useState(() => readSides(null));
   const [width, setWidth] = useState(window.innerWidth);
@@ -29,6 +33,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
   const [back, setBack] = useState<number | null>(null);
   // When a click brought the page back: the second of a double click isn't for the width.
   const returned = useRef(-Infinity);
+  const live = useRef<Drag | null>(null); // the drag as events see it, between renders
   const toggle = useRef<Partial<Record<Side, HTMLButtonElement | null>>>({});
   useEffect(() => {
     if (!client) return;
@@ -102,17 +107,15 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
   }
 
   useLayoutEffect(() => {
-    function resize() { setWidth(window.innerWidth); setDrag(null); }
+    function resize() { setWidth(window.innerWidth); cancel(); }
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
-  useLayoutEffect(() => { setDrag(null); }, [active, required, needsList]);
+  // What a drag was for has changed under it.
+  useLayoutEffect(cancel, [active, required, needsList, !putAside]);
+  useEffect(() => () => cancel(), []);
   useEffect(() => {
     if (!drag) return;
-    function cancel() {
-      setDrag(null);
-      if (drag!.side === "conversation") put(drag!.began);
-    }
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -137,15 +140,24 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
     return () => cancelAnimationFrame(frame);
   }, [back !== null]);
 
-  function put(on: boolean) {
-    if (!putAside || !!document.documentElement.hasAttribute("page-aside") === on) return;
-    putAside(on);
-    announce(on ? "Page hidden" : "Page shown");
+  function put(on: boolean, was = aside, by = putAside) {
+    if (by?.(on) && on !== was) announce(on ? "Page hidden" : "Page shown");
+  }
+  function hold(next: Drag | null) {
+    live.current = next;
+    setDrag(next);
+  }
+  /** Everything goes back to how it was when the drag began. */
+  function cancel() {
+    const now = live.current;
+    if (!now) return;
+    hold(null);
+    if (now.side === "conversation") now.put?.(now.began);
   }
 
   const shown = { ...choices };
   if (required) shown.conversation = { ...choices.conversation, hidden: false };
-  if (aside) shown.conversation = { ...choices.conversation, hidden: false }; // never both away
+  if (aside || drag?.began) shown.conversation = { ...choices.conversation, hidden: false }; // never both away
   if (needsList) shown.tasks = { ...choices.tasks, hidden: false };
   const [left, right] = fit(width, shown);
   const wide = active && width >= 900;
@@ -240,19 +252,21 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
           if (event.button !== 0 || drag) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           setBack(null);
-          setDrag({ side, pointer: event.pointerId, start: event.clientX, size, preview: size, moved: false, began: aside });
+          hold({ side, pointer: event.pointerId, start: event.clientX, size, preview: size, moved: false, began: aside, put: putAside });
         }}
         onPointerMove={event => {
+          const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
           if (!drag.moved && Math.abs(event.clientX - drag.start) < 3) return;
           const next = follow(drag, event.clientX);
-          if (!tasks) put(next.aside);
-          setDrag({ ...drag, moved: true, preview: next.size });
+          if (!tasks) drag.put?.(next.aside, true);
+          hold({ ...drag, moved: true, preview: next.size });
         }}
-        onLostPointerCapture={() => setDrag(null)}
+        onLostPointerCapture={cancel}
         onPointerUp={event => {
+          const drag = live.current;
           if (drag?.side !== side || drag.pointer !== event.pointerId) return;
-          setDrag(null);
+          hold(null);
           if (!drag.moved) {
             if (!parked) return;
             returned.current = performance.now();
@@ -260,7 +274,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
             return;
           }
           const next = follow(drag, event.clientX);
-          if (!tasks) put(next.aside);
+          if (!tasks) put(next.aside, drag.began, drag.put);
           // The width from before stays the one to come back to.
           if (!tasks && (next.aside || drag.began)) return;
           if (next.size < min / 2) return change(side, { ...choice, hidden: true });
