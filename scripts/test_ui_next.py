@@ -1263,8 +1263,13 @@ class UINext(unittest.TestCase):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             for handle in m.chrome_window_handles:
-                m.switch_to_window(handle)
-                if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                try:
+                    m.switch_to_window(handle)
+                    window_type = m.execute_script("return document.documentElement?.getAttribute('windowtype')")
+                except errors.NoSuchWindowException:
+                    # A startup window can close between listing and inspecting it.
+                    continue
+                if window_type == "skink:app":
                     if e2e.WINDOWS:
                         # Forced teardown races deletion of open profile files and DLLs.
                         # Quit before disconnecting; stop() remains the fallback on failure.
