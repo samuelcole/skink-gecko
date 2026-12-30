@@ -224,14 +224,15 @@ test("a task that waits for this computer's AI is known by where it was sent, no
   void list.run("i1");
   void list.run("i2");
   await settle();
-  assert.deepEqual(list.getSnapshot().waitsForLocal, [], "waiting for an online AI");
-  tell("s2", "queued", { local: true });
+  tell("s1", "running", { provider: "ChatGPT" });
+  tell("s2", "queued", { provider: "Local" });
   list.settingUp("otari");
   list.chose(1);
   await list.refresh(); // the agent's own list doesn't say
-  assert.deepEqual(list.getSnapshot().waitsForLocal, ["s2"]);
-  tell("s2", "running");
-  assert.deepEqual(list.getSnapshot().waitsForLocal, []);
+  assert.deepEqual([...list.getSnapshot().providers], [["s1", "ChatGPT"], ["s2", "Local"]]);
+  tell("s2", "running", { provider: "Local" });
+  tell("s1", "failed");
+  assert.deepEqual([...list.getSnapshot().providers], [["s2", "Local"]]);
   end("s1"), end("s2");
 });
 
@@ -250,6 +251,67 @@ test("a task whose account was signed out of says so until that one is chosen ag
   assert.deepEqual(says(), signIn, "another company was chosen");
   list.chose(3, "chatgpt");
   assert.deepEqual(says(), [undefined, undefined]);
+});
+
+test("reopening restores only known account failures, without reviving a refusal after sign-in", async () => {
+  const { list, items, prompts } = agent(["a", "b", "c", "d", "e"]);
+  for (const [i, stopReason] of [
+    { provider: "ChatGPT", reason: "signed_out" },
+    { provider: "Otari", reason: "key_refused" },
+    { provider: "Otari", reason: "sign_in_changed" },
+    { provider: "unknown", reason: "signed_out" },
+    { provider: "Otari", reason: "unknown" },
+  ].entries()) Object.assign(items[i]!, { sessionId: `s${i}`, status: "failed", stopReason });
+  await list.start();
+  assert.deepEqual(list.getSnapshot().runErrors, {
+    i1: "ChatGPT needs you to sign in again.", i2: "Otari needs you to sign in again.",
+    i3: "Stopped, because your Otari sign-in changed. Send your message again.",
+  });
+  assert.deepEqual(list.getSnapshot().refusals, {
+    i1: { place: "chatgpt", server: null }, i2: { place: "otari", server: "" }, i3: "changed",
+  });
+  list.chose(1, "chatgpt");
+  await list.refresh();
+  assert.equal(list.getSnapshot().refusals.i1, undefined);
+  assert.equal(list.getSnapshot().refusals.i3, "changed");
+  assert.deepEqual(prompts, []);
+});
+
+test("undo and restarting the agent respect a sign-in made after the task stopped", async () => {
+  for (const reason of ["signed_out", "key_refused"]) {
+    const { list, items } = agent(["a"]);
+    Object.assign(items[0]!, { sessionId: "s1", status: "failed", stopReason: { provider: "ChatGPT", reason } });
+    list.ai = "Otari";
+    await list.start();
+    await list.tick("i1", true);
+    await list.tick("i1", false);
+    assert.equal(list.getSnapshot().runErrors.i1, "ChatGPT needs you to sign in again.");
+    list.chose(1, "chatgpt");
+    list.ai = "ChatGPT";
+    await list.tick("i1", true);
+    await list.tick("i1", false);
+    assert.equal(list.getSnapshot().refusals.i1, undefined);
+
+    // A replacement agent gives the window a fresh list with the same saved task.
+    const next = agent(["a"]);
+    Object.assign(next.items[0]!, items[0]);
+    next.list.ai = list.ai;
+    await next.list.start();
+    assert.equal(next.list.getSnapshot().refusals.i1, undefined);
+    assert.equal(next.list.getSnapshot().runErrors.i1, undefined);
+  }
+});
+
+test("undo keeps the oversized reply warning ahead of a saved sign-in change", async () => {
+  const { list, items, prompts } = agent(["older words"]);
+  Object.assign(items[0]!, { sessionId: "s1", status: "failed", stopReason: { provider: "Otari", reason: "sign_in_changed" } });
+  await list.start();
+  await list.run("i1", "x".repeat(5000));
+  await list.tick("i1", true);
+  await list.tick("i1", false);
+  assert.equal(list.getSnapshot().runErrors.i1, "That's too long to send. Try a shorter version.");
+  assert.equal(list.getSnapshot().refusals.i1, undefined);
+  assert.deepEqual(prompts, []);
 });
 
 test("a task whose sign-in changed says so, whichever AI is chosen, until it's sent again", async () => {

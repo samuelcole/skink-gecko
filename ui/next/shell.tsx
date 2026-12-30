@@ -129,6 +129,16 @@ function waitingNote({ asking, working, progress }: ChoiceState): string {
   return asking ? "Waiting for you to choose where Skink’s AI runs." : "Starts when Skink’s AI is ready.";
 }
 const WaitingNote = createContext("");
+
+function useTaskAI(item: Item, state: ListState) {
+  const corner = useContext(ModelName).split(" · ")[0];
+  const provider = item.sessionId && state.providers.get(item.sessionId);
+  if (!state.together || !provider || (provider === "Local" && item.status === "queued")) return null;
+  const name = provider === "Local" ? (navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device")
+    : provider === "ChatGPT" || provider === "Otari" ? provider : null;
+  if (!name || name === corner) return null;
+  return provider === "Local" ? `Using ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI` : `Using ${name}`;
+}
 /** What a task says that was sent before there was an AI, and then left: an AI
  * can be on its way since, or here. It still has to be started. */
 function notStartedNote({ working, progress }: ChoiceState, model: string): string {
@@ -207,7 +217,14 @@ function useShell(wire: SkinkWireClient, cwd: string) {
     setStorageWarning(null);
     nameModel();
   };
-  const nameModel = () => void wire.providers.chatModel().then(setModel, () => {});
+  const naming = useRef(0);
+  const nameModel = async () => {
+    const request = ++naming.current;
+    const name = await wire.providers.chatModel().catch(() => "");
+    if (request !== naming.current) return;
+    if (listRef.current) listRef.current.ai = name.split(" · ")[0]!;
+    setModel(name);
+  };
   const [choice] = useState(() => modelChoice(wire, (number, place) => {
     leftRef.current = null;
     chosenRef.current = true;
@@ -333,7 +350,8 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         setMissing(model.reason === "model_missing");
         const { working } = choice.getSnapshot();
         if (working) list.settingUp(working);
-        nameModel();
+        // A saved sign-out no longer needs action if that AI is back in use.
+        const named = nameModel();
         // A download or sign-in that tasks asked for shows on them, so it
         // stops with the last of them.
         const { subscribe, getSnapshot } = list;
@@ -349,7 +367,7 @@ function useShell(wire: SkinkWireClient, cwd: string) {
         // this one has the task too, so nothing moves in between.
         if (reopen === null) show();
         else setReplacing(true);
-        void starting.start().then(() => {
+        void named.then(() => starting.start()).then(() => {
           if (reopen !== null) {
             setReplacing(false);
             if (listRef.current === starting) {
@@ -1276,7 +1294,7 @@ function rowStatus(item: Item, state: ListState, waiting: string, notStarted: st
   // Next in a line with nothing ahead of it: it's on its way.
   if (state.queued.includes(id)) return state.together || (state.running.length === 0 && state.queued[0] === id) ? "Starting…" : "Waiting for its turn…";
   if (item.status === "waiting") return "Needs your answer";
-  if (item.status === "queued") return item.sessionId && state.waitsForLocal.includes(item.sessionId) ? WAITS_FOR_LOCAL : "Waiting for its turn…";
+  if (item.status === "queued") return item.sessionId && state.providers.get(item.sessionId) === "Local" ? WAITS_FOR_LOCAL : "Waiting for its turn…";
   if (state.running.includes(id)) return underWay(view);
   if (state.next[id]) return "Waiting for its turn…";
   // Undo restores an oversized draft, so keep its warning but don't display
@@ -1465,6 +1483,7 @@ function Row({
   const view = useTaskView(state.running.includes(id) ? list.conversation(id) : null);
   const notStarted = useContext(NotStartedNote);
   const status = rowStatus(item, state, useContext(WaitingNote), notStarted, view);
+  const ai = useTaskAI(item, state);
   // A run's own failure says more than fits in the usual two lines —
   // the only status here that can.
   const fullStatus = !!state.runErrors[id] && (item.state === "open" || state.runErrors[id] !== TOO_LONG);
@@ -1612,7 +1631,7 @@ function Row({
         <span className="skink-item-mark">{news && <span id={`news-${id}`} role="img" aria-label={news} />}</span>
         <div className="skink-item-body">
           {draft === null ? (
-            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={news ? `news-${id}` : undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
+            <button type="button" ref={nameRef} data-testid="item-open" className="skink-item-name" aria-describedby={[news && `news-${id}`, ai && status && `ai-${id}`].filter(Boolean).join(" ") || undefined} aria-current={open ? "true" : undefined} onClick={() => void list.show(id)}>
               {name}
             </button>
           ) : (
@@ -1642,8 +1661,11 @@ function Row({
           <div className="skink-item-second">
             <div aria-live={found || countsUp(id, state, notStarted) ? "off" : "polite"}>
               {status && (
-                <p data-testid="item-status" className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
-                  {status}
+                <p data-testid={ai ? undefined : "item-status"} className={fullStatus ? "skink-item-note skink-item-note-full" : "skink-item-note"}>
+                  {ai ? <>
+                    <span data-testid="item-status">{status}</span>
+                    <span id={`ai-${id}`} className="skink-task-ai" data-testid="item-ai">{ai}</span>
+                  </> : status}
                 </p>
               )}
             </div>
@@ -1808,6 +1830,7 @@ function Conversation({
   // The list says what's wrong, but in a narrow window it's out of sight.
   const banner = trouble || (state.error === NO_SPACE ? state.error : "");
   const status = narrow && banner ? banner : trouble || disabled ? "" : opening ? STILL_OPENING : rowStatus({ ...item, match: undefined }, state, waiting, notStarted, view, true) || taskStatusMessage(view.status);
+  const ai = useTaskAI(item, state);
 
   // In a narrow window with a page, this is a bar under the page until you
   // open it. It starts open when Skink brought the page to answer you: the
@@ -1999,7 +2022,8 @@ function Conversation({
           <div className="skink-item-head">
             <p data-testid="task-status" data-status={view.status} className="skink-task-status" aria-live={countsUp(id, state, notStarted) ? "off" : "polite"}>
               {/* The last step already says it, and a question speaks for itself. */}
-              <span className={status && busy && !waitsForModel && !queued ? "skink-visually-hidden" : undefined}>{status}</span>
+              <span className={status && busy && !waitsForModel && !queued && !ai ? "skink-visually-hidden" : undefined}>{status}</span>
+              {ai && <span className="skink-task-ai" data-testid="task-ai">{ai}</span>}
             </p>
             {!disabled && !busy && (canGoOn ? (
               <button type="button" data-testid="item-go-on" onClick={goOn}>
@@ -2063,7 +2087,7 @@ if (!conversationRootOrNull) throw new Error("shell.xhtml is missing #conversati
 const CONVERSATION_ROOT: HTMLElement = conversationRootOrNull;
 
 const EMPTY_LIST_STATE: ListState = {
-  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, waitsForLocal: [], removing: [], unseen: [], open: null, error: null,
+  items: null, found: [], foundFor: "", visiting: null, suggestions: [], together: false, running: [], queued: [], modelWaiting: [], next: {}, providers: new Map(), removing: [], unseen: [], open: null, error: null,
   runErrors: {}, refusals: {}, asking: {},
 };
 
@@ -2697,9 +2721,6 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   // still there once it does.
   const [draft, setDraft] = useState("");
   const chooseAI = useCallback((at: SignIn | null) => choice.change(at), [choice]);
-  useEffect(() => {
-    if (agent) agent.list.ai = model.split(" · ")[0]!;
-  }, [agent, model]);
 
   // Tasks are this window's tabs, so closing one completes it.
   useEffect(
@@ -2749,7 +2770,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       )}
       <ChooseAI value={chooseAI}>
       <WaitingNote value={waitingNote(choosing)}>
-      <ModelName value={model}>
+      <ModelName value={choosing.working ? "" : model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
           <ListScreen

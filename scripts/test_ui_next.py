@@ -18859,6 +18859,39 @@ sys.exit(proc.wait())
         self.accept_storage_warning(m)
         self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_a_waiting_tasks_ai_clears_its_dot(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site = self.pages_server(folder, "shop.example.com")
+        (folder / "index.html").write_text("<!doctype html><title>Shop</title><h1>Your basket</h1><button>Continue</button>")
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={**self.public_prefs, "skink.tasks.several": True})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "Open the shop. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=site + "/index.html"))]))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the shop")
+        self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([
+            dict(name="pages__webpane_snapshot", arguments={}),
+            dict(name="pages__webpane_act", arguments=dict(actions=[
+                dict(ref="e2", do="click", why="You asked", happens="It goes on", effect="none")]))]) + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["status"] == "Needs your answer", "the question")
+        server = self.stand_in(Errands)
+        server.issues, server.gates, server.thinking = "first-key", {}, set()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari chosen", 30)
+        self.run_item(m, "say bob")
+        self.look(m, 1280, 800)
+        gap = m.execute_script("""
+            const row = document.querySelector('[data-testid=item][data-status=waiting]');
+            const dot = row.querySelector('.skink-item-mark > span').getBoundingClientRect();
+            const words = document.createRange();
+            words.selectNodeContents(row.querySelector('[data-testid=item-ai]'));
+            const name = words.getBoundingClientRect();
+            return name.width && dot.width && dot.left - name.right;
+        """)
+        self.assertGreater(gap, 0, "the dot covers the waiting task’s AI")
+
     def test_a_task_with_a_question_about_its_page_stays_on_its_ai(self):
         """Another AI is chosen while a task asks before it presses a button. The
         question stays, and after a yes the task ends where it began."""
@@ -18963,9 +18996,10 @@ sys.exit(proc.wait())
         listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
         return [int(line.split()[0]) for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line.split(None, 1)[1].split(" --")[0]]
 
-    def otari_beside_the_local_ai(self, *more):
+    def otari_beside_the_local_ai(self, *more, task="hold ann", restarting=False):
         m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={"skink.tasks.several": True})
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        if not restarting:
+            self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         server = self.stand_in(Errands)
         server.issues, server.gates, server.thinking = "first-key", {}, set()
@@ -18973,8 +19007,8 @@ sys.exit(proc.wait())
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
         self.wait(lambda: "Otari" in self.model_line(m), "Otari to be chosen", 30)
-        self.run_item(m, "hold ann")
-        self.wait(lambda: "ann" in server.thinking, "ann at work", 30)
+        self.run_item(m, task)
+        self.wait(lambda: task.split()[-1] in server.thinking, "Otari at work", 30)
         for name in more:
             self.add_item(m, "hold " + name)
             self.wait(lambda: name in server.thinking, name + " at work", 30)
@@ -19015,10 +19049,72 @@ sys.exit(proc.wait())
         self.add_item(m, "say eve")
         self.wait(lambda: self.row(m, "eve")["status"] == "Waiting for its turn…", "the fifth online task to wait", 30)
         self.assertEqual(status(), says)
+        self.assertEqual(in_chat(), says)
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('[data-testid=item-ai]')].map(el => el.innerText)"), ["Using this Mac’s AI"],
+                         "only bob needs the name; the waiting line already says it")
         self.screenshot(m, f"{self._testMethodName}-both")
         gate.set()
         self.wait(lambda: (status() or "") in ("", "Ready"), "it to run once this Mac's AI is free", 60)
         self.assertFalse(any("Name a walk" in r["body"] for r in server.requests), "it moved to the online AI")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_a_task_names_its_ai_only_when_the_corner_differs(self):
+        task = "Find a meeting room near the station with a projector that can hold twenty"
+        m, server, finishes = self.otari_beside_the_local_ai(task=task)
+        # Give the scripted page task a readable name for the pictures.
+        m.execute_script("""
+            [...document.querySelectorAll('[data-testid=item]')].find(row => row.innerText.includes('Open bob'))
+                .querySelector('[data-testid=item-edit]').click();
+        """)
+        field = "[data-testid=item-edit-input]"
+        self.real_type(m, field, Keys.META + "a")
+        self.real_type(m, field, "Open bobcat trail maps" + Keys.ENTER)
+        self.wait(lambda: any(row["name"] == "Open bobcat trail maps" for row in self.rows(m)), "the new task name")
+        self.open_row(m, task)
+        self.wait(lambda: self.row(m, "twenty")["open"], "the Otari task on show")
+
+        def names(where):
+            return m.execute_script("""
+                return [...document.querySelectorAll(`[data-testid=${arguments[0]}-ai]`)].map(el => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    const r = range.getBoundingClientRect();
+                    const box = el.closest('[data-testid=item], [data-testid=conversation]').getBoundingClientRect();
+                    const line = el.parentElement.getBoundingClientRect();
+                    const status = el.previousElementSibling?.getBoundingClientRect();
+                    const aligned = Math.abs(r.right - line.right) < 1 && status &&
+                        (r.top >= status.bottom || r.left >= status.right + 11) &&
+                        (innerWidth !== 390 || r.top < status.bottom);
+                    return aligned && r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
+                        ? el.innerText : 'clipped';
+                });
+            """, script_args=[where])
+
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                label = f"task-ai-{width}-{'dark' if dark else 'light'}"
+                self.screenshot(m, label)
+                self.assertEqual(names("task"), ["Using Otari"])
+                if width == 390:
+                    self.real_click(m, "[data-testid=to-list]")
+                    time.sleep(0.5)
+                    # The pointer over the first row would show Stop and Edit instead of status.
+                    self.real_click(m, "[data-testid=add-input]")
+                    self.screenshot(m, label + "-list")
+                self.assertEqual(names("item"), ["Using Otari"])
+                if width == 390:
+                    self.open_row(m, task)
+        self.look(m, 1280, 800)
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari again", 30)
+        self.assertEqual(names("task"), [])
+        self.assertEqual(names("item"), ["Using this Mac’s AI"])
+        self.screenshot(m, "local-ai-1280-light")
+        self.let_go(server, "twenty")
+        finishes()
+        self.assertEqual(names("item"), [])
 
     def only_ann_ends(self, m, server, finishes, before):
         self.wait(lambda: not self.at_work(m, "hold ann"), "ann to end", 15)
@@ -19061,6 +19157,25 @@ sys.exit(proc.wait())
         self.only_ann_ends(m, server, finishes, before)
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_a_new_sign_in_still_counts_after_reopening(self):
+        m, server, finishes = self.otari_beside_the_local_ai(restarting=True)
+        self.open_settings(m)
+        self.real_click(m, "[data-testid=settings-otari] button")
+        self.wait(lambda: self.setting(m, "otari")[0] == "Not signed in", "the sign-out", 30)
+        self.real_click(m, "[data-testid=settings-done]")
+        self.wait(lambda: not self.at_work(m, "hold ann"), "the task to stop")
+        finishes()
+        self.assertEqual(self.row(m, "ann")["status"], "Otari needs you to sign in again.")
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "signed back in", 30)
+        self.assertEqual(self.row(m, "ann")["run"], "Try again")
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait(lambda: "Otari" in self.model_line(m) and self.row(m, "ann"), "Otari in use again", 30)
+        self.assertEqual(self.row(m, "ann")["run"], "Try again")
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_replaced_sign_in_ends_only_its_own_tasks(self):
         """The same when the Otari sign-in is replaced, as in another window."""
         m, server, finishes = self.otari_beside_the_local_ai()
@@ -19083,8 +19198,32 @@ sys.exit(proc.wait())
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_of_chatgpt_ends_only_its_tasks(self):
         """The same with ChatGPT, which is the AI in use when it's signed out of."""
-        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
+        m = self.sign_out_during_chatgpt_task()
+        self.screenshot(m, self._testMethodName)
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_signing_out_is_still_explained_after_a_restart(self):
+        m = self.sign_out_during_chatgpt_task()
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.row(m, "ann"), "ann back on the list")
+        reason = "ChatGPT needs you to sign in again."
+        self.assertEqual(self.row(m, "ann")["status"], reason)
+        self.assertIsNone(self.row(m, "ann")["run"])
+        self.open_row(m, "say ann")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.innerText") == reason, "the same reason in the conversation")
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                self.screenshot(m, f"signed-out-{width}-{'dark' if dark else 'light'}")
+                self.assertEqual(m.execute_script("""
+                    return [...document.querySelectorAll('[data-testid=conversation] :is([data-testid=item-choose-ai], [data-testid=item-run])')].map(b => b.innerText);
+                """), ["Sign in again"])
+
+    def sign_out_during_chatgpt_task(self):
+        m = self.run_app(ui_next=True, scripted_model=True, memory="stand-in", extra_prefs={"skink.tasks.several": True})
         self.wait_agent_ready(m)
         self.wait_memory(m, "installed", 30)
         finishes = self.local_beside(m)
@@ -19107,6 +19246,7 @@ sys.exit(proc.wait())
         m.execute_script("document.querySelector('[data-testid=settings-done]')?.click()")
         self.still_says_why(m)
         self.assertEqual(m.execute_script("return window.sent"), sent, "more went to the account that was left")
+        return m
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_signing_out_again_ends_the_tasks_left_here(self):

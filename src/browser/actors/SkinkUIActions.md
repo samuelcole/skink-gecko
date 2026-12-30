@@ -112,6 +112,11 @@ counts after another AI is chosen. If the answer is no, the message ends as
 `"not_sent"`. A question about a step on a page also stays while Skink's own
 sign-in page covers that page.
 
+For queued, running and waiting turns the host adds `task.provider` to
+`_skink/task` from the turn's own route (`Local`, `ChatGPT` or `Otari`).
+The window compares it with the AI for new messages. A change in that choice
+never changes the name on a turn already under way.
+
 While `skink.ui.siteLearning` is on, the host also says on every prompt whether
 its window is private (`_meta.privateBrowsing`). The bundle can't set it, and
 anything but `false` keeps the agent from using or learning a site's guide.
@@ -491,6 +496,15 @@ one meanwhile fails. If the agent
 can't do it, it's closed. If the account was the AI for new messages, those stay
 on this computer and the window asks where Skink's AI should run. With the
 setting off, the agent is closed as before.
+
+With several tasks on, the host names the `provider` in the online agent's
+startup settings. When `initialize` returns `_meta.skink.stopReason: true`,
+it also names the provider on each online route and adds `reason` to
+`_skink/leave`: `signed_out`, `key_refused` or `sign_in_changed`. Older agents
+reject extra fields on leave. A failed item in `skink/items` can then carry
+`stopReason: {provider, reason}`. No account or server address is in that
+field. The window restores the sign-in action for the first two reasons and
+names the destination of a retry for a changed sign-in.
 
 ## Pushed events
 
