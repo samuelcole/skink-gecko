@@ -2,6 +2,50 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+// Installing FullScreen also exposes gBrowser to Firefox's other page
+// actors. Both windows need tabs for their icons and sharing indicators,
+// even though neither has Firefox's tab strip.
+export function paneTabs(window, { panes, tabContainer, selected, anchor, sharingChanged }) {
+  const { document } = window;
+  const tabs = new WeakMap();
+  return {
+    documentGlobal: window,
+    tabContainer,
+    tabpanels: panes,
+    addEventListener: (...args) => panes.addEventListener(...args),
+    removeEventListener: (...args) => panes.removeEventListener(...args),
+    get selectedBrowser() {
+      return selected();
+    },
+    get currentURI() {
+      return selected().currentURI;
+    },
+    get selectedTab() {
+      anchor.linkedBrowser = selected();
+      return anchor;
+    },
+    getTabForBrowser(b) {
+      if (!b || (b !== document.getElementById("chat") && !panes.contains(b))) return null;
+      let tab = tabs.get(b);
+      if (!tab) {
+        tab = document.createXULElement("box");
+        tab.linkedBrowser = b;
+        tabs.set(b, tab);
+      }
+      return tab;
+    },
+    getBrowserForTab: tab => tab.linkedBrowser,
+    updateBrowserSharing(b, state) {
+      b.sharingState = Object.assign(b.sharingState ?? {}, state);
+      sharingChanged?.();
+    },
+    getCachedFindBar: () => document.getElementById("findbar"),
+    setIcon(tab, iconURL) {
+      tab.setAttribute("image", iconURL ?? "");
+    },
+  };
+}
+
 // A page's requestFullscreen(). Firefox's DOMFullscreenParent calls
 // window.FullScreen, which lives in browser-fullScreenAndPointerLock.js along
 // with the warning and the nested-frame protocol. Skink loads that script as is,
@@ -12,6 +56,7 @@ export function installFullScreen(window, { tabs }) {
     AppConstants: ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs").AppConstants,
     BrowserUtils: ChromeUtils.importESModule("resource://gre/modules/BrowserUtils.sys.mjs").BrowserUtils,
     gBrowser: tabs,
+    gBrowserBundle: Services.strings.createBundle("chrome://browser/locale/browser.properties"),
     gMultiProcessBrowser: true,
     gNavToolbox: window.document.createXULElement("toolbox"),
     gURLBar: { controller: { addListener() {}, removeListener() {} }, panel: null },

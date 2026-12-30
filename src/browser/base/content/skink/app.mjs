@@ -7,7 +7,7 @@ import { installVoice } from "./voice.mjs";
 import { installMeeting } from "./meeting.mjs";
 import { installDictation } from "./dictation.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
-import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
+import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 const { startUpdates } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
@@ -319,46 +319,13 @@ window.addEventListener("oop-browser-crashed", e => {
 // Firefox's own PopupNotifications. They need a tab browser to follow: this is the
 // part of one they use, with panes as tabs.
 tabContainer = new EventTarget();
-const paneTabs = new WeakMap();
-const skinkTabs = {
-  documentGlobal: window,
-  tabContainer,
-  tabpanels: panes,
-  // Events from the pane browsers (XULFrameLoaderCreated and the like) bubble to the panes, as they bubble to Firefox's tab browser.
-  addEventListener: (...args) => panes.addEventListener(...args),
-  removeEventListener: (...args) => panes.removeEventListener(...args),
-  get selectedBrowser() {
+const skinkTabs = paneTabs(window, {
+  panes, tabContainer, anchor: strip, sharingChanged: render,
+  selected() {
     const chat = document.getElementById("chat");
     return document.activeElement === chat ? chat : shown || chat;
   },
-  get selectedTab() {
-    strip.linkedBrowser = this.selectedBrowser;
-    return strip;
-  },
-  // Firefox's page actors (favicons, busy state) mark up a tab per browser; Skink keeps a hidden one per pane.
-  getTabForBrowser(b) {
-    if (b !== document.getElementById("chat") && !panes.contains(b)) {
-      return null;
-    }
-    let tab = paneTabs.get(b);
-    if (!tab) {
-      tab = document.createXULElement("box");
-      tab.linkedBrowser = b;
-      paneTabs.set(b, tab);
-    }
-    return tab;
-  },
-  getBrowserForTab: tab => tab.linkedBrowser,
-  // Camera, microphone or screen in use: mark the pane, as Firefox marks its tab.
-  updateBrowserSharing(b, state) {
-    b.sharingState = Object.assign(b.sharingState ?? {}, state);
-    render();
-  },
-  getCachedFindBar: () => findbar,
-  setIcon(tab, iconURL) {
-    tab.setAttribute("image", iconURL ?? "");
-  },
-};
+});
 const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
 window.PopupNotifications = new PopupNotifications(
   skinkTabs,

@@ -16,7 +16,7 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
-import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
+import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
@@ -183,18 +183,9 @@ window.ConfirmationHint = { show() {} };
 const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
 // Firefox checks the selected browser on entry and leaves DOM fullscreen
 // on TabSelect. Use the same visible page and events as permission prompts.
-const tabs = {
-  documentGlobal: window,
-  tabContainer,
-  tabpanels: panes,
-  get selectedBrowser() {
-    return asking() ?? noPage;
-  },
-  get currentURI() {
-    return this.selectedBrowser.currentURI;
-  },
-  selectedTab: pageCorner,
-};
+const tabs = paneTabs(window, {
+  panes, tabContainer, anchor: pageCorner, selected: () => asking() ?? noPage,
+});
 window.PopupNotifications = new PopupNotifications(
   tabs,
   document.getElementById("notification-popup"),
