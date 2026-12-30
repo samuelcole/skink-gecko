@@ -22,8 +22,9 @@ import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { itemOf, NO_MODEL, NO_SPACE, TOO_LONG, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
+import { PageEdges } from "./PageEdges.tsx";
 import { putBack, together, useUnsent } from "./unsent.ts";
-import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
+import { ReplyEdge, useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
@@ -430,6 +431,12 @@ function useTaskView(store: TaskStore | null): TaskView {
   );
 }
 
+/** Which question a task has for the person now. Empty without one: the
+ * requests kept for each session include answered ones. */
+function asks(item: Item, view: TaskView, share: ShareAsked | undefined): string {
+  return String(view.waiting?.requestId ?? share?.id ?? (item.status === "waiting" ? "waiting" : ""));
+}
+
 /** What a click on a passage came to, when it can't be shown. */
 const NOT_SHOWN = {
   notFound: "No longer on the page",
@@ -504,6 +511,7 @@ function Transcript({
   asking,
   next,
   doing,
+  seePage,
   onTakeBack,
   onLink,
   onPoint,
@@ -517,6 +525,7 @@ function Transcript({
   next: ListState["next"][string] | undefined;
   /** What Skink is taking up again, until its first step says so. */
   doing: string | undefined;
+  seePage: ReactNode;
   onTakeBack: () => void;
   onLink: (url: string) => void;
   onPoint: (passage: Passage) => Promise<PointOutcome>;
@@ -534,6 +543,7 @@ function Transcript({
           // for a view that only ever appends or edits its own last turn.
           <Turn key={index} turn={turn} doing={index === view.turns.length - 1 ? doing : undefined} waitingOn={view.waiting?.toolCallId} onLink={onLink} onPoint={onPoint} />
         ))}
+        {seePage && <li>{seePage}</li>}
         {asking && (
           <li data-testid="turn">
             <p data-testid="turn-question">{asking}</p>
@@ -754,12 +764,22 @@ interface PageAddress {
   rest?: string;
 }
 
+interface PageAttention {
+  reason: "passage" | "bot_check" | "sign_in";
+  site: string;
+  origin: string;
+}
+
 interface PaneHost {
+  attentionFor?(task: string): PageAttention | null;
   canGoBack?(): boolean;
   goBack?(): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
+  keepsAside?(task: string): boolean;
+  /** Puts a task's page aside, still loaded, or brings it back. */
+  setAside?(task: string, on: boolean, hold?: boolean): boolean;
   opens?(task: string | null): void;
   columnsTravel?: () => () => void;
   taskIdle?: (task: string) => boolean;
@@ -845,6 +865,29 @@ function usePageShown(): boolean {
       return () => window.removeEventListener("skink-address", changed);
     },
     () => document.documentElement.hasAttribute("pages"),
+  );
+}
+
+/** Whether the person put the page of the task on show aside. The same event
+ * follows that too. */
+function usePageAside(): boolean {
+  return useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-address", changed);
+      return () => window.removeEventListener("skink-address", changed);
+    },
+    () => document.documentElement.hasAttribute("page-aside"),
+  );
+}
+
+/** Whether a sign-in is in front. It can't be put aside. */
+function useSigningIn(): boolean {
+  return useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-address", changed);
+      return () => window.removeEventListener("skink-address", changed);
+    },
+    () => !!paneHost()?.signingIn?.(),
   );
 }
 
@@ -1854,6 +1897,7 @@ function Conversation({
   const [earlier, setEarlier] = useState(initial?.earlier ?? false);
   const [news, setNews] = useState(!yours && !trouble && !!initial?.news);
   const bar = narrow && page !== null;
+  const aside = usePageAside();
   const asking = busy && item.status === "waiting";
   const working = busy && state.running.includes(id) && !asking && item.status !== "queued";
   // While Skink has the page, its line is around it.
@@ -1872,6 +1916,17 @@ function Conversation({
   }, [reading, bar, up, earlier, news]);
   const sectionRef = useRef<HTMLElement | null>(null);
   const pages = pagesOf(item);
+  const attention = useSyncExternalStore(
+    changed => {
+      window.addEventListener("skink-attention", changed);
+      window.addEventListener("skink-address", changed);
+      return () => {
+        window.removeEventListener("skink-attention", changed);
+        window.removeEventListener("skink-address", changed);
+      };
+    },
+    () => paneHost()?.attentionFor?.(pages) ?? null,
+  );
   const openLink = useCallback((url: string) => {
     setUp(false);
     void wire.links.open(url).catch(() => {});
@@ -1888,6 +1943,14 @@ function Conversation({
     // The box it was in is going.
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>("[data-testid=bar]")?.focus());
   }, []);
+  const signingIn = useSigningIn();
+  const putAside = (on: boolean, hold = false) => {
+    const was = paneHost()?.keepsAside?.(pages);
+    const done = !!paneHost()?.setAside?.(pages, on, hold);
+    // The page is back over the reply, whoever opened it.
+    if (!on && was) setUp(true);
+    return done;
+  };
   const handBack = () => {
     // On a phone you see the page again; the button is still there, as Stop.
     if (bar) setUp(false);
@@ -1995,6 +2058,7 @@ function Conversation({
         {itemName(item)}
       </h2>
       <PageLine place={place} narrow={bar} runs={onPage && working} />
+      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} about={`${id} ${asks(item, view, share)}`} aside={aside} putAside={putAside} fold={putAway} />}
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
@@ -2011,14 +2075,31 @@ function Conversation({
                   {earlier ? "Hide earlier" : "Show earlier"}
                 </button>
               )}
-              {bar && (
-                <button type="button" data-testid="put-away" onClick={putAway}>
+              {(bar || aside) && (
+                <button type="button" data-testid="put-away" onClick={() => {
+                  paneHost()?.setAside?.(pages, false);
+                  putAway();
+                }}>
                   Back to page
                 </button>
               )}
             </div>
           )}
-          <Transcript view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <span className="skink-visually-hidden" role="status">{attention && (
+            attention.reason === "passage" ? `There's a passage to see on ${attention.site}.` :
+            attention.reason === "bot_check" ? `${attention.site} wants to check that you're a person.` :
+            `There's a field for you to fill in on ${attention.site}.`
+          )}</span>
+          <Transcript seePage={aside && attention && (
+            <button type="button" data-testid="see-page" onClick={() => {
+              if (paneHost()?.attentionFor?.(pages) !== attention) return;
+              paneHost()?.setAside?.(pages, false);
+              if (narrow) putAway();
+            }}>
+              <img src={`page-icon:${attention.origin}/`} width="16" height="16" alt="" />
+              <span>See <bdi>{attention.site}</bdi></span>
+            </button>
+          )} view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
@@ -2261,6 +2342,10 @@ function ListScreen({
   // Two conditions: a list with tasks on it has the middle too, and only one
   // with none gives its suggestions a fill.
   const pageShown = usePageShown();
+  const pageAside = usePageAside();
+  const signingIn = useSigningIn();
+  const openView = useTaskView(open && list ? list.conversation(open.identifier) : null);
+  const question = open ? asks(open, openView, shareAsked.find(({ session }) => session === open.sessionId)) : "";
   const nothingOpen = !conversationShown && !pageShown;
   const noTasks = state.items?.length === 0;
   // An item's pages show with it, and close when it leaves the list.
@@ -2543,6 +2628,12 @@ function ListScreen({
         </div>
       </main>
       <UnderPage />
+      <PageEdges client={agent?.client ?? null} about={`${openId} ${question}`} active={pageShown || (pageAside && conversationShown)}
+        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold) => !!paneHost()?.setAside?.(viewed, on, hold) : null}
+        needsList={!!asking || !!state.error || !!trouble}
+        required={question !== ""}
+        stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
+          state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : null} />
       {
         // Something open: the window's own left corner, as today — never
         // both at once, so model-change/model-progress/model-error never
