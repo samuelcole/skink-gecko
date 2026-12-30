@@ -91,3 +91,27 @@ index b3ceb31..264e404 100644
  
      set_config("DESKTOP_LAUNCHER_ENABLED", True, when=desktop_launcher_enabled)
      set_define("DESKTOP_LAUNCHER_ENABLED", True, when=desktop_launcher_enabled)
+diff --git a/browser/installer/windows/nsis/postupdate_helper.nsh b/browser/installer/windows/nsis/postupdate_helper.nsh
+--- a/browser/installer/windows/nsis/postupdate_helper.nsh
++++ b/browser/installer/windows/nsis/postupdate_helper.nsh
+@@ -15,7 +15,7 @@ Function getDefaultInstallDir
+     Pop $1
+     ${If} $1 == "User"
+         ${GetLocalAppDataFolder} $1
+-        StrCpy $1 "$1\${BrandFullName}\"
++        StrCpy $1 "$1\Programs\${BrandFullName}\"
+         Push $1
+     ${Else}
+         !ifdef HAVE_64BIT_BUILD
+diff --git a/toolkit/mozapps/installer/windows/nsis/common.nsh b/toolkit/mozapps/installer/windows/nsis/common.nsh
+--- a/toolkit/mozapps/installer/windows/nsis/common.nsh
++++ b/toolkit/mozapps/installer/windows/nsis/common.nsh
+@@ -5647,6 +5647,7 @@
+         ; leave the state consistent with earlier code I'm leaving it here.
+         SetShellVarContext all      ; Set SHCTX to All Users
+         ${GetLocalAppDataFolder} $R9
+-        StrCpy $INSTDIR "$R9\${BrandFullName}\"
++        ; Keep the program separate from Skink's data in Local AppData.
++        StrCpy $INSTDIR "$R9\Programs\${BrandFullName}\"
+         ${CanWriteToInstallDir} $R9
+       ${EndIf}
