@@ -573,8 +573,9 @@ export function connect(window) {
     const question = turn?.question;
     if (!question) return false;
     if (several && !answered && window.skinkPaneHost?.signingIn()) return false;
-    // The person may still let the edge go back.
-    if (!answered && window.skinkPaneHost?.tryingAside?.(session)) return false;
+    // The person may still let the edge go back to the page it's about.
+    if (!answered && window.skinkPaneHost?.tryingAside?.(session) && question.browser && question.browser === panes.get(session)?.browser &&
+        question.browser === window.skinkPaneHost.frontOf(session)) return false;
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
@@ -930,6 +931,7 @@ export function connect(window) {
         if (type === "closed") {
           this.browser = null;
           panes.delete(this.task);
+          if (viewing === this.task) stopHiddenQuestion(this.task);
           this.report();
         }
       },

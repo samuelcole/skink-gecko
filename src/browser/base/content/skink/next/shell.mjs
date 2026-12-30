@@ -39,6 +39,8 @@ const aside = new Map();
 const isAside = task => aside.has(task) && (front.has(task) || coming.has(task)) && !signInOf(front.get(task));
 // The task whose edge is still under the person's hand: they may yet call it off.
 let trying = null;
+// The page such a hand has brought back, for when that's called off.
+let lifted = null;
 const toShow = task => (isAside(task) ? null : front.get(task) ?? null);
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
@@ -482,11 +484,19 @@ const host = {
   // page is now as asked.
   setAside(name, on, hold = false) {
     const task = now(name), page = front.get(task), tried = trying === task;
-    trying = null;
+    if (tried) trying = null;
+    const was = lifted?.task === task ? lifted.page : null;
+    if (was) lifted = null;
     // Called off or let go under a sign-in, too: that hides the choice, not undoes it.
     if (on === aside.has(task) && (!on || page)) {
       if (on && hold && !signInOf(page)) trying = task;
       else if (on && tried) host.onAside?.(task);
+      else if (!on && hold && was) lifted = { task, page: was };
+      return true;
+    }
+    // Called off once a sign-in had opened: aside again when that closes.
+    if (on && was && signInOf(page)) {
+      aside.set(task, was);
       return true;
     }
     if (on && (!task || !page || signInOf(page))) return false;
@@ -494,7 +504,10 @@ const host = {
     // Whatever Skink was about to press there, nobody would see.
     if (on) host.onAside?.(task);
     if (on) aside.set(task, page);
-    else aside.delete(task);
+    else {
+      if (hold) lifted = { task, page: aside.get(task) };
+      aside.delete(task);
+    }
     if (task !== viewing) return true;
     if (on && typingIn(shown)) document.activeElement.blur();
     shown = toShow(task);
@@ -546,6 +559,8 @@ const host = {
       aside.set(task, aside.get(from));
       aside.delete(from);
     }
+    if (from !== null && trying === from) trying = task;
+    if (lifted?.task === from) lifted.task = task;
     if (coming.has(from)) {
       coming.set(task, coming.get(from));
       coming.delete(from);

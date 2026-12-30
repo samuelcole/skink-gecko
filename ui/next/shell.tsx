@@ -2029,7 +2029,7 @@ function Conversation({
         {itemName(item)}
       </h2>
       <PageLine place={place} narrow={bar} runs={onPage && working} />
-      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} aside={aside} putAside={putAside} fold={putAway} />}
+      {narrow && !signingIn && (aside || (bar && up)) && <ReplyEdge section={sectionRef} about={`${id} ${asking || !!share || !!(item.sessionId && permissionRequests[item.sessionId])}`} aside={aside} putAside={putAside} fold={putAway} />}
       <span role="status" className="skink-visually-hidden">
         {onPage ? "Skink has the page" : hadPageRef.current && page !== null ? "You have the page" : ""}
       </span>
@@ -2583,7 +2583,7 @@ function ListScreen({
         </div>
       </main>
       <UnderPage />
-      <PageEdges client={agent?.client ?? null} active={pageShown || (pageAside && conversationShown)}
+      <PageEdges client={agent?.client ?? null} task={open?.identifier ?? null} active={pageShown || (pageAside && conversationShown)}
         aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold) => !!paneHost()?.setAside?.(viewed, on, hold) : null}
         needsList={!!asking || !!state.error || !!trouble}
         required={!!open && (open.status === "waiting" || !!open.sessionId && (!!permissionRequests[open.sessionId] || shareAsked.some(asked => asked.session === open.sessionId)))}

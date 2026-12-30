@@ -69,8 +69,10 @@ const REPLY_LEAST = 240;
 
 /** The top edge of the open reply. Up past the limit, the page goes aside and
  * the reply has the window. Down, it folds into the bar. */
-export function ReplyEdge({ section, aside, putAside, fold }: {
+export function ReplyEdge({ section, about, aside, putAside, fold }: {
   section: RefObject<HTMLElement | null>;
+  /** The task, and whether it asks something: a change calls a drag off. */
+  about: string;
   aside: boolean;
   putAside: PutAside;
   fold: () => void;
@@ -100,6 +102,7 @@ export function ReplyEdge({ section, aside, putAside, fold }: {
     hold(null);
     now.put(now.began);
   }
+  useLayoutEffect(cancel, [about]);
   useEffect(() => () => cancel(), []);
   useEffect(() => {
     const resized = () => {

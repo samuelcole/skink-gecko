@@ -14,8 +14,8 @@ type Drag = {
 /** `hold`: the hand is still on the edge. False when the page couldn't go. */
 export type PutAside = (on: boolean, hold?: boolean) => boolean;
 
-export function PageEdges({ client, active, aside, putAside, required, needsList, stop }: {
-  client: AcpClient | null; active: boolean; required: boolean; needsList: boolean; stop: (() => void) | null;
+export function PageEdges({ client, task, active, aside, putAside, required, needsList, stop }: {
+  client: AcpClient | null; task: string | null; active: boolean; required: boolean; needsList: boolean; stop: (() => void) | null;
   /** The page is out of the way, for the conversation to have its room. */
   aside: boolean;
   /** Null beside no task, where no conversation can have the room, and on a sign-in. */
@@ -112,7 +112,7 @@ export function PageEdges({ client, active, aside, putAside, required, needsList
     return () => window.removeEventListener("resize", resize);
   }, []);
   // What a drag was for has changed under it.
-  useLayoutEffect(cancel, [active, required, needsList, !putAside]);
+  useLayoutEffect(cancel, [task, active, required, needsList, !putAside]);
   useEffect(() => () => cancel(), []);
   useEffect(() => {
     if (!drag) return;
