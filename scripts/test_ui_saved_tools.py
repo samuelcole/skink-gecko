@@ -97,7 +97,10 @@ class UISavedTools(site_files.UISiteFiles):
         self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')"), "the answer to be taken")
 
     def said(self, m):
-        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'"), "the end", timeout=40)
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle' &&
+              !document.querySelector('[data-testid=conversation]')?.innerText.includes('Starting…');
+        """), "the end", timeout=40)
         return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
 
     def run_tool(self, m, code, input=None, origin="https://plain.example", may=True, stop_after=None):
@@ -317,9 +320,72 @@ class UISavedTools(site_files.UISiteFiles):
     def test_learning_alone_offers_none(self):
         self.off_offers_none(authors=False)
 
-    def test_beside_several_tasks_it_offers_none(self):
-        """Skink doesn't learn from sites there yet, nor use what it made."""
-        self.off_offers_none(several=True)
+    def test_a_saved_tool_can_run_alone_with_several_tasks_on(self):
+        m = self.start(several=True)
+        self.plant()
+        self.ask(m)
+        self.question(m)
+        self.answer(m, True)
+        self.assertIn('"left":3', self.said(m))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 3)
+
+    def test_another_task_retires_a_saved_tool(self):
+        """Hold the question, the call after Yes, then the actor's last check.
+        The second task starts and stops before each hold is released."""
+        m = self.start(several=True)
+        self.plant()
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule('resource:///actors/SkinkPagesServer.sys.mjs');
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, frame, page, used, file, offers) => {
+              const held = async (name, args, binding, ...more) => {
+                if (binding.kind === 'saved' && window.holdAt === 'call') {
+                  await new Promise(resolve => { window.releaseCall = resolve; });
+                }
+                return registry(name, args, binding, ...more);
+              };
+              if (!window.firstOffers) window.firstOffers = offers;
+              return bind.call(SkinkPagesServer, held, frame, page, used, file, offers);
+            };
+        """)
+        for stage in ("question", "call", "actor"):
+            with self.subTest(stage):
+                m.execute_script("window.holdAt = arguments[0]; window.firstOffers = window.releaseCall = null", [stage])
+                self.ask(m)
+                self.question(m)
+                self.assertTrue(m.execute_script("return window.firstOffers()"))
+                if stage == "actor":
+                    m.execute_script("""
+                        const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage');
+                        const run = actor.runTool.bind(actor);
+                        actor.runTool = async (...args) => {
+                          actor.runTool = run; // don't hold the stock check as well
+                          await new Promise(resolve => { window.releaseCall = resolve; });
+                          return run(...args);
+                        };
+                    """)
+                if stage != "question":
+                    self.answer(m, True)
+                    self.wait(lambda: m.execute_script("return !!window.releaseCall"), stage)
+                title = f"second task during {stage} WAIT FOR STOP"
+                self.add_item(m, title)
+                # A question can give up the local model, so the other task
+                # may already be running rather than waiting in line.
+                self.wait(lambda: m.execute_script("return window.firstOffers() === false"), "offer withdrawn")
+                m.execute_script("""
+                    [...document.querySelectorAll('[data-testid=item]')]
+                      .find(row => row.querySelector('[data-testid=item-open]')?.textContent === arguments[0])
+                      .querySelector('[data-testid=item-stop]').click();
+                """, [title])
+                self.wait(lambda: any(row["name"] == title and row["status"] == "Stopped."
+                                      for row in self.rows(m)), "second task stopped")
+                self.assertFalse(m.execute_script("return window.firstOffers()"))
+                if stage == "question":
+                    self.answer(m, True)
+                else:
+                    m.execute_script("window.releaseCall()")
+                self.assertNotIn('"left"', self.said(m))
+                self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
 
     def test_turning_it_off_stops_the_next_run(self):
         m = self.start()
