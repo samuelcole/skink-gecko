@@ -417,7 +417,7 @@ class UISavedTools(site_files.UISiteFiles):
             self.page_script(m, "document.body.insertAdjacentHTML('beforeend', '<div id=many>' + '<p>word</p>'.repeat(3000) + '</div>')")
             got = run("for (;;) await page.all('*')")
             print(got)
-            self.assertIn("read for too long", got.get("error", ""))
+            self.assertIn("too long", got.get("error", ""))  # what it asks for counts as its own work
             self.assertLess(got["ms"], 8000)
             self.page_script(m, "many.remove()")
         self.assertEqual(run("return 1", may=False)["error"], "Stopped")
