@@ -817,6 +817,73 @@
   font-weight: 500;
 }
 
+/* The hit area is in the mat, never on top of the site. */
+.skink-edge [role="separator"] {
+  position: fixed;
+  z-index: 3;
+  top: var(--above-page);
+  bottom: 0;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.tasks [role="separator"] { left: calc(var(--list-width) - 10px); }
+.conversation [role="separator"] { right: calc(var(--talk-width) - 10px); }
+.skink-edge [role="separator"]:is(:hover, :focus-visible, :active)::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  background: var(--quiet);
+  opacity: .75;
+}
+.skink-edge button {
+  position: fixed;
+  z-index: 2;
+  top: 8px;
+  height: 32px;
+  width: 32px;
+  padding: 7px;
+  color: var(--quiet);
+}
+.skink-edge button:hover:enabled { background: var(--press); }
+.skink-edge svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.skink-edge [aria-expanded="true"] svg { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.tasks .edge-toggle { left: 10px; }
+.conversation .edge-toggle { right: 10px; }
+.skink-edge .edge-stop { right: 48px; width: auto; }
+@media (min-width: 900px) {
+  :root:is([beside], [pages]) {
+    --list-width: var(--edge-list, clamp(170px, 15vw, 216px));
+    --talk-width: var(--edge-talk, clamp(220px, 20vw, 288px));
+  }
+  :root[pages] .skink-list { margin-right: 10px; padding-right: 0; }
+  :root[pages] .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
+  :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge]) [data-testid="add"] {
+    left: max(54px, var(--list-width));
+    width: calc(100vw - max(54px, var(--list-width)) - max(110px, var(--talk-width)));
+  }
+  :root:is([beside], [pages])[tasks-hidden] :is(.skink-new, .skink-rows, .skink-model, .skink-under),
+  :root:is([beside], [pages])[talk-hidden] #conversation-root > .skink-pane-root { display: none; }
+  /* Freeze the site's viewport during a drag. Its stack clips the old
+     drawing and takes the new width only once, on release. */
+  :root[dragging-edge] #panes > browser {
+    min-width: var(--site-width);
+    max-width: var(--site-width);
+    pointer-events: none;
+  }
+  :root[dragging-edge] { cursor: col-resize; user-select: none; }
+  :root[dragging-edge] #conversation-root > .skink-pane-root { min-width: 220px; }
+  :root[dragging-edge] .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
+}
+
 .skink-pane-root .skink-new:hover {
   background: var(--press);
 }

@@ -22,6 +22,7 @@ import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
 import { itemOf, NO_MODEL, NO_SPACE, TOO_LONG, TaskList, unsentIn, type ListState, type Sent } from "./list.ts";
 import { boxArrives, boxGrows, boxTravels, columnsTravel, rowsTravel, scroller, snapshotRows, type RowSnap } from "./travel.ts";
+import { PageEdges } from "./PageEdges.tsx";
 import { putBack, together, useUnsent } from "./unsent.ts";
 import { useNarrow, usePageEnd, usePagePress } from "./SkinkBar.tsx";
 import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
@@ -2543,6 +2544,11 @@ function ListScreen({
         </div>
       </main>
       <UnderPage />
+      <PageEdges client={agent?.client ?? null} active={pageShown}
+        needsList={!!asking || !!state.error || !!trouble}
+        required={!!open && (open.status === "waiting" || !!open.sessionId && (!!permissionRequests[open.sessionId] || shareAsked.some(asked => asked.session === open.sessionId)))}
+        stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
+          state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : null} />
       {
         // Something open: the window's own left corner, as today — never
         // both at once, so model-change/model-progress/model-error never

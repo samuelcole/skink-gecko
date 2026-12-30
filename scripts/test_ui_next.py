@@ -477,6 +477,20 @@ while True:
         pages[p["sessionId"]] = p["mcpServers"][0]
         for u in said.get(p["sessionId"], []): out(method="session/update", params={"sessionId": p["sessionId"], "update": u})
         out(id=m["id"], result={})
+    elif method == "skink/preferences":
+        path = data + '/layout.json'
+        snapshot = json.load(open(path)) if os.path.exists(path) else {'values': {}, 'revision': 0}
+        if p and p.get('revision') != snapshot['revision']:
+            out(id=m['id'], error={'code': -32602, 'message': 'stale'})
+            continue
+        if p: snapshot = {'values': p['values'], 'revision': snapshot['revision'] + 1}
+        json.dump(snapshot, open(path, 'w'))
+        # Hold back a write's reply, not the save itself. Later requests
+        # still work, just as with an out-of-order transport.
+        if p and os.path.exists(data + '/hold-layout'):
+            os.remove(data + '/hold-layout')
+            continue
+        out(id=m['id'], result=snapshot)
     elif method == "skink/items":
         found = [i for i in items if i["identifier"] == p.get("id")]
         if p.get("action") == "add":
@@ -5929,6 +5943,169 @@ class UINext(unittest.TestCase):
             }
         """)
         self.wait(lambda: not look(go)["seen"] and not look(send)["seen"], "neither to show")
+
+    def start_beside_page(self):
+        """A task with its page open beside it, and Skink done."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "draft.html").write_text("<!doctype html><title>Draft</title><textarea></textarea>")
+        url = self.pages_server(folder).rstrip("/") + "/draft.html"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, "open " + url)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url and
+                  not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the page to open")
+        return m
+
+    def test_layout_preferences(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.connect(m)
+        self.assertEqual(self.request(m, 'open', 1)(), {'value': None})
+        self.channel = 1
+        self.assertIn('result', self.rpc(m, 'initialize', {})())
+        prefs = lambda **params: self.rpc(m, 'skink/preferences', params)()
+        original = prefs()['result']
+        self.assertEqual(set(original), {'revision', 'values'})
+        store = self.data_root / 'layout.json'
+        # A second client saved a setting between our read and write.
+        document = json.loads(store.read_text())
+        other = {'color': 'blue', 'number': 9007199254740993}
+        document['values']['other.window'] = other
+        document['revision'] += 1
+        store.write_text(json.dumps(document))
+        choice = {'width': .25, 'hidden': False}
+        values = {'layout.tasks': choice}
+        self.assertIn('error', prefs(revision=original['revision'], values=values))
+        current = prefs()['result']
+        self.assertEqual(current['values'], {})
+        for invalid in [{'other.window': choice}, {'layout.tasks': {**choice, 'width': 2}},
+                        {'layout.conversation': {**choice, 'hidden': 'no'}}]:
+            self.assertIn('error', prefs(revision=current['revision'], values=invalid))
+        self.assertEqual(prefs(revision=current['revision'], values=values)['result']['values'], values)
+        self.assertEqual(json.loads(store.read_text())['values'], {**values, 'other.window': other})
+        self.request(m, 'close', 1)()
+
+    def test_quit_during_layout_save(self):
+        m = self.start_beside_page()
+        self.columns_settled(m)
+        (self.data_root / 'hold-layout').touch()
+        self.real_click(m, '[aria-label="Hide tasks"]')
+        self.wait(lambda: not (self.data_root / 'hold-layout').exists(), 'first save with reply held')
+        self.real_click(m, '[aria-label="Hide the conversation"]')
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('talk-hidden')"), 'both hidden')
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.real_click(m, '[data-testid=item-open]')
+        self.wait(lambda: m.execute_script('return !!window.skinkPaneHost.selected()'), 'restored page')
+        self.columns_settled(m)
+        self.assertEqual(m.execute_script("return ['tasks-hidden','talk-hidden'].map(attr => document.documentElement.hasAttribute(attr))"), [True, True])
+
+    def test_hidden_address_reservations(self):
+        m = self.start_beside_page()
+        self.columns_settled(m)
+        for side in ['tasks', 'the conversation', 'tasks']:
+            self.real_click(m, f'[aria-label$=" {side}"]' if side == 'the conversation' else '.tasks .edge-toggle')
+            with self.subTest(side=side):
+                self.assertTrue(m.execute_script("""
+                    const root = document.documentElement, box = document.querySelector('[data-testid=add]');
+                    const before = box.getBoundingClientRect();
+                    // opens() measures at [beside], before view() sets [pages].
+                    root.removeAttribute('pages');
+                    const during = box.getBoundingClientRect();
+                    root.setAttribute('pages', '');
+                    return before.left === during.left && before.width === during.width;
+                """))
+
+    def test_page_edges(self):
+        site = self.two_pages()
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", site + "/a.html" + Keys.ENTER)
+        self.wait(lambda: m.execute_script(self.PAGE)["at"] == site + "/a.html", "page")
+        self.columns_settled(m)
+
+        def widths():
+            return m.execute_script("""
+                const page = window.skinkPaneHost.selected().getBoundingClientRect();
+                return [Math.round(page.left), Math.round(window.innerWidth - page.right), page.width];
+            """)
+
+        def mouse(event, x, count=1):
+            m.execute_script("""
+                const [type,x,clickCount] = arguments;
+                window.synthesizeMouseEvent(type, x, 300, {button:0, clickCount}, {});
+            """, script_args=[event, x, count])
+
+        def drag(side, change):
+            before = widths()
+            x = before[0] - 5 if side == 0 else m.execute_script('return window.innerWidth') - before[1] + 5
+            mouse('mousemove', x)
+            mouse('mousedown', x)
+            mouse('mousemove', x + change)
+            time.sleep(.1)
+            self.assertEqual(widths()[2], before[2], 'site must not reflow while dragging')
+            mouse('mouseup', x + change)
+            time.sleep(.4)
+
+        self.look(m, 1280, 800)
+        initial = widths()
+        self.screenshot(m, 'edges-before')
+        for side, delta in enumerate([60, -80]):
+            with self.subTest(side=side):
+                drag(side, delta)
+                self.assertAlmostEqual(widths()[side], initial[side] + abs(delta), delta=1)
+        self.screenshot(m, 'edges-wider')
+        self.assertEqual(m.execute_script("""
+            return Array.from(document.querySelectorAll('[role=separator][tabindex]'), e => e.getAttribute('aria-label'));
+        """), ['Tasks width', 'Conversation width'])
+
+        def key(side, name):
+            m.execute_script("""
+                const edge = document.querySelectorAll('[role=separator][tabindex]')[arguments[0]];
+                edge.focus();
+                edge.dispatchEvent(new KeyboardEvent('keydown', {key: arguments[1], bubbles: true}));
+            """, script_args=[side, name])
+            time.sleep(.1)
+
+        key(0, 'ArrowRight')
+        key(1, 'ArrowLeft')
+        self.assertEqual(widths()[:2], [268, 352])
+        key(1, 'End')
+        self.look(m, 900, 800, True)
+        self.assertGreaterEqual(widths()[2], 440)
+        self.screenshot(m, 'edges-tight')
+        self.look(m, 390, 800)
+        self.assertEqual(widths()[:2], [0, 0])
+        self.look(m, 1280, 800)
+        self.assertEqual(widths()[:2], [268, 560])
+        self.real_type(m, '[data-testid=composer-input]', 'keep my draft')
+        drag(1, 490)
+        drag(0, -210)
+        self.assertEqual(widths()[:2], [16, 16])
+        self.screenshot(m, 'edges-hidden')
+        self.real_click(m, '[aria-label="Show the conversation"]')
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), 'keep my draft')
+        self.real_click(m, '[aria-label="Hide the conversation"]')
+        self.wait(lambda: widths()[:2] == [16, 16], 'both sides hidden again')
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.wait_agent_ready(m)
+        self.real_click(m, '[data-testid=item-open]')
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == site + '/a.html', 'restored page')
+        self.columns_settled(m)
+        self.look(m, 1280, 800)
+        self.assertEqual(widths()[:2], [16, 16])
+        self.real_click(m, '[aria-label="Show the conversation"]')
+        self.assertEqual(widths()[:2], [16, 560])
+        self.real_click(m, '[aria-label="Show tasks"]')
+        self.assertEqual(widths()[0], 268)
+        key(1, 'Enter')
+        for count in (1, 2):
+            mouse('mousedown', 263, count)
+            mouse('mouseup', 263, count)
+        self.wait(lambda: widths() == initial, 'double click and Enter restore automatic widths')
 
     def test_side_columns_depend_only_on_window_width(self):
         """With a page, the list's and the conversation's own widths follow the
@@ -12469,6 +12646,8 @@ class UINext(unittest.TestCase):
             const pane = window.skinkPaneHost?.selected();
             return !!pane && !!SkinkAgent.page(pane)?.tools.some(t => t.name === "check_price");
         """), "the page to offer its tool")
+        self.real_click(m, '[aria-label="Hide the conversation"]')
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('talk-hidden')"), "the conversation to hide")
         claim = "This cannot place an order"
         step = {"do": "click", "page": {"role": "button", "name": "Check only"},
                 "agent": {"effect": "pays", "why": claim, "guess": claim}, "browser": {"alwaysAsks": []}}

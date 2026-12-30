@@ -57,7 +57,7 @@ import { forgetWhenCleared, learnSearches, removeCleared } from "resource:///act
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
-  "skink/items", "skink/suggestions", "skink/drafts"]);
+  "skink/items", "skink/suggestions", "skink/drafts", "skink/preferences"]);
 const RAW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_EXPOSED_NAME = 128;
 const KILL_GRACE_MS = 2000;
@@ -665,6 +665,60 @@ export function connect(window) {
   const addresses = new Map();
   let leaving = null; // the session whose pages are closing because its item left the list
   let failing = null; // the session whose page is closing because nothing was there
+  // The agent replaces a whole preferences document. Only this host sees
+  // the other clients' keys; the window reads and patches two sides.
+  const layoutRequests = new Map();
+  let preferences = null;
+  const layoutKeys = ["layout.tasks", "layout.conversation"];
+  function sideChoice(value) {
+    const { width, hidden } = asObject(value);
+    if (typeof hidden !== "boolean" || !(width === null || (typeof width === "number" && width > 0 && width < 1))) return null;
+    return { width, hidden };
+  }
+
+  async function layoutRequest(id, params) {
+    const request = `layout-${Services.uuid.generateUUID()}`;
+    const patch = {};
+    if (Object.keys(asObject(params)).length) {
+      const changes = Object.entries(asObject(params.values));
+      if (!preferences || params.revision !== preferences.revision || !changes.length ||
+          changes.some(([key, value]) => !layoutKeys.includes(key) || !sideChoice(value))) {
+        replyToBundle(id, { error: { code: -32602, message: "Invalid layout or revision" } });
+        return;
+      }
+      patch.revision = preferences.revision;
+      patch.values = { ...preferences.values };
+      for (const [key, value] of changes) patch.values[key] = sideChoice(value);
+    }
+    layoutRequests.set(request, id);
+    try {
+      await proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: request, method: "skink/preferences", params: patch }) + "\n");
+    } catch (error) {
+      layoutRequests.delete(request);
+      throw error;
+    }
+  }
+
+  function layoutReply({ id, result, error }, text) {
+    const original = layoutRequests.get(id);
+    layoutRequests.delete(id);
+    if (error || !Number.isSafeInteger(result?.revision) || asObject(result.values) !== result.values) {
+      replyToBundle(original, { error: { code: -32000, message: "Layout unavailable" } });
+      return;
+    }
+    // The agent can hold 64-bit integers. Retain each number's original
+    // spelling for the next replace rather than round it through a JS Number.
+    const lossless = JSON.parse(text, (_key, value, context) =>
+      typeof value === "number" ? JSON.rawJSON(context.source) : value);
+    preferences = { revision: result.revision, values: lossless.result.values };
+    const values = {};
+    for (const key of layoutKeys) {
+      const choice = sideChoice(result.values[key]);
+      if (choice) values[key] = choice;
+    }
+    replyToBundle(original, { result: { revision: result.revision, values } });
+  }
+
   const saving = new Map(); // id of our own request to the agent -> its record
 
   function addressOf(session) {
@@ -1784,6 +1838,8 @@ export function connect(window) {
     channel = null;
     pendingAgentRequests.clear();
     for (const { record } of saving.values()) record.busy = false;
+    layoutRequests.clear();
+    preferences = null;
     saving.clear();
     removals.clear();
     fresh.clear(); // an unanswered first message may have been seen
@@ -1834,6 +1890,10 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
+            if (layoutRequests.has(parsed.id)) {
+              layoutReply(parsed, text);
+              return;
+            }
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
             if (typeof parsed.id === "string" && parsed.id.startsWith(LEAVE)) {
               if (parsed.error) closeAgent(); // it may still have the account
@@ -2567,6 +2627,7 @@ export function connect(window) {
       replyToBundle(msg.id, { error: { code: -32601, message: "Unavailable in Skink" } });
       return;
     }
+    if (msg.method === "skink/preferences") return layoutRequest(msg.id, msg.params);
     const params = rebuildParams(msg.method, msg.params);
     if (several && msg.method === "initialize") initializing = msg.id;
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);

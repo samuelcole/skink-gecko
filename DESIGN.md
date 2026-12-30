@@ -226,6 +226,8 @@ The window has three parts: the list, the page and the conversation. The address
 
 **The page.** If there's more to read, the page runs off the bottom of the window. At its end, or when all of it fits, it rises 10px to show its bottom corners and the mat below. The page itself never changes size. If the window can't tell whether there's more, let it always run off.
 
+**Moving the sides.** With a page open in a wide window, each edge has 10px of the mat to drag. A line shows only on hover, keyboard focus or drag. The site keeps its size until release. The tasks take 170–360px, the conversation 220–560px. Keep 440px for the page by narrowing tasks first, then the conversation. Below half a side’s minimum, releasing hides it. Either corner button brings its side back at the share of the window you chose. When a side is hidden, the page goes to within 16px of the window edge, but the address leaves room for the buttons. A permission question brings the conversation back.
+
 **The open space.** With nothing open, everything is in one column in the middle: "What's next?", your tasks under it and as wide as it is, then the suggestions. It's the same with no tasks, one or thirty. The box stays where it is, and the list scrolls under it. With a task open, the list is on the left, and the rest holds the page, or a conversation that has no page.
 
 **The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
