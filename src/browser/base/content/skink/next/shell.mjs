@@ -16,6 +16,7 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
+import { installFullScreen } from "chrome://browser/content/skink/fullscreen.mjs";
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
@@ -180,21 +181,29 @@ const tabContainer = new EventTarget();
 // shows it before it saves, so without this Save closes and saves nothing.
 window.ConfirmationHint = { show() {} };
 const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/modules/PopupNotifications.sys.mjs");
-window.PopupNotifications = new PopupNotifications(
-  {
-    documentGlobal: window,
-    tabContainer,
-    get selectedBrowser() {
-      return asking() ?? noPage;
-    },
-    selectedTab: pageCorner,
+// Firefox checks the selected browser on entry and leaves DOM fullscreen
+// on TabSelect. Use the same visible page and events as permission prompts.
+const tabs = {
+  documentGlobal: window,
+  tabContainer,
+  tabpanels: panes,
+  get selectedBrowser() {
+    return asking() ?? noPage;
   },
+  get currentURI() {
+    return this.selectedBrowser.currentURI;
+  },
+  selectedTab: pageCorner,
+};
+window.PopupNotifications = new PopupNotifications(
+  tabs,
   document.getElementById("notification-popup"),
   // Its box of icons, which it hides while nothing is asking. There is no
   // address bar to show them in, and the corner has to stay visible.
   document.createXULElement("box"),
   { getVisibleAnchorElement: () => pageCorner }
 );
+installFullScreen(window, { tabs });
 let prompting = null; // the page whose prompts may show
 // A covered page's prompts wait too: another one's picture and address are up.
 function asking() {
