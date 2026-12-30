@@ -1090,8 +1090,8 @@ function Composer({
       data-over={over || undefined}
       className="skink-composer"
       onMouseDown={event => {
-        // The box's own edge, and the place kept for its button.
-        if (event.target !== event.currentTarget || event.button !== 0) return;
+        // Anywhere in the box is for its text, but the text itself and a button.
+        if (event.button !== 0 || (event.target as Element).closest("button, a, input, select, textarea")) return;
         event.preventDefault();
         inputRef.current?.focus();
       }}
