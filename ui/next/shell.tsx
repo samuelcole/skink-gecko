@@ -2018,7 +2018,7 @@ function Conversation({
               )}
             </div>
           )}
-          <Transcript view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.length <= state.asking[id].turns ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
+          <Transcript view={view} unsent={!state.asking[id] && (!item.sessionId || (busy && view.turns.length === 0)) ? itemName(item) : ""} asking={state.asking[id] && view.turns.at(-1) === state.asking[id].before ? state.asking[id].text : null} next={next} doing={takingUp(view)} onTakeBack={() => {
             list.takeBack(id);
             // This button goes, and the words are in the box again.
             sectionRef.current?.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();

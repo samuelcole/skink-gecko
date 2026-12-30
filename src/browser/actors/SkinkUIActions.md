@@ -99,6 +99,11 @@ record before opening a page again. On retries only, the host adds
 `_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
 its address or contents. Neither flag grants sharing or page permission.
 
+Only when the agent confirms a retry of an unanswered attempt with no action
+can it mark the echoed `user_message_chunk` with `_meta.skink.retry: true`,
+live and on replay. The conversation replaces the previous attempt, including
+any replayed failure note. Without the mark, even identical words are separate.
+
 With `skink.tasks.several` on, the window asks for `_meta.skink.severalTasks`
 at `initialize`. The list runs a line per task only when the agent confirms it.
 A reply closing a question sets `_meta.skinkReply` so it goes ahead of waiting
