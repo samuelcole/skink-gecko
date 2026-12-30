@@ -33,7 +33,7 @@ test("Windows supplies and drains a separate stderr pipe without touching stdout
   assert.equal(reads, 1025);
 });
 
-test("Windows returns the child before stderr closes and consumes pipe errors", async () => {
+test("Windows returns the child before stderr closes and consumes pipe errors", { timeout: 5000 }, async () => {
   let failRead;
   const reading = new Promise((resolve, reject) => { failRead = reject; });
   const proc = { stderr: { read: () => reading } };
