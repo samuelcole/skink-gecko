@@ -35,7 +35,10 @@ const front = new Map();
 // back: nothing else does. A sign-in shows all the same, and one page in front
 // of another never puts it here.
 const aside = new Map();
-const isAside = task => aside.has(task) && !signInOf(front.get(task));
+// Without a page there's nothing to bring back, but the choice is kept.
+const isAside = task => aside.has(task) && (front.has(task) || coming.has(task)) && !signInOf(front.get(task));
+// The task whose edge is still under the person's hand: they may yet call it off.
+let trying = null;
 const toShow = task => (isAside(task) ? null : front.get(task) ?? null);
 // The page Skink is opening for a task, or last tried to, until its answer ends.
 // Its place stays open that long, whatever happens to the pages in between.
@@ -471,17 +474,30 @@ const host = {
   isAside,
   // The page the person put aside, while no other page of its task is in front of it.
   asidePage: task => (isAside(task) && front.get(task) === aside.get(task) ? aside.get(task) : null),
+  // Kept for a task that has no page now, too.
+  keepsAside: task => aside.has(task),
+  tryingAside: task => trying !== null && trying === task,
   // Only for something the person did. Leaves the keyboard where it is, unless
-  // it was in the page.
-  setAside(name, on) {
+  // it was in the page. `hold`: the hand is still on the edge. Says whether the
+  // page is now as asked.
+  setAside(name, on, hold = false) {
     const task = now(name), page = front.get(task);
-    if (on === isAside(task) || (on && (!task || !page || signInOf(page)))) return;
+    if (on && (!task || !page || signInOf(page))) return false;
+    const tried = trying === task;
+    trying = on && hold ? task : null;
+    if (on === isAside(task)) {
+      if (on && tried && !hold) host.onAside?.(task);
+      return true;
+    }
+    // Whatever Skink was about to press there, nobody would see.
+    if (on) host.onAside?.(task);
     if (on) aside.set(task, page);
     else aside.delete(task);
-    if (task !== viewing) return;
+    if (task !== viewing) return true;
     if (on && typingIn(shown)) document.activeElement.blur();
     shown = toShow(task);
     render();
+    return true;
   },
   address,
   holder,

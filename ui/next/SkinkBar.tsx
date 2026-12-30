@@ -7,6 +7,7 @@
 // The layout is in shell.css, under "Narrow windows".
 
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { PutAside } from "./PageEdges.tsx";
 import { pulledOut, resist } from "./edges.ts";
 import { MOVE_MS } from "./line.ts";
 
@@ -60,7 +61,8 @@ export function usePageEnd(ref: RefObject<HTMLElement | null>, bar: boolean, up:
   }, [bar, up]);
 }
 
-/** How much of the page the open reply always leaves, and the reply's own
+/** How much of the page a pull on the open reply leaves (less in a very short
+ * window), and the reply's own
  * smallest height, below which it folds into the bar. */
 const PAGE_LEFT = 200;
 const REPLY_LEAST = 240;
@@ -70,38 +72,45 @@ const REPLY_LEAST = 240;
 export function ReplyEdge({ section, aside, putAside, fold }: {
   section: RefObject<HTMLElement | null>;
   aside: boolean;
-  putAside: (on: boolean) => void;
+  putAside: PutAside;
   fold: () => void;
 }) {
   // What the person made of it. Null: as high as the answer needs.
   const [high, setHigh] = useState<number | null>(null);
-  const [drag, setDrag] = useState<{ pointer: number; start: number; size: number; now: number; by: number; moved: boolean; began: boolean } | null>(null);
+  const [drag, setDrag] = useState<{ pointer: number; start: number; size: number; now: number; by: number; moved: boolean; began: boolean; put: PutAside } | null>(null);
   const [tall, setTall] = useState(window.innerHeight);
   const [announcement, announce] = useState("");
   const highRef = useRef(high);
+  const live = useRef(drag); // the drag as events see it, between renders
   const returned = useRef(-Infinity);
   const most = Math.max(REPLY_LEAST, tall - PAGE_LEFT);
   const now = () => section.current?.offsetHeight ?? 0;
   const set = (next: number | null) => setHigh((highRef.current = next));
-  function put(on: boolean) {
-    if (document.documentElement.hasAttribute("page-aside") === on) return;
-    putAside(on);
-    announce(on ? "Page hidden" : "Page shown");
+  function put(on: boolean, was = aside, by = putAside) {
+    if (by(on) && on !== was) announce(on ? "Page hidden" : "Page shown");
   }
+  function hold(next: typeof drag) {
+    live.current = next;
+    setDrag(next);
+  }
+  /** Everything goes back to how it was when the drag began. */
+  function cancel() {
+    const now = live.current;
+    if (!now) return;
+    hold(null);
+    now.put(now.began);
+  }
+  useEffect(() => () => cancel(), []);
   useEffect(() => {
     const resized = () => {
       setTall(window.innerHeight);
-      setDrag(null);
+      cancel();
     };
     window.addEventListener("resize", resized);
     return () => window.removeEventListener("resize", resized);
   }, []);
   useEffect(() => {
     if (!drag) return;
-    const cancel = () => {
-      setDrag(null);
-      put(drag.began);
-    };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -174,20 +183,22 @@ export function ReplyEdge({ section, aside, putAside, fold }: {
         onPointerDown={event => {
           if (event.button !== 0 || drag) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag({ pointer: event.pointerId, start: event.clientY, size: now(), now: now(), by: 0, moved: false, began: aside });
+          hold({ pointer: event.pointerId, start: event.clientY, size: now(), now: now(), by: 0, moved: false, began: aside, put: putAside });
         }}
         onPointerMove={event => {
+          const drag = live.current;
           if (drag?.pointer !== event.pointerId) return;
           const by = event.clientY - drag.start;
           if (!drag.moved && Math.abs(by) < 3) return;
           const next = follow(drag, by);
-          put(next.aside);
-          setDrag({ ...drag, moved: true, by, now: next.size });
+          drag.put(next.aside, true);
+          hold({ ...drag, moved: true, by, now: next.size });
         }}
-        onLostPointerCapture={() => setDrag(null)}
+        onLostPointerCapture={cancel}
         onPointerUp={event => {
+          const drag = live.current;
           if (drag?.pointer !== event.pointerId) return;
-          setDrag(null);
+          hold(null);
           if (!drag.moved) {
             if (!aside) return;
             returned.current = performance.now();
@@ -196,7 +207,7 @@ export function ReplyEdge({ section, aside, putAside, fold }: {
           }
           const by = event.clientY - drag.start;
           const next = follow(drag, by);
-          put(next.aside);
+          put(next.aside, drag.began, drag.put);
           // The height from before stays the one to come back to.
           if (next.aside || drag.began) return;
           if (by > 40 && next.size < REPLY_LEAST * 0.75) fold();
