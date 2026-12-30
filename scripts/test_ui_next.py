@@ -8209,7 +8209,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.slow_requests) > asked, "Skink to be opening the slow page")
         self.click_passage(m, 1)
         self.wait(lambda: self.marked(m) == "Nothing like the first one", "the words, instead of the page Skink was opening")
-        self.wait(used.exists, "Skink's own try to end")
+        self.wait(lambda: used.exists() and used.read_text().endswith("\n"), "Skink's own try to end")
         self.slow.set()
         self.assertIn("using the page themselves", json.loads(used.read_text())["text"])
         time.sleep(1)
