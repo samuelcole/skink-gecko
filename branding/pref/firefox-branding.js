@@ -46,6 +46,10 @@ pref("skink.update.feed", "https://api.github.com/repos/samuelcole/skink-gecko/r
 // Firefox's address bar. Skink has no address bar: looking for the icon failed,
 // and the page never got its answer. This tells the page no.
 pref("permissions.desktop-notification.postPrompt.enabled", false);
+// Firefox's video player needs a tabbed window. Disable its controls and
+// shortcut, and the separate API a page can use to open the same player.
+pref("media.videocontrols.picture-in-picture.enabled", false);
+pref("dom.media-pip.enabled", false);
 // Another profile would start a second copy of Skink, and the agent allows one.
 pref("browser.profiles.enabled", false);
 pref("browser.shell.checkDefaultBrowser", false);
