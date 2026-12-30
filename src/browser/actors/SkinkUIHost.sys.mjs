@@ -1231,7 +1231,7 @@ export function connect(window) {
       clearAttention(pane);
       // If the page changed before it was ever shown, deliver the original
       // chunk once. A reloaded session already has the words from replay.
-      if (cue.fallback && registries.get(pane.task) === cue.registry) emit(cue.fallback);
+      if (cue.fallback) emit(cue.fallback);
     } else if (window.skinkPaneHost.selected() === pane.browser) {
       cue.fallback = null;
     }
@@ -1248,7 +1248,7 @@ export function connect(window) {
     if (!page || page.global !== global || pane.browser.skinkCovered ||
         window.skinkPaneHost?.frontOf(pane.task) !== pane.browser) return false;
     const info = { reason, site: page.uri.displayHostPort, origin: page.uri.prePath };
-    pane.attention = { global, url: page.uri.spec, info, registry: registries.get(pane.task),
+    pane.attention = { global, url: page.uri.spec, info,
       fallback: window.skinkPaneHost.selected() === pane.browser ? null : fallback };
     window.dispatchEvent(new window.Event("skink-attention"));
     return true;
@@ -1889,6 +1889,9 @@ export function connect(window) {
   }
 
   function startSession(requestId, method, knownSessionId) {
+    // Only this task's own replay delivers its handoff words. In single-task
+    // mode even an unrelated new task replaces the registry.
+    if (method === "session/load") clearAttention(panes.get(knownSessionId));
     if (!several) revokeRegistries(pendingRegistries, registries);
     const record = { sessionId: null, pageTools: new Map(), askedFor: new Map() };
     const created = SkinkPagesServer.bindRegistry((...call) => dispatchTool(record.sessionId, ...call), dispatchFrame,
@@ -1924,6 +1927,8 @@ export function connect(window) {
   }
 
   function disconnectAgent() {
+    // A replacement channel must never receive a previous agent's chunk.
+    for (const pane of panes.values()) clearAttention(pane);
     attempt = null;
     endQuestions();
     memoryStarting = false;
@@ -2040,7 +2045,7 @@ export function connect(window) {
             const pane = panes.get(sessionId);
             if (source && !live.stopping && !live.cancelled && update.content?.type === "text" &&
                 source.url === pane?.browser?.currentURI.spec &&
-                requestAttention(pane, source.global, reason, { channel: id, type, text })) return;
+                requestAttention(pane, source.global, reason, { channel: id, type, text: scrub(text) })) return;
           }
           if (parsed.method === "_skink/task") {
             const one = turns.get(parsed.params?.sessionId);

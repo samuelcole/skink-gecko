@@ -22260,7 +22260,15 @@ sys.exit(proc.wait())
         """))
         self.screenshot(m, self._testMethodName + "-field")
         tab = js("return window.skinkPaneHost.list()[0].tab")
+        # In single-task mode starting another chat discards this page's
+        # tool registry, not its conversation or its pending handoff.
+        first = next(row["name"] for row in self.rows(m) if row["open"])
+        self.real_type(m, "[data-testid=add-input]", "Another task." + Keys.ENTER)
+        self.wait(lambda: self.asked(m) == ["Another task."] and js(
+            "return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle'"), "the second task")
         self.ui_in_pane(m, tab, "location.hash = 'other'")
+        self.wait(lambda: self.ui_in_pane(m, tab, "return location.hash") == "#other", "the address to change in the first task")
+        self.open_task(m, first)
         self.wait(lambda: not cue() and "Skink never types passwords" in turns()[-1], "words after an unseen address change")
         ask("Fill this in and go on.", secret(), opening("other"))
         self.assertEqual(js("return document.querySelector('#panes > browser').currentURI.spec"), base + "/other.html")
