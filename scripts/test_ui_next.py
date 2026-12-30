@@ -21620,6 +21620,12 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.assertIn("What do I sit on?", json.dumps(sent()[-1][-1]))
         self.assertNotIn("private-billing-detail", (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
 
+    def question_copies(self, m, question):
+        return m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=conversation] [data-testid=turn-question]')]
+              .filter(q => q.innerText === arguments[0]).length;
+        """, script_args=[question])
+
     def test_retry_after_credit_refusal_shows_one_question(self):
         server = self.stand_in(Scripted)
         server.issues = "chat-key"
@@ -21645,10 +21651,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.wait(lambda: "A blanket." in pane(), "the follow-up answered")
             self.columns_settled(m)
             self.screenshot(m, self._testMethodName + "-" + stage)
-            return m.execute_script("""
-                return [...document.querySelectorAll('[data-testid=conversation] [data-testid=turn-question]')]
-                  .filter(q => q.innerText === arguments[0]).length;
-            """, script_args=[question])
+            return self.question_copies(m, question)
 
         live = copies("live")
         requests = self.chats(server)
@@ -21825,7 +21828,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         if action == "credit":
             # Try again asked for a retry, but the agent already opened the page.
             # Without its confirmation the window must keep both attempts.
-            self.assertEqual(pane().count(question), 2)
+            self.assertEqual(self.question_copies(m, question), 2)
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
         self.assertEqual(self.requests.count("/?view=rose"), int(change_query), "different query")
         if moved or root:
@@ -21846,7 +21849,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
             self.wait(lambda: len(self.rows(m)) == 1, "the saved task")
             self.open_row(m, question)
             self.wait(lambda: "Another summary." in pane(), "the fresh answer on replay")
-            self.assertEqual(pane().count(question), 3, "both attempts and the fresh request")
+            self.assertEqual(self.question_copies(m, question), 3, "both attempts and the fresh request")
 
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""
