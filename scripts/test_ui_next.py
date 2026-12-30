@@ -268,7 +268,7 @@ def resources(app: Path) -> Path:
 
 
 def executable(app: Path) -> Path:
-    return app / "Contents/MacOS/skink" if MAC else app / "skink"
+    return e2e.executable(app)
 
 
 def decode_png(data: bytes):
@@ -1133,10 +1133,7 @@ class UINext(unittest.TestCase):
         root = Path(self.enterContext(app_place.folder())).resolve()
         self.root = root
         app = root / APP_NAME
-        subprocess.run(
-            ["ditto", str(self.app_src.resolve()), str(app)] if MAC else ["cp", "-a", str(self.app_src.resolve()), str(app)],
-            check=True,
-        )
+        e2e.copy_app(self.app_src.resolve(), app)
         profile = root / "profile"
         profile.mkdir()
         if data_root is not None:
@@ -1233,6 +1230,11 @@ class UINext(unittest.TestCase):
         }
         log = self.enterContext((self.output / f"{self._testMethodName}.log").open("a"))
         command = [executable(app), "--marionette", "--profile", profile, "--no-remote"]
+        if e2e.WINDOWS:
+            system = os.environ["SystemRoot"]
+            env.update({"SystemRoot": system, "PATH": system + r"\System32", "USERPROFILE": str(root),
+                        "TEMP": str(root), "TMP": str(root)})
+            command.append("--wait-for-browser")  # Keep the launcher with its process tree.
         if url:
             command.extend(["-url", url])
         proc = subprocess.Popen(
@@ -1263,14 +1265,26 @@ class UINext(unittest.TestCase):
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
                 if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                    if e2e.WINDOWS:
+                        # Forced teardown races deletion of open profile files and DLLs.
+                        # Quit before disconnecting; stop() remains the fallback on failure.
+                        self.addCleanup(lambda: self.quit_app(m) if proc.poll() is None else None)
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
 
     def quit_app(self, m: Marionette) -> None:
         """Quit as a person would, and wait until it's gone."""
+        if e2e.WINDOWS:
+            import psutil
+            children = psutil.Process(self.proc.pid).children(recursive=True)
+            self.assertTrue(children, "the launcher must still own the browser")
         m.execute_script("Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit))")
         self.proc.wait(timeout=30)
+        if e2e.WINDOWS:
+            self.assertEqual(self.proc.returncode, 0)
+            _, alive = psutil.wait_procs(children, timeout=15)
+            self.assertFalse(alive, "processes left after Quit: %s" % alive)
         (self.root / "profile" / "MarionetteActivePort").unlink(missing_ok=True)
 
     def crash_app(self) -> None:
@@ -1281,6 +1295,10 @@ class UINext(unittest.TestCase):
 
     def stop(self, proc: subprocess.Popen) -> None:
         if proc.poll() is not None:
+            return
+        if e2e.WINDOWS:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            proc.wait(timeout=8)
             return
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -13123,6 +13141,46 @@ class UINext(unittest.TestCase):
         self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 29, "it to leave once it isn't", timeout=8)
 
+    def test_stop_an_online_task(self):
+        """Stop while the stand-in is still holding the answer."""
+        server = self.stand_in()
+        server.issues, server.hold_answer = "a-key", threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a tree")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.chats(server), "the outstanding request", 30)
+        self.screenshot(m, f"{self._testMethodName}-working")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Stopped.", "Stop to take effect", 15)
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"))
+
+    def test_online_answer_survives_a_quit(self):
+        """Choose a stand-in online AI, then reopen its answer without asking again."""
+        server = self.stand_in()
+        server.issues, server.says = "a-key", "Water them on Tuesday."
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        task = "When should I water the plants?"
+        self.run_item(m, task)
+        self.pick_otari(m, server)
+        answer = lambda: m.execute_script("return document.querySelector('[data-testid=turn-text]')?.innerText")
+        self.wait(lambda: answer() == server.says, "the online answer", 30)
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn to end")
+        self.screenshot(m, f"{self._testMethodName}-before")
+        count = len(self.chats(server))
+        self.assertGreater(count, 0)
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: any(row["name"] == task for row in self.rows(m)), "the saved task")
+        self.open_row(m, task)
+        self.wait(lambda: answer() == server.says, "the saved answer")
+        self.assertEqual(len(self.chats(server)), count)
+
     def test_list_survives_a_restart(self):
         self.require_model()
         m = self.run_app(ui_next=True, model=True)
@@ -24220,7 +24278,7 @@ if __name__ == "__main__":
         sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [--model PATH] [unittest args...]")
     UINext.app_src = Path(sys.argv[1])
     if not executable(UINext.app_src).is_file():
-        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux or Windows app folder")
     rest = sys.argv[2:]
     output_value, rest = take_option(rest, "--output")
     output = Path(output_value) if output_value else Path(__file__).resolve().parents[1] / "dist/e2e-results"
@@ -24228,4 +24286,7 @@ if __name__ == "__main__":
     UINext.model = Path(model_value).expanduser().resolve() if model_value else None
     output.mkdir(exist_ok=True, parents=True)
     UINext.output = output
-    unittest.main(argv=["test_ui_next", *rest], verbosity=2)
+    suite = unittest.main(argv=["test_ui_next", *rest], verbosity=2, exit=False)
+    if os.environ.get("SKINK_REQUIRE_ALL_TESTS") and suite.result.skipped:
+        sys.exit("Required new-window checks were skipped")
+    sys.exit(not suite.result.wasSuccessful() or not suite.result.testsRun)
