@@ -6,6 +6,13 @@ import { clearInterval, clearTimeout, randomBytes, setInterval, setTimeout } fro
 
 const RESPONSE_IDLE_MS = 120_000;
 
+// Model and effort come from the browser's route for this turn, never the
+// request supplied by the agent. Older routes use the service default.
+export function applyRoute(body, {model, effort}) {
+  body.model = model;
+  if (effort) body.reasoning = {effort};
+}
+
 function input({messages, tools = []}, model) {
   const items = [];
   for (const message of messages) {

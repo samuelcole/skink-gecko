@@ -851,7 +851,8 @@ class StandIn(BaseHTTPRequestHandler):
                 hold.wait(30)
             if self.headers.get("Authorization") != "Bearer " + issues:
                 return self.send_error(401)
-            return self.answer(json.dumps({"data": [{"id": getattr(server, "lists", "fixture")}]}))
+            ids = getattr(server, "model_ids", [getattr(server, "lists", "fixture")])
+            return self.answer(json.dumps({"data": [{"id": name} for name in ids]}))
         # `catalog` has each model's offerings, as (exact name, marked zero retention).
         if issues and self.path.startswith("/v1/catalog/models/"):
             if hold := getattr(server, "hold_catalog", None):
@@ -6547,6 +6548,8 @@ class UINext(unittest.TestCase):
 
     def choose(self, m: Marionette, answer: str) -> None:
         """Answers the question of where Skink's AI should run."""
+        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]')"):
+            self.real_click(m, "[data-testid=change-provider]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.real_click(m, f"[data-testid=choice-{answer}]")
 
@@ -13386,6 +13389,104 @@ class UINext(unittest.TestCase):
                   "the AI on this computer to be given it", 60)
         self.assertFalse(self.kept("secret-4417"), "a new password was saved")
 
+    def photograph_answer_choices(self, m, provider):
+        for width in (390, 1280):
+            for dark in (True, False):
+                self.look(m, width, 844, dark)
+                self.screenshot(m, f"{provider}-{width}-{'dark' if dark else 'light'}")
+                self.assertTrue(m.execute_script("""
+                    const buttons = [...document.querySelectorAll('.skink-answer-options button')];
+                    return buttons.length >= 3 && buttons.every(button => {
+                      const r = button.getBoundingClientRect();
+                      return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+                        button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                    });
+                """))
+
+    def test_otari_picker_rechecks_the_actual_offering(self):
+        deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick, deep]
+        server.catalog = {quick: [("safe:flash", True)], deep: [("old:kimi", True)]}
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "both Otari choices")
+        self.assertTrue(self.model_line(m).startswith("Otari · Quick"))
+        self.assertIn("For most things. This is where you start.", self.model_line(m))
+        self.photograph_answer_choices(m, "Otari")
+        self.real_click(m, '[data-stop="Deep"]')
+        self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "the chosen Deep offering")
+        self.assertNotIn("This is where you start.", self.model_line(m))
+        self.real_click(m, "[data-testid=model-change]")
+        server.catalog[deep] = [("old:kimi", False), ("new:kimi", True)]
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "new:kimi",
+                  "the same stop on a still-marked offering")
+        self.real_click(m, "[data-testid=model-change]")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"new:kimi"})
+        server.catalog[deep] = [("new:kimi", False)]
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "no longer available" in self.model_line(m), "a lost choice")
+        self.screenshot(m, "Otari-missing")
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return document.getElementById('conversation-root').innerText.includes('no longer available')"), "the blocked reply")
+        self.assertEqual(len(self.chats(server)), before)
+
+    def test_otari_picker_changes_the_next_message(self):
+        deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick, deep]
+        server.catalog = {quick: [("safe:flash", True)], deep: [("safe:kimi", True)]}
+        env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.run_app(ui_next=True, extra_env=env)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.wait(lambda: "Quick" in self.model_line(m), "Otari · Quick")
+        self.ask_online(m, server, "I like cedar.")
+        self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "safe:flash")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the checked Deep offering")
+        self.real_click(m, '[data-stop="Deep"]')
+        self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari · Deep")
+        self.real_click(m, "[data-testid=model-change]")
+        before = len(self.chats(server))
+        self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
+        self.wait(lambda: len(self.chats(server)) > before, "the next turn", 30)
+        body = json.loads(self.chats(server)[-1]["body"])
+        self.assertEqual(body["model"], "safe:kimi")
+        self.assertIn("I like cedar.", json.dumps(body["messages"]))
+        m = self.restart(m, env)
+        self.wait_agent_ready(m)
+        self.wait(lambda: "Deep" in self.model_line(m), "the saved choice")
+
+    def test_otari_upgrades_its_own_previous_pick(self):
+        large, deep = "mistralai/mistral-large-4", "moonshotai/kimi-k3.1-pro"
+        server = self.stand_in()
+        server.issues, server.lists = "first-key", large
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server.catalog = {large: [("mistral:large", True)], deep: [("safe:kimi", True)],
+                          quick: [("other:flash", False), ("safe:flash", True)]}
+        env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.run_app(ui_next=True, extra_env=env)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        old = dict(api=server.api, name=large, model="mistral:large", version=1, checked=True)
+        m.execute_script('Services.prefs.setStringPref("skink.agent.gateway", arguments[0])', script_args=[json.dumps(old)])
+        server.model_ids = [large, deep, quick]
+        m = self.restart(m, env)
+        self.wait_agent_ready(m)
+        self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "safe:flash",
+                  "Skink to move its old default to the checked Quick offering")
+        self.ask_online(m, server, "I like walnut.")
+        self.assertEqual({json.loads(r["body"])["model"] for r in self.chats(server)}, {"safe:flash"})
+
     def test_a_model_release_5_picked_is_looked_at_again(self):
         """Release 5 saved the model it picked with no word on who keeps data.
         After the update Skink picks again, without holding up a message.
@@ -16822,6 +16923,32 @@ sys.exit(proc.wait())
     def test_chatgpt_connection_lost(self):
         self.chatgpt_failure("drop", "This didn't work. Try again.", "Try again")
 
+    def test_chatgpt_picker_sends_the_selected_effort(self):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution('skink-test', Services.io.newURI(arguments[0]));
+            const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
+            fixture.levels = ['low', 'medium', 'high'];
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Everyday"), "the Everyday default", 30)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Deep" in self.model_line(m), "the three account choices")
+        self.photograph_answer_choices(m, "ChatGPT")
+        self.real_click(m, '[data-stop="Quick"]')
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Quick"), "the Quick choice")
+        self.real_click(m, "[data-testid=model-change]")
+        self.run_item(m, "Name a tree")
+        sent = lambda: m.execute_script("""
+            const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
+            return fixture.requests.map(r => [r.model, r.reasoning?.effort, !!r.tools?.length]);
+        """)
+        self.wait(lambda: sent(), "the first request", 30)
+        self.assertEqual(sent()[0], ["fixture", "low", True])
+
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -16853,7 +16980,12 @@ sys.exit(proc.wait())
         self.real_click(m, "[data-testid=item-run]")
         self.choose(m, "chatgpt")
         self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
-        self.wait(lambda: self.model_named(m) == ["ChatGPT", "ChatGPT · GPT Test", "Skink’s AI: ChatGPT · GPT Test. Change", 1], "the line to name it")
+        self.wait(lambda: self.model_named(m) == ["ChatGPT · Everyday", "", "Skink’s AI: ChatGPT · Everyday. Change", 1], "the line to name the stop")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Which AI is it?" in self.model_line(m), "the account’s choices")
+        self.real_click(m, ".skink-answer-links button:first-child")
+        self.wait(lambda: "GPT Test" in self.model_line(m), "the name behind Everyday")
+        self.real_click(m, "[data-testid=model-change]")
         self.assertIsNone(self.question(m))
 
         # Signed in already: one click is the choice, and the yes.
@@ -18083,7 +18215,7 @@ sys.exit(proc.wait())
 
     @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
     def test_settings_what_skink_remembers(self):
-        """Only the current, visible memories. No action on a row, even on hover."""
+        """Only current memories, shown as plain text with one Forget button each."""
         facts = [{"id": str(n), "content": f"Errand number {n}", "checked": True,
                   "provenance": {"source": "user_turn", "chat_id": "a", "at": f"2026-11-{n // 24 + 1:02}T{n % 24:02}:00:00Z"}}
                  for n in range(61)]
@@ -18100,7 +18232,8 @@ sys.exit(proc.wait())
         words = lambda: m.execute_script('return [...document.querySelectorAll("[data-testid=memory] p")].map(p => p.textContent)')
         self.wait(lambda: len(words()) == 50, "the newest fifty")
         self.assertEqual(words(), [f["content"] for f in facts[59:9:-1]])
-        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,button,input,img,b)")'))
+        self.assertFalse(m.execute_script('return !!document.querySelector("[data-testid=memory] :is(textarea,input,img,b)")'))
+        self.assertEqual(m.execute_script('return document.querySelectorAll("[data-testid=memory] button").length'), 50)
         self.assertEqual(m.execute_script('return document.activeElement.dataset.testid'), 'settings-back')
         self.memory_list_pictures(m, "many")
         m.execute_script("document.querySelector('[data-testid=memory-more]').scrollIntoView()")
@@ -18143,6 +18276,110 @@ sys.exit(proc.wait())
         self.wait(lambda: self.memory_list_text(m).startswith('Settings'), 'back to Settings')
         self.assertEqual((visible, m.execute_script('return document.activeElement?.dataset.testid')),
                          (True, 'settings-done'), 'failure in sight and focus on Done when Show is missing')
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the pinned memory-agent')
+    def test_settings_forget_one_memory(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'My favorite fruit is pineapple.'},
+                 {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+
+        def show(m, count):
+            self.wait_agent_ready(m)
+            self.open_settings(m)
+            self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'memory list ready')
+            self.assertIn(count, self.setting(m, 'memories')[0])
+            self.real_click(m, '[data-testid=settings-memories] button')
+            self.wait(lambda: 'pineapple' in self.memory_list_text(m), 'the other memory')
+
+        show(m, '2 things')
+        forget, confirm = '[data-testid=memory-forget]', '[data-testid=memory-confirm]'
+        self.assertTrue(m.execute_script('return !!document.querySelector(arguments[0])', script_args=[forget]), 'Forget button')
+        self.real_click(m, forget)
+        keep = '[data-testid=memory-keep]'
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0])?.getAttribute("aria-label")',
+                                          script_args=[keep]), 'Keep: I live on Harbor Street.')
+        self.assertIn('Keep', self.memory_list_text(m))
+        self.real_click(m, keep)
+        self.wait(lambda: 'Keep' not in self.memory_list_text(m), 'kept')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
+        self.real_type(m, confirm, Keys.ESCAPE)
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m) and 'Keep' not in self.memory_list_text(m), 'kept with Escape')
+        self.assertEqual(json.loads((self.data_root / path).read_text()), facts)
+        self.real_click(m, forget)
+        self.memory_list_pictures(m, 'forget')
+        self.real_type(m, confirm, Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'the service confirmed')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+        self.quit_app(m)
+        m = self.run_app(ui_next=True, again=True, scripted_model=True)
+        show(m, '1 thing')
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_optional_forget_reason(self):
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'other', 'content': 'I like tea.'}, {'id': 'chosen', 'content': 'I live on Harbor Street.'}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        forget, why = '[data-testid=memory-forget]', '[data-testid=memory-why]'
+        self.real_click(m, forget)
+        self.assertIn('Why forget this?', self.memory_list_text(m))
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-why', 'reason focused')
+        self.real_type(m, why, 'Do not save' + Keys.ESCAPE)
+        self.wait(lambda: m.execute_script('return document.activeElement?.dataset.testid') == 'memory-forget', 'Keep focus')
+        self.real_click(m, forget)
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).value', script_args=[why]), '')
+        self.memory_list_pictures(m, 'reason')
+        self.assertTrue(m.execute_script('''
+          const row = document.querySelector('[data-testid=memory]');
+          const words = document.createRange();
+          words.selectNodeContents(row.querySelector('[data-testid=memory-confirm]'));
+          return Math.abs(words.getBoundingClientRect().left - row.querySelector('p').getBoundingClientRect().left) < 1;
+        '''), 'Forget lines up with the memory')
+        self.assertEqual(m.execute_script("return document.getElementById('memory-reason-info').textContent"),
+                         'Skink keeps this with your request and won’t use it in answers.')
+        self.real_type(m, why, 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'marked despite reason refusal')
+        self.assertIn('couldn’t keep the reason', self.memory_list_text(m))
+        self.assertNotIn('Moved away', self.memory_list_text(m))
+        self.assertNotIn('Harbor Street', self.memory_list_text(m))
+        self.assertIn('I like tea.', self.memory_list_text(m))
+        self.assertEqual(json.loads((self.data_root / path).read_text()), [facts[0], {**facts[1], 'forgotten': True}])
+
+    @unittest.skipUnless(MAC and os.environ.get('SKINK_SCRIPTED_AGENT'), 'needs the scripted agent')
+    def test_settings_reason_after_switching_online(self):
+        server = self.stand_in()
+        server.issues = 'first-key'
+        path = 'service/native/memory/fixture-facts.json'
+        facts = [{'id': 'unchecked', 'content': 'I like tea.'},
+                 {'id': 'online', 'content': 'I live on Harbor Street.', 'checked': True}]
+        m = self.run_app(ui_next=True, scripted_model=True, memory='stand-in', files={path: facts})
+        self.wait_agent_ready(m)
+        self.wait_memory(m, 'installed', 30)
+        agents = self.agents()
+        self.sign_in(m, server, 'first-key')
+        self.use_otari(m, server)
+        self.assertEqual(self.agents(), agents)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, 'memories')[2] == 'Show', 'ready')
+        self.real_click(m, '[data-testid=settings-memories] button')
+        self.wait(lambda: 'Harbor Street' in self.memory_list_text(m), 'address')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('sends your reason to Otari', self.memory_list_text(m))
+        self.real_type(m, '[data-testid=memory-why]', 'Moved away' + Keys.ENTER)
+        self.wait(lambda: 'Marked as forgotten' in self.memory_list_text(m), 'checked as online, not local')
+        self.real_click(m, '[data-testid=memory-forget]')
+        self.assertIn('Forget this memory?', self.memory_list_text(m))
+        self.assertNotIn('Why forget this?', self.memory_list_text(m))
+        self.real_click(m, '[data-testid=memory-confirm]')
+        self.wait(lambda: 'I like tea.' not in self.memory_list_text(m), 'unchecked memory forgotten without a note')
 
     def memory_list_text(self, m):
         return m.execute_script("return document.querySelector('[data-testid=settings]').innerText")
@@ -21407,7 +21644,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: len(self.chats(server)) == 1, "Otari to receive the request")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "the default to change")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT · Everyday", "the default to change")
         release.set()
         self.wait(lambda: "Otari says there isn't enough credit for this request." in m.execute_script(self.CONVERSATION),
                   "the refusal to name the original service")
@@ -21995,7 +22232,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         m.execute_script(fixture + "fixture.script = arguments[0]", script_args=[script])
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
-        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT", "ChatGPT to be the AI")
+        self.wait(lambda: (self.model_named(m) or [""])[0] == "ChatGPT · Everyday", "ChatGPT to be the AI")
         self.run_item(m, "Compare both of these.")
         goes_on(lambda: m.execute_script(fixture + "return fixture.requests.map(r => JSON.stringify(r))"))
 

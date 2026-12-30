@@ -232,7 +232,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 **Sites Skink knows.** When Skink has saved notes about a site, Settings offers the list even if learning is now off. Each row has the site’s saved icon or a globe, its name, and one “Remove” button. A short line below the name describes a saved search only when Skink knows there is one. “Show more” follows the first fifty. “‹ Settings” goes back.
 
-**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Search above the list, newest first, with “Show more” after fifty. Each memory wraps in full with one quiet line underneath: where it's from, or “Not brought up with an online AI” when the online AI in use isn't given it. The rows are for reading, with no buttons or hover effect.
+**What Skink remembers.** It takes the place of the settings, with "‹ Settings" to go back. Search above the list, newest first, with “Show more” after fifty. Each memory wraps in full with one quiet line underneath: where it's from, or “Not brought up with an online AI” when the online AI in use isn't given it. Forget sits on that line. It asks in the row before marking just that memory. “Why forget this?” is optional. The box says “Just forget it” until you type. Name the online AI that checks the reason for passwords, and leave the box out when it can’t be given this memory. Below the box, align the word Forget with the memory text. Return or Forget works with the box empty. Keep or Escape leaves the memory alone. Only once Skink confirms does “Marked as forgotten” take the memory’s place.
 
 **A conversation with no page** leaves the list a third of the window. "What's next?", the conversation and the reply are one column in the middle of the rest, up to 800 px wide, with 48 px or more on each side. Their edges line up, and so do their words. The type is larger, and no wider than is comfortable to read. It's all one surface, with no line or tint between the parts. When a page opens, the list, the address box and the conversation go to their places around it, and when the page closes they come back.
 
@@ -384,7 +384,9 @@ If a sign-in fails, the question stays, or comes back, at the step where it can 
 
 Once a choice is made the list is back, with any download in it.
 
-Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
+Afterwards the AI’s name is in “What’s next?” or, with a task open, in the corner of the list. For an online AI the current choice follows the name: “Otari · Quick” or “ChatGPT · Everyday”. Press it to see the choices this account offers. With the box open, a rising wedge joins the choices, with a short upright mark at the one in use. In the corner, just the words fit. The site’s permission slider stays separate.
+
+ChatGPT starts at Everyday and can offer Quick and Deep. Otari starts at Quick and can offer Deep. Show only available choices and explain when there’s just one. Each has an example in Georgia. “Which AI is it?” gives the model’s ordinary name. “Change AI” opens the choice of service. Escape closes the picker. Changing the stop keeps the task and page and applies from the next message, including after a restart.
 
 **Memory** has a line under the tasks while it's downloading or starting, or if it failed, with Try again. Once it's working the line goes away.
 

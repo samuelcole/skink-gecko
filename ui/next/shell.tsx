@@ -35,6 +35,8 @@ import { allowLabel, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
+import { AnswerChoice } from "./AnswerChoice.tsx";
+import type { AnswerChoices, AnswerStop } from "../src/wire/client.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import { Memories } from "./memories.ts";
 import { Settings } from "./settings.ts";
@@ -274,11 +276,13 @@ function useShell(wire: SkinkWireClient, cwd: string) {
   }));
   const [memories] = useState(() => new Memories({
     list: (query, after) => wire.page.memories(query, after),
+    forget: (id, reason, revision) => wire.page.forgetMemory(id, reason, revision),
   }));
   // The menu bar's Settings. A question about the AI that's already up stays,
   // with what was typed in it. Before boot below, which asks for what a
   // window was opened for.
-  useEffect(() => wire.providers.onModelRenewed(warning => {
+  useEffect(() => wire.providers.onModelRenewed((warning, number) => {
+    if (number !== undefined) listRef.current?.chose(number);
     setStorageWarning(warning);
     nameModel();
   }), []);
@@ -2501,7 +2505,7 @@ function ListScreen({
           address={address}
           fresh={fresh}
           at={state.open}
-          foot={nothingOpen ? <ModelLine choosing={choosing} model={model} choice={choice} /> : undefined}
+          foot={nothingOpen ? <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} /> : undefined}
           onSend={text => trySend(text, false)}
           onStay={text => trySend(text, true)}
         />
@@ -2546,7 +2550,7 @@ function ListScreen({
       }
       {!nothingOpen && (
         <p className="skink-model">
-          <ModelLine choosing={choosing} model={model} choice={choice} />
+          <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} />
         </p>
       )}
       {open &&
@@ -2671,7 +2675,30 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
 
 /** Where Skink's AI runs, and the way to change it, in one: in the box with
  * nothing open, and in the window's corner otherwise. */
-function ModelLine({ choosing, model, choice }: { choosing: ChoiceState; model: string; choice: ModelChoice }) {
+function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; model: string; choice: ModelChoice; wire: SkinkWireClient | null }) {
+  const [value, setValue] = useState<AnswerChoices>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [provider, label] = model.split(" · ");
+  if (wire && provider && (provider === "Otari" || provider === "ChatGPT") &&
+      label && ["Quick", "Everyday", "Deep", "Unavailable"].includes(label) && !choosing.working && !choosing.error) {
+    const load = async (stop?: AnswerStop) => {
+      if (busy) return;
+      setBusy(true);
+      setError("");
+      try {
+        setValue(await wire.providers.answerChoices(provider, stop));
+      } catch {
+        setError(stop ? "That choice isn’t available. Try another." : "Couldn’t check the choices. Try again.");
+      } finally {
+        setBusy(false);
+      }
+    };
+    const selected = label === "Unavailable" ? undefined : label as AnswerStop;
+    const current = value?.provider === provider ? value : { provider, options: [] };
+    return <AnswerChoice key={provider} value={{ ...current, selected, missing: !selected || current.missing }}
+      busy={busy} error={error} choose={load} refresh={() => void load()} change={() => choice.change()} />;
+  }
   return choosing.working ? (
     <>
       <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>

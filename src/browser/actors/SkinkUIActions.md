@@ -78,7 +78,8 @@ the old UI doesn't have:
 | `settings.signOut` | `provider`, `id` | `{outcome, lost}` | `outcome` is `"revoked"`, `"unrevoked"` (signed out here, but the key may still work), `"gone"` (signed out already, as in another window), `"failed"` or `"locked"` (both: still signed in). When Skink's AI ran with it, `lost` is true, the saved choice is cleared and the agent is closed (with several tasks it goes on: see "Leaving an account"). Memory, tasks and guides aren't touched. Refused while a choice of AI is under way, and a choice made meanwhile waits for it. |
 | `settings.sites` | `after` (last origin, or `null`) | `{sites, more} \| null` | Sites with saved notes, even if learning is off. Each row has only the HTTPS origin and whether a search is known. `null` while the agent is starting. |
 | `settings.removeSite` | `origin` | nothing | Remove the agent’s saved notes for that exact origin. Already absent counts as success. Neither action is available to a page or model. |
-| `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more} \| null` | What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
+| `settings.forgetMemory` | `id` of the selected memory, optional `reason` (up to 300 characters) with the displayed AI’s `revision` | `{forgotten, reason_kept?}` | Only the person's window calls `memory_forget`. The host supplies the selected route. A changed or unavailable AI means mark only, with no reason or route sent. Only `forgotten: true` confirms the mark. Only `reason_kept: true` confirms a note. A lost reply is uncertain; never retry automatically. |
+| `settings.memories` | `query`, `after` (an `id`, or `null` for the start) | `{memories, total, more, reasonAI?} \| null` | The host adds only the current provider name and choice revision for the reason box. What Skink remembers, newest first, as skink-memory's `memory_list` gives it. `null` while starting, rejected if unreadable. Only the person's window asks; this isn't an AI tool. |
 | `settings.isDefaultBrowser` | — | `boolean` | |
 | `settings.makeDefaultBrowser` | — | — | The system may ask the person first, so read it again when the window gets the focus back. |
 
@@ -363,7 +364,8 @@ skink-agent asks first in a chat that recalled a memory, and refuses more than
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to an open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
-| `chatModel` | `session` | `string` | `"<provider> · <name>"`. |
+| `chatModel` | `session` | `string` | `"<provider> · <name>"`. In the new window the name is the selected stop when available. |
+| `answerChoices` | `provider`, optional `stop` | `{provider, options, selected?, missing?, detail?}` | New window only. List the current account’s supported stops or choose one for subsequent messages. The host resolves model and effort; this cannot switch accounts or services. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
 | `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
 
@@ -520,7 +522,7 @@ is `{channel, type, text}`.
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over; optional `instead` gives a storage warning in its place (`custom` for a custom server). New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |
 | `aiLeft` | `[missing, at]` | With several tasks, the AI for new messages was signed out of. They stay on this computer; `missing` says it has no AI. `at` (`{place, server}`) is where to ask the person to sign in again, or null if Settings asks (new UI only). |
-| `modelRenewed` | `[warning]` | The automatic pick or its storage warning changed. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
+| `modelRenewed` | `[warning, choice?]` | The pick or its storage warning changed. With several tasks a stop selection gives subsequent messages a new `choice` number. Sent and waiting messages keep their old one. `warning` is the notice for the list, or null. It never answers the question at send time (new UI only). |
 | `chat.route` | `[session, label]` | A chat's route reverted after a failed first request on a newly selected model. |
 | `memorySaveFailed` | `[]` | A message was lost to memory. New UI only. |
 | `memory.receipt` | `[messageId, receipts]` | So a typed claim can be checked against what was actually recalled. |

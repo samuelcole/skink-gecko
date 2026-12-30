@@ -115,6 +115,15 @@ export interface PermissionsPolicy {
 }
 export type PermissionsField = "access" | "acting" | "tools";
 
+export type AnswerStop = "Quick" | "Everyday" | "Deep";
+export interface AnswerChoices {
+  provider: string;
+  selected?: AnswerStop;
+  options: AnswerStop[];
+  missing?: boolean;
+  detail?: string;
+}
+
 export interface ChatModelChoice {
   choice: string;
   label: string;
@@ -164,7 +173,14 @@ export interface KnownSite {
   search: boolean;
 }
 
+export interface ForgetResult {
+  forgotten: boolean;
+  reason_kept?: boolean;
+}
+
 export interface MemoryPage {
+  /** A choice, never the account or credentials. The host rejects stale revisions. */
+  reasonAI?: { provider: "Local" | "Otari" | "ChatGPT"; revision: number };
   memories: Memory[];
   /** All that match, on this page or not. */
   total: number;
@@ -450,6 +466,8 @@ export class SkinkWireClient {
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
+    answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
+      this.request("answerChoices", provider, ...(stop === undefined ? [] : [stop])),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>
@@ -480,8 +498,8 @@ export class SkinkWireClient {
     onAiLeft: (handler: (missing: boolean, at: { place: "otari" | "chatgpt"; server: string | null } | null) => void): Unsubscribe =>
       this.on("aiLeft", args => handler(...(args as [boolean, { place: "otari" | "chatgpt"; server: string | null } | null]))),
     /** The current automatic pick or its storage warning changed (new UI only). */
-    onModelRenewed: (handler: (warning: string | null) => void): Unsubscribe =>
-      this.on("modelRenewed", args => handler((args as [string | null])[0])),
+    onModelRenewed: (handler: (warning: string | null, choice?: number) => void): Unsubscribe =>
+      this.on("modelRenewed", args => handler(...args as [string | null, number?])),
     /** Pushed just before `open` is refused because another copy of Skink
      * is open (new UI only). */
     onAlreadyOpen: (handler: () => void): Unsubscribe =>
@@ -536,6 +554,8 @@ export class SkinkWireClient {
     sites: (after: string | null): Promise<{ sites: KnownSite[]; more: boolean } | null> => this.request("settings.sites", after),
     removeSite: (origin: string): Promise<void> => this.request("settings.removeSite", origin),
     memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
+    forgetMemory: (id: string, reason?: string, revision?: number): Promise<ForgetResult> =>
+      reason ? this.request("settings.forgetMemory", id, reason, revision) : this.request("settings.forgetMemory", id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),
