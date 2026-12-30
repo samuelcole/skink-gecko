@@ -3,7 +3,7 @@ name: Diagnose Windows preview startup
 on:
   workflow_dispatch:
   push:
-    branches: ['sam/skk-815-windows-stdio-check']
+    branches: ['sam/skk-815-windows-stdio-matrix']
 
 permissions:
   contents: read

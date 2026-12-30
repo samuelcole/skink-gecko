@@ -23,10 +23,21 @@ if ($ProbeRoot) {
         }
         $checks.freshProfile = $true
         if ($PowerShellProbe) {
-            $checks.stage = 'run standalone PowerShell probe'
-            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive `
-                -File "$ProbeRoot\probe-windows-agent.ps1" -CheckStdio | Set-Content -LiteralPath "$ProbeRoot\results\standalone.json" -Encoding UTF8
-            $code = $LASTEXITCODE
+            $checks.stage = 'run fresh ShellExecute processes'
+            $checks.legs = [ordered]@{}
+            foreach ($leg in 'A','B','C','D') {
+                $flavor = if ($leg -eq 'B') { 'patched' } else { 'baseline' }
+                & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive `
+                    -File "$ProbeRoot\probe-windows-agent.ps1" -App "$ProbeRoot\$flavor\skink.exe" -Leg $leg |
+                    Set-Content -LiteralPath "$ProbeRoot\results\$leg.json" -Encoding UTF8
+                $checks.legs[$leg] = $LASTEXITCODE
+            }
+            $a = Get-Content -Raw -LiteralPath "$ProbeRoot\results\A.json" | ConvertFrom-Json
+            $b = Get-Content -Raw -LiteralPath "$ProbeRoot\results\B.json" | ConvertFrom-Json
+            $checks.expectedComparison = $checks.legs.A -eq 0 -and $a.result.phase -eq 'unavailable' -and
+                $checks.legs.B -eq 0 -and $b.result.phase -eq 'ready' -and $b.result.overlayModuleLoaded -and
+                $b.result.spawns[0].stderr -eq 'pipe'
+            $code = if ($checks.expectedComparison) { 0 } else { 1 }
             $checks.probeExit = $code
         } else {
         $checks.stage = 'import Marionette as standard user'
@@ -73,6 +84,13 @@ try {
     Copy-Item "$PSScriptRoot\check-windows-startup.ps1" -Destination $root
     if ($PowerShellProbe) {
         Copy-Item "$PSScriptRoot\probe-windows-agent.ps1", "$PSScriptRoot\check-windows-stdio.js" -Destination $root
+        $harness.stage = 'create baseline and patched copies of the installed package'
+        $installedApp = Join-Path $env:ProgramFiles 'Skink Gecko'
+        Copy-Item -LiteralPath $installedApp -Destination "$root\baseline" -Recurse
+        Copy-Item -LiteralPath $installedApp -Destination "$root\patched" -Recurse
+        & python.exe "$PSScriptRoot\patch-windows-preview.py" "$root\patched"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not verify the startup module overlay' }
+        $harness.overlayVerified = $true
     } else {
         Copy-Item "$PSScriptRoot\check-windows-startup.py" -Destination $root
         $python = (Get-Command python.exe).Source
@@ -101,7 +119,7 @@ try {
         -ArgumentList $argv -Credential $credential -LoadUserProfile -WorkingDirectory $root -PassThru
     $null = $probe.Handle  # Keep the process handle so ExitCode is available.
     $harness.stage = 'wait for standard-user process'
-    if (-not $probe.WaitForExit(240000)) {
+    if (-not $probe.WaitForExit(420000)) {
         & taskkill.exe /T /F /PID $probe.Id | Out-Null
         throw 'Standard-user probe timed out'
     }
@@ -111,7 +129,7 @@ try {
 } finally {
     $harness | ConvertTo-Json | Set-Content -LiteralPath "$output\harness.json" -Encoding UTF8
     if ($results) {
-        foreach ($file in 'standard-user.json','cold.json','instrumented.json','standalone.json') {
+        foreach ($file in 'standard-user.json','cold.json','instrumented.json','A.json','B.json','C.json','D.json') {
             $receipt = Join-Path $results $file
             if (Test-Path -LiteralPath $receipt -PathType Leaf) { Copy-Item -LiteralPath $receipt -Destination $output }
         }

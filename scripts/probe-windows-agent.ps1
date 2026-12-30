@@ -1,6 +1,7 @@
 # Diagnose the installed Windows preview without using a Skink account or store.
 [CmdletBinding()]
-param([string]$App = "$env:ProgramFiles\Skink Gecko\skink.exe", [switch]$CheckStdio)
+param([string]$App = "$env:ProgramFiles\Skink Gecko\skink.exe", [ValidateSet('A','B','C','D')][string]$Leg)
+$CheckStdio = [bool]$Leg
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $id = 0
@@ -188,6 +189,7 @@ user_pref("toolkit.crashreporter.enabled", false);
         [Environment]::SetEnvironmentVariable('MOZ_MARIONETTE_HOST', $null, 'Process')
         foreach ($key in 'TEMP','TMP') { [Environment]::SetEnvironmentVariable($key, $root, 'Process') }
         $argv = '--marionette --profile "{0}" --no-remote --wait-for-browser -browser about:blank' -f $profile
+        if ($CheckStdio) { $argv += ' --purgecaches' }
         $App = (Resolve-Path -LiteralPath $App).Path
         if ($CheckStdio) {
             # Use ShellExecuteEx, not a console launch with redirected handles.
@@ -244,7 +246,9 @@ user_pref("toolkit.crashreporter.enabled", false);
     if (-not $selected) { throw 'No browser chrome window appeared' }
     $stage = 'agent probe'
     if ($CheckStdio) { $javascript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'check-windows-stdio.js')) }
-    $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$javascript; args=@($store)}
+    $jsArgs = @($store)
+    if ($CheckStdio) { $jsArgs += $Leg }
+    $answer = Send-Command 'WebDriver:ExecuteAsyncScript' @{script=$javascript; args=$jsArgs}
     $report.result = $answer.value
     $stage = 'completed'
 } catch {
@@ -276,6 +280,7 @@ user_pref("toolkit.crashreporter.enabled", false);
 ConvertTo-Json -InputObject $report -Depth 8
 if ($stage -ne 'completed' -or -not $report.cleaned) { exit 1 }
 if ($CheckStdio) {
-    if ($report.result.failure -or $report.result.absent.phase -ne 'ready' -or $report.result.nul.phase -ne 'ready' -or $report.result.shell.phase -ne 'ready') { exit 1 }
+    if ($report.result.failure -or $report.result.phase -notin 'ready','unavailable' -or
+        -not $report.result.spawns.Count) { exit 1 }
 } elseif (-not $report.result.ready -or $report.result.initialize -ne 'ok' -or $report.result.exitCode -ne 0) { exit 1 }
 exit 0
