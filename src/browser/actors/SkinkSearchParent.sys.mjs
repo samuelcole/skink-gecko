@@ -17,11 +17,7 @@ const lazy = {};
 if (globalThis.ChromeUtils) {
   ChromeUtils.defineESModuleGetters(lazy, {
     ActorManagerParent: "resource://gre/modules/ActorManagerParent.sys.mjs",
-    PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
-    SkinkAgent: "resource:///actors/SkinkAgent.sys.mjs",
-    clearInterval: "resource://gre/modules/Timer.sys.mjs",
     clearTimeout: "resource://gre/modules/Timer.sys.mjs",
-    setInterval: "resource://gre/modules/Timer.sys.mjs",
     setTimeout: "resource://gre/modules/Timer.sys.mjs",
   });
 }
@@ -162,97 +158,4 @@ export class SkinkSearchParent extends (globalThis.JSWindowActorParent ?? Object
     if (!principal.isContentPrincipal || !principal.schemeIs("https")) return;
     waitForAnswer(browser, principal.originNoSuffix, words, learn);
   }
-}
-
-// The sites the person visits, behind skink.ui.visits. A visit counts once a
-// page they opened, or used by hand, has been in front for 30 seconds. It's
-// remembered only while the browser's own history has it, so a private window, a
-// page that never loaded and a history that's switched off leave nothing, nor does
-// a page opened before memory was on and working, however long it stays, and
-// clearing the history clears these too. The history also keeps an error page
-// that a site sent. Only a site's first visit of a day is kept: if the person
-// deletes that one from the history, a later one that day goes from here too.
-//
-// ask(params) asks the agent (skink/visits), and gives null if it can't answer.
-// watching() is since when memory has been on and working, or 0. Returns what
-// compares the agent's visits with the history, for when an agent starts.
-const STAY_MS = 30000;
-const LOOK_MS = 5000;
-
-async function inHistory(db, { site, at }) {
-  const { protocol, host } = new URL(site);
-  const rows = await db.executeCached(`SELECT 1 FROM moz_origins o JOIN moz_places h ON h.origin_id = o.id
-    JOIN moz_historyvisits v ON v.place_id = h.id
-    WHERE o.prefix = :prefix AND o.host = :host AND v.visit_date >= :at AND v.visit_date < :at + 1000 LIMIT 1`,
-    { prefix: protocol + "//", host, at: at * 1000 });
-  return !!rows.length;
-}
-
-export function rememberVisits(window, { ask, watching }) {
-  let stay = null; // the page in front: { browser, site, since, told }
-  const refused = new Map(); // each site's visit that the agent said no to
-  const site = browser => {
-    const uri = browser?.currentURI;
-    return uri && (uri.schemeIs("https") || uri.schemeIs("http")) ? new URL(uri.spec).origin : null;
-  };
-
-  async function look() {
-    if (!Services.prefs.getBoolPref("skink.ui.visits", false) || !watching()) return void (stay = null);
-    const browser = window.skinkPaneHost?.selected();
-    const now = site(browser);
-    if (!now || !browser.docShellIsActive || browser.skinkHeld?.signIn || browser.browsingContext?.usePrivateBrowsing ||
-        window.windowState === window.STATE_MINIMIZED) return void (stay = null);
-    if (stay?.browser !== browser || stay.site !== now) stay = { browser, site: now, since: Date.now(), told: false };
-    // What Skink opened is no visit of theirs, unless they used it.
-    if (stay.told || Date.now() - stay.since < STAY_MS || !lazy.SkinkAgent.localAddresses.persons(browser, true)) return;
-    const current = stay;
-    current.told = true;
-    const page = await lazy.PlacesUtils.history.fetch(browser.currentURI.spec, { includeVisits: true });
-    const at = page?.visits?.[0]?.date.getTime();
-    const since = watching();
-    // Looked at again: they can go on to another page of the same site.
-    if (!since || at < since || at === refused.get(now)) return void (current.told = false);
-    // The history can be a moment late, and the agent can be away.
-    const answer = at ? await ask({ action: "visit", site: now, at }) : null;
-    if (answer?.kept) {
-      // It may have been cleared while the agent was being told.
-      await compare();
-      return;
-    }
-    // The agent said no: it isn't asked about this visit again.
-    current.told = false;
-    if (answer) refused.set(now, at);
-  }
-
-  // One at a time. Asked for again meanwhile, it looks once more.
-  let comparing = null, again = false;
-  function compare() {
-    again = true;
-    return comparing ??= (async () => {
-      try {
-        while (again) {
-          again = false;
-          const kept = await ask({ action: "list" });
-          if (!kept) return;
-          const db = kept.visits.length ? await lazy.PlacesUtils.promiseDBConnection() : null;
-          const gone = [];
-          for (const visit of kept.visits) if (!await inHistory(db, visit)) gone.push(visit);
-          await ask({ action: "remove", visits: gone });
-        }
-      } finally {
-        comparing = null;
-      }
-    })();
-  }
-
-  const safely = work => () => work().catch(error => console.error("Skink: visits", error?.name));
-  const timer = lazy.setInterval(safely(look), LOOK_MS);
-  const cleared = safely(compare);
-  const events = ["history-cleared", "page-removed"];
-  lazy.PlacesUtils.observers.addListener(events, cleared);
-  window.addEventListener("unload", () => {
-    lazy.clearInterval(timer);
-    lazy.PlacesUtils.observers.removeListener(events, cleared);
-  }, { once: true });
-  return cleared;
 }

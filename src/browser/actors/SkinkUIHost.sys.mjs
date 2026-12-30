@@ -53,7 +53,7 @@ import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
-import { learnSearches, rememberVisits } from "resource:///actors/SkinkSearchParent.sys.mjs";
+import { learnSearches } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
 const SHELL_DOCUMENT_URI = "chrome://browser/content/skink/next/shell.xhtml";
 const AGENT_METHODS = new Set(["initialize", "session/new", "session/load", "session/prompt", "session/cancel",
@@ -1700,7 +1700,6 @@ export function connect(window) {
     endQuestion(false);
     memoryStarting = false;
     memoryWorks = null;
-    memorySince = 0;
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
     const pending = starting;
@@ -1708,8 +1707,6 @@ export function connect(window) {
     proc = null;
     channel = null;
     pendingAgentRequests.clear();
-    for (const answer of visitAnswers.values()) answer(null);
-    visitAnswers.clear();
     for (const { record } of saving.values()) record.busy = false;
     saving.clear();
     removals.clear();
@@ -1753,7 +1750,6 @@ export function connect(window) {
           if (parsed.method === undefined && parsed.id === MEMORY_START) {
             memoryStarting = false;
             memoryWorks = !parsed.error;
-            memorySince = memoryWorks ? memorySince || Date.now() : 0;
             // Their memories are there, but the service can't read them.
             memoryUnreadable = parsed.error?.data?.reason === "unreadable";
             return;
@@ -1767,11 +1763,6 @@ export function connect(window) {
           }
           if (parsed.method === undefined) {
             if (typeof parsed.id === "string" && parsed.id.startsWith(GUIDE)) return;
-            if (visitAnswers.has(parsed.id)) {
-              visitAnswers.get(parsed.id)(parsed.error ? null : parsed.result);
-              visitAnswers.delete(parsed.id);
-              return;
-            }
             if (saving.has(parsed.id)) {
               addressSaved(parsed);
               return;
@@ -2351,12 +2342,10 @@ export function connect(window) {
 
   let modelJob = null;
   let memoryOn = false; // for the agent that's running
-  const visitAnswers = new Map(); // request -> what waits for the agent's answer
   // Whether the agent is starting its memory service, and then whether it
   // worked: null until it's known.
   let memoryStarting = false;
   let memoryWorks = null;
-  let memorySince = 0; // since when it has
   let memorySaveFailed = false; // until this window closes
   let memoryUnreadable = false; // why it doesn't
   const settingsCalls = new Map(); // Settings only, never an action chosen by a page or model.
@@ -2739,20 +2728,6 @@ export function connect(window) {
       params: { action: "search", ...search } }) + "\n").catch(() => {});
   });
 
-  const compareVisits = rememberVisits(window, {
-    // Until memory works, the window says that nothing is being remembered.
-    watching: () => memoryOn && memoryWorks === true && proc ? memorySince : 0,
-    ask: params => new Promise(resolve => {
-      if (!proc) return void resolve(null);
-      const id = "skink-visits-" + Services.uuid.generateUUID();
-      visitAnswers.set(id, resolve);
-      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "skink/visits", params }) + "\n").catch(() => {
-        visitAnswers.delete(id);
-        resolve(null);
-      });
-    }),
-  });
-
   window.addEventListener("unload", () => {
     // Another window that still wants it starts it again.
     void memoryService?.then(service => service.cancel()).catch(() => {});
@@ -2858,7 +2833,6 @@ export function connect(window) {
         watchSignIns.observe(); // it may have changed while the agent was starting
         if (proc !== liveProc) return;
         emit({ channel: id, type: "open" });
-        compareVisits(); // the history may have been cleared since the last agent ran
         const forward = makeForward(id, liveProc);
         readAgent(liveProc, forward).catch(() => forward("error"));
         showPick();
@@ -2962,7 +2936,6 @@ export function connect(window) {
       if (action === "memory.retryInstall") {
         if (memoryWorks === false) {
           memoryWorks = null;
-          memorySince = 0;
           memoryStarting = false; // one that's under way may be too early to work
         }
         (await memoryDownload()).retry();

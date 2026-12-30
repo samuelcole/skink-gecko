@@ -287,12 +287,6 @@ string up to 256 characters; an action under `pane.`, `pages.` or `relay.`
 (other than `relay.active`) is routed to that session's own pane state and
 returns `null`/throws if no pane is attached.
 
-#### Sites the person visits
-
-Only with `skink.ui.visits` on. It ships off, and turning it on takes a restart. `rememberVisits()` in `SkinkSearchParent`
-sends the agent a site and a time (`skink/visits`) once a page the person opened or used has been in front for 30 seconds,
-and removes what the browser's history no longer has. No page or model can call this.
-
 #### `webpane_open` with `search`
 
 Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`. Switched during a task, the offer changes at once.
