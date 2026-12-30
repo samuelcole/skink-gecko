@@ -242,6 +242,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: 1
+      SKINK_REQUIRE_ALL_TESTS: 1
     steps:
       - name: Keep line endings
         run: git config --global core.autocrlf false
@@ -297,8 +298,12 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
-            UINext.test_online_answer_survives_a_quit UINext.test_several_tasks_side_by_side \
-            UINext.test_questions_from_several_tasks UINext.test_settings_sign_out_of_otari
+            UINext.test_online_answer_survives_a_quit UINext.test_stop_an_online_task \
+            UINext.test_an_online_model_uses_a_sites_own_tool UINext.test_settings_sign_out_of_otari
+
+      - name: Check the installed package
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: scripts/check.sh "C:/Program Files/Skink Gecko"
 
       - name: Check the old window
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

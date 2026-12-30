@@ -1251,6 +1251,10 @@ class UINext(unittest.TestCase):
             for handle in m.chrome_window_handles:
                 m.switch_to_window(handle)
                 if m.execute_script("return document.documentElement?.getAttribute('windowtype')") == "skink:app":
+                    if e2e.WINDOWS:
+                        # Forced teardown races deletion of open profile files and DLLs.
+                        # Quit before disconnecting; stop() remains the fallback on failure.
+                        self.addCleanup(lambda: self.quit_app(m) if proc.poll() is None else None)
                     return m
             time.sleep(0.1)
         self.fail("No skink:app window appeared")
@@ -12164,6 +12168,22 @@ class UINext(unittest.TestCase):
         self.assertEqual(self.rows(m)[-1]["state"], "done", "it stays while it's pointed at")
         self.point_away(m)
         self.wait(lambda: len(self.rows(m)) == 29, "it to leave once it isn't", timeout=8)
+
+    def test_stop_an_online_task(self):
+        """Stop while the stand-in is still holding the answer."""
+        server = self.stand_in()
+        server.issues, server.hold_answer = "a-key", threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        m = self.run_app(ui_next=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.run_item(m, "Name a tree")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.chats(server), "the outstanding request", 30)
+        self.screenshot(m, f"{self._testMethodName}-working")
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: self.rows(m)[0]["status"] == "Stopped.", "Stop to take effect", 15)
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"))
 
     def test_online_answer_survives_a_quit(self):
         """Choose a stand-in online AI, then reopen its answer without asking again."""
@@ -23092,4 +23112,7 @@ if __name__ == "__main__":
     UINext.model = Path(model_value).expanduser().resolve() if model_value else None
     output.mkdir(exist_ok=True, parents=True)
     UINext.output = output
-    unittest.main(argv=["test_ui_next", *rest], verbosity=2)
+    suite = unittest.main(argv=["test_ui_next", *rest], verbosity=2, exit=False)
+    if os.environ.get("SKINK_REQUIRE_ALL_TESTS") and suite.result.skipped:
+        sys.exit("Required new-window checks were skipped")
+    sys.exit(not suite.result.wasSuccessful() or not suite.result.testsRun)
