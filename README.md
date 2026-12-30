@@ -332,7 +332,7 @@ A Windows release also goes with a published Mac release, because the app downlo
 
 1. Publish the Mac release with `scripts/release.sh --publish`, and note its number.
 2. Run **Build Skink Gecko for Windows** with **build** set to the number. For a signed release, select **sign**, dispatch on `main` at the intended release commit, and leave **source_run** empty. Verify the run's commit before using its artifacts.
-3. After the installed-app checks pass, download `skink-gecko-windows` and test those exact files on a clean Windows 11 machine. With release approval, add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
+3. After the installed-app checks pass, download `skink-gecko-windows-signed` (or `skink-gecko-windows` for an unsigned build) and test those exact files on a clean Windows 11 machine. With release approval, add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
 
 Signing requires a [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) Public Trust profile and the protected `windows-signing` GitHub environment. The signing job uses short-lived Azure credentials through GitHub OIDC, not a stored key. It signs and verifies the app's `.exe` and `.dll` files (keeping valid vendor signatures), the inner `setup.exe`, and finally the installer itself. A signing or verification failure stops the job before upload. The workflow records both asset hashes; the app checks the memory archive against the digest packed in the installer.
 

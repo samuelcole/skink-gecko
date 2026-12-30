@@ -15,6 +15,12 @@ function AppFiles($Root) {
     Where-Object { $_.Extension -in '.exe', '.dll' } | Sort-Object FullName
 }
 
+function OwnPrograms($Root) {
+  foreach ($name in 'skink.exe', 'bin/skink-agent.exe', 'uninstall/helper.exe') {
+    Get-Item -LiteralPath (Join-Path $Root $name)
+  }
+}
+
 function SelectUnsigned($Files) {
   $paths = @(foreach ($file in $Files) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
@@ -44,7 +50,7 @@ function Verify($Files, $NewSignatures = @()) {
       if (-not $signature.SignerCertificate) { throw "Missing signer certificate: $($file.Name)" }
       $name = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
       $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($name)))
-      # Compare the display name without printing it in the public workflow logs.
+      # No cleartext name needed in configuration. Azure's signing tool can still log the certificate subject.
       if ($digest -ne $env:SIGNING_PUBLISHER_SHA256) { throw "Unexpected signing publisher: $($file.Name)" }
     }
   }
@@ -59,7 +65,7 @@ switch ($Step) {
       if ($path -notin $files.FullName) { throw 'A selected app file is missing.' }
     }
     # Skink's own programs must carry the expected publisher even if already signed.
-    $own = Get-Item -LiteralPath 'dist/skink/skink.exe', 'dist/skink/bin/skink-agent.exe', 'dist/skink/uninstall/helper.exe'
+    $own = OwnPrograms 'dist/skink'
     Verify $files ($new + $own.FullName)
   }
   { $_ -in 'select-setup', 'verify-setup', 'select-installer', 'verify-installer' } {
@@ -73,5 +79,8 @@ switch ($Step) {
     if ($Step -like 'select-*') { SelectUnsigned $file }
     else { Verify $file $file.FullName }
   }
-  'verify-installed' { Verify (AppFiles (Join-Path $env:ProgramFiles 'Skink Gecko')) }
+  'verify-installed' {
+    $root = Join-Path $env:ProgramFiles 'Skink Gecko'
+    Verify (AppFiles $root) (OwnPrograms $root).FullName
+  }
 }
