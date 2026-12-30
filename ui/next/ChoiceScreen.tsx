@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
 import { ANOTHER_AI, USE_ANYWAY } from "./ShareQuestion.tsx";
-import { offeredServer, type ModelChoice, type Place } from "./choice.ts";
+import type { SignedInAccount } from "../src/wire/client.ts";
+import { choiceNote, offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
 const MAC = navigator.platform.startsWith("Mac");
 
@@ -34,9 +35,28 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
 ];
 
 /** `servers` gives the Otari servers already signed in to. */
-export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers: () => Promise<string[]> }) {
+export function ChoiceScreen({ choice, servers, accounts, model }: {
+  choice: ModelChoice;
+  servers: () => Promise<string[]>;
+  accounts: () => Promise<SignedInAccount[]>;
+  model: string;
+}) {
   const state = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
+
+  // Show the choices immediately. A late reading belongs only to this opening.
+  const [signedIn, setSignedIn] = useState<SignedInAccount[] | null>(null);
+  useEffect(() => {
+    if (!state.asking) {
+      setSignedIn(null);
+      return;
+    }
+    let current = true;
+    void accounts().then(result => {
+      if (current) setSignedIn(result);
+    }, () => {});
+    return () => { current = false; };
+  }, [state.asking, accounts]);
 
   // Otari's server address, once Otari is picked.
   const [server, setServer] = useState<string | null>(null);
@@ -155,7 +175,7 @@ export function ChoiceScreen({ choice, servers }: { choice: ModelChoice; servers
           disabled={state.working !== null}
           onClick={() => void pick(place)}
         >
-          <strong>{name}</strong>
+          <strong>{name} <small>{choiceNote(place, signedIn, model)}</small></strong>
           <span>{detail}</span>
           <small>{needs}</small>
         </button>

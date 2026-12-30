@@ -64,6 +64,19 @@ test("if Quick has no marked offering, prefer checked Deep to the old default", 
   assert.equal((await pickModel(globalThis, API)).model, "b:kimi");
 });
 
+test("a waiting Quick keeps its offering after choosing Deep for the next message", async () => {
+  const before = saved;
+  try {
+    const quick = await onlineRoute({ provider: "Otari", destination: API, model: "a:flash", name: QUICK });
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, version: 3, stop: "Deep" });
+    assert.deepEqual(await newestPick(quick, true), quick);
+    assert.equal((await newestPick(quick)).model, "b:kimi");
+    saveGateway({ api: API, model: quick.model, name: QUICK, stop: "Quick", unmarked: true });
+    saveGateway({ api: API, model: "b:kimi", name: DEEP, checked: true, stop: "Deep" });
+    assert.equal(mayKeep(await newestPick(quick, true)), true, "the old offering still needs its own warning");
+  } finally { saved = before; }
+});
+
 test("only an automatic Deep pick moves to Quick on upgrade", async () => {
   const before = saved;
   try {

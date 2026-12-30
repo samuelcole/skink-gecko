@@ -394,10 +394,11 @@
   stroke-linejoin: round;
 }
 
-/* The same line, around the page while Skink has it. */
+/* Just above the page, below everything that opens over it. In particular,
+   the new task box comes earlier in the document, so a tie puts it under. */
 .skink-page-line {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -1845,6 +1846,34 @@
   content: " · no answer in time";
 }
 
+/* Leave the status its full measure. When the two don't fit, the AI
+   takes the last line rather than taking space from the status. */
+:is(.skink-item-note, .skink-task-status):has(> .skink-task-ai) {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: start;
+  align-items: end;
+  column-gap: 12px;
+}
+
+.skink-task-ai {
+  margin-inline-start: auto;
+  text-align: end;
+  font: 400 12px/18px var(--sans);
+  color: var(--ghost);
+}
+
+/* Ghost alone loses contrast against the open row's fill. */
+.skink-item[data-open] .skink-task-ai {
+  color: color-mix(in srgb, var(--quiet) 80%, var(--ghost));
+}
+
+/* Keep the row's usual clearance for the dot when there is one. */
+.skink-item:not(:has(.skink-item-mark > span)) .skink-item-note:has(> .skink-task-ai) {
+  padding-inline-end: 0;
+}
+
 .skink-task-status {
   min-width: 0;
   /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
@@ -1945,6 +1974,27 @@
 
 .skink-site-values dd {
   margin: 0;
+}
+
+.skink-tool-code {
+  margin: 10px 0 0;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-tool-code summary {
+  width: fit-content;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.skink-tool-code pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 12px / 17px ui-monospace, Menlo, monospace;
 }
 
 /* What Skink wants to do on a page. */
@@ -2251,6 +2301,12 @@
 .skink-choice-place strong {
   display: block;
   font: 17px / 24px var(--serif);
+}
+
+.skink-choice-place strong small {
+  display: inline;
+  margin-inline-start: 8px;
+  font: 12px / 18px var(--sans);
 }
 
 .skink-choice-place span {

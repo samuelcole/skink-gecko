@@ -4,7 +4,7 @@
 
 import { randomBytes, createHash, setTimeout } from "./gecko.js";
 import { pagePolicy, signInPage } from "../../ui/src/skink/signInPage.mjs";
-import { applyRoute, serveResponses } from "./responses.js";
+import { applyRoute, secondsToWait, serveResponses } from "./responses.js";
 
 const { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");
 const issuer = "https://auth.openai.com";
@@ -263,9 +263,9 @@ export const ChatGPT = {
     const data = await read();
     const account = data.accounts.find(a => a.id === data.active);
     requireValue(account?.tokens);
-    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal) => {
+    const service = serveResponses({...account, label:accountLabel(data.accounts, account)}, async (body, signal, turn) => {
       const allowed = () => {
-        const route = currentRoute(account.id);
+        const route = currentRoute(account.id, turn);
         requireValue(route?.provider === "ChatGPT" && route.account === account.id &&
           ![...ChatGPT.leaving].some(leaving => leaving.account === account.id));
         return route;
@@ -308,6 +308,7 @@ async function request(url, options, signal) {
   if (!res.ok) {
     const operation = url === resource + "/models" ? "Model list" : options.method === "POST" ? "Code exchange" : "Sign-in metadata";
     const error = new SignInError(operation + " request failed (HTTP " + res.status + ").");
+    if (res.status === 429) error.retryAfter = secondsToWait(res);
     error.status = res.status; // currentAccess reads this for a refused refresh
     throw error;
   }

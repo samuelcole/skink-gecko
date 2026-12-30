@@ -13,7 +13,7 @@ function check(ok) {
 }
 
 export const OTARI_PREF = "skink.otari.providers";
-const GATEWAY_PREF = "skink.agent.gateway";
+export const GATEWAY_PREF = "skink.agent.gateway";
 
 // Read the encrypted records owned by the Otari sign-in service.
 export function savedGateways() {
@@ -346,11 +346,14 @@ export async function pickAgain(win, lostMark) {
 
 // The same server's newest pick, for a message whose route is an earlier one.
 // Only for routes that Skink picked: one chosen by hand stays as it is.
-export async function newestPick(route) {
+export async function newestPick(route, keepChoice = false) {
   if (route.provider === "ChatGPT") {
     const now = await onlineRoute(route);
     return { ...now, effort: route.effort, stop: route.stop };
   }
+  // Recheck the account even when the message was queued for an earlier
+  // choice. Its own offering's storage warning still applies at send time.
+  if (keepChoice) return onlineRoute(route);
   const { api, model, name, stop, unmarked } = savedGateway();
   if (api === route.destination && stop && unmarked) throw Object.assign(new Error(), { name: "SkinkChoiceGone" });
   return onlineRoute(api === route.destination ? { provider: "Otari", destination: api, model, name } : route);

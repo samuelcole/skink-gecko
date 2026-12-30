@@ -46,6 +46,16 @@ function createFakeTransport(): FakeTransport {
   };
 }
 
+test("only a change of stop gives subsequent messages another choice number", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const changes: unknown[] = [];
+  client.providers.onModelRenewed((warning, choice) => changes.push([warning, choice]));
+  fake.respond({ pane: "modelRenewed", args: [null, 42] });
+  fake.respond({ pane: "modelRenewed", args: ["Check this offering"] });
+  assert.deepEqual(changes, [[null, 42], ["Check this offering", undefined]]);
+});
+
 test("opening the picker omits the stop rather than sending a null selection", async () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);
