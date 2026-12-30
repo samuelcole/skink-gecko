@@ -106,6 +106,14 @@ turns. The agent marks a page step the person said yes to with
 `_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
 on the same document and target. This does not set `approved`: a step needing a
 question of its own still needs one. A popup covering the page stops the step.
+Putting the task's own front page aside permits work there after the drag ends.
+That choice neither grants permission nor makes a site's own tools available.
+
+An `agent_message_chunk` can mark its fallback text with
+`_meta.skink.needsEyes.reason` (`bot_check` or `sign_in`). This is a cue, not a
+request or a yes. The window must match the source document in this turn.
+Without a match, including on replay, the words stay. A successful point can
+also ask the person to look, without a message from the agent.
 A message that had to wait for an online AI is checked again as it's about to go:
 the agent asks `_skink/may_send`, and the host answers it itself, from the sign-in,
 and whether that AI may store what it's sent. The yes it was sent with still
