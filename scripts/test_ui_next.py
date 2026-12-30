@@ -1786,14 +1786,16 @@ class UINext(unittest.TestCase):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (folder / 'index.html').write_text('''<!doctype html><title>Movie</title>
             <video style="background:teal"></video>
-            <script>onclick = () => document.querySelector('video').requestFullscreen()</script>''')
+            <button style="position:fixed;inset:0;margin:auto;width:120px;height:48px">Full screen</button>
+            <script>onclick = event => {
+              if (event.target.localName === 'button') document.querySelector('video').requestFullscreen();
+            };</script>''')
         url = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/index.html'
         m = self.run_app(True, agent=SCRIPTED_AGENT)
         self.wait_agent_ready(m)
         self.run_item(m, f'open {url}')
         self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'movie page')
         tab = str(m.execute_script(self.PAGE)['id'])
-        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), 'opening turn finished')
 
         def panes():
             return m.execute_script('''
@@ -1804,11 +1806,21 @@ class UINext(unittest.TestCase):
             ''')
 
         def enter(tab, width, name):
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"),
+                      'opening turn finished')
             m.set_window_rect(width=width, height=800)
             self.wait(lambda: m.execute_script('return innerWidth') == width, 'window width')
             self.wait(lambda: m.execute_script('return Services.focus.activeWindow === window'), 'active window')
             self.settled(panes, 'pane layout')
             before = panes()
+            # A remote page can receive a synthetic click before the focus
+            # change reaches it. Click the video, then its fullscreen button.
+            m.execute_script('''
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup'])
+                  window.synthesizeMouseEvent(type, r.x + 50, r.y + 50, {button: 0, clickCount: 1}, {});
+            ''')
+            self.wait(lambda: self.ui_in_pane(m, tab, 'return document.hasFocus()'), 'video has focus')
             self.press_page(m)
             self.wait(lambda: m.execute_script('return window.fullScreen'), 'window full screen')
             self.wait(lambda: self.ui_in_pane(m, tab, '''
@@ -1889,7 +1901,9 @@ class UINext(unittest.TestCase):
         self.ui_in_pane(m, tab, 'window.wrappedJSObject.enter()')
         self.wait(lambda: m.execute_script('''
             const r = window.skinkPaneHost.selected().getBoundingClientRect();
-            return document.querySelector('#fullscreen-warning')?.hasAttribute('onscreen') &&
+            const warning = document.querySelector('#fullscreen-warning');
+            return warning?.hasAttribute('onscreen') && warning.getBoundingClientRect().top > 0 &&
+                warning.textContent.includes('127.0.0.1') && /esc/i.test(warning.textContent) &&
                 r.width === screen.width && r.height === screen.height;
         ''') and not self.prompt(m), 'warning replaces prompt over the fullscreen page')
         self.screenshot(m, 'fullscreen-prompt')

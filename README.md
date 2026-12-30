@@ -10,6 +10,8 @@ Skink opens to your to-do list. Type what you want to do and press Enter, or pic
 
 The first time you start a task with the AI, choose **Otari**, **On this Mac** (or this computer) or **ChatGPT**. **Not now** leaves the task on your list. To switch later, click the AI’s name at the bottom left. **Using now** marks the default for new tasks. **Signed in** means you’re signed in to another AI you can choose. If continuing a conversation would send it to another online provider, Skink asks first. Choose **Share** or **Not now**. You can still read the conversation if you say no.
 
+Use a video’s full-screen button to watch without the task list or conversation. Skink briefly shows which site is full screen. Press Escape to return to your task.
+
 ### Work with tasks
 
 Choose **New task** (Command+N or Command+T on a Mac, Ctrl+N or Ctrl+T elsewhere) to start something else. Each task has its own conversation and pages. Select a task to return to them. Skink works on one task at a time. If you send a reply while Skink is answering, **Take back** puts the waiting reply back in the box.

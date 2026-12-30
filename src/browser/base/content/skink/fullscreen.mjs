@@ -7,6 +7,22 @@
 // even though neither has Firefox's tab strip.
 export function paneTabs(window, { panes, tabContainer, selected, anchor, sharingChanged }) {
   const { document } = window;
+  // AboutReaderParent updates these on navigation once gBrowser exists.
+  // It unhides the button on articles, so keep its parent hidden, as in skink.xhtml.
+  if (!document.getElementById("reader-mode-button")) {
+    const controls = document.createXULElement("box");
+    controls.hidden = true;
+    for (const [name, id] of [
+      ["box", "reader-mode-button"],
+      ["menuitem", "menu_readerModeItem"],
+      ["key", "key_toggleReaderMode"],
+    ]) {
+      const control = document.createXULElement(name);
+      control.id = id;
+      controls.append(control);
+    }
+    document.documentElement.append(controls);
+  }
   const tabs = new WeakMap();
   return {
     documentGlobal: window,
