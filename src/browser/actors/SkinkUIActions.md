@@ -136,7 +136,9 @@ actor's `runTool` does the running and needs no AI turn. A failure that was the
 tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
 With `skink.tasks.several` on, each task reads guides and learns steps from
 its own pages. The agent can ask for a note only after a task that ran alone,
-while no other task needs the AI. The host still disables saved tools in this mode.
+while no other task needs the AI. The host offers saved tools only to a task
+running alone. Starting another task invalidates both the offer and any yes,
+even if that task has finished by the time the page asks for the code.
 `handBack` on
 `session/prompt` (passed on as `_meta.skinkHandBack`) says the person handed the
 page back by pressing a button, so that the agent goes on with what it left.

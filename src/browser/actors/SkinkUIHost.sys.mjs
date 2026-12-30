@@ -1569,9 +1569,11 @@ export function connect(window) {
   }
 
   // Tools Skink wrote run only while both settings are on, in a window that
-  // isn't private, on an https page. Keep saved tools off with several tasks.
-  const authorsSites = () => !several && learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false);
-  const runsSavedTools = session => authorsSites() && !isPrivate() &&
+  // isn't private, on an https page. With several tasks the same turn must
+  // have run alone all the way up to the page taking the code.
+  const authorsSites = turn => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) &&
+    (!several || (turn && !turn.overlapped && turns.get(turn.session) === turn));
+  const runsSavedTools = session => authorsSites(turns.get(session)) && !isPrivate() &&
     visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
 
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
@@ -1586,7 +1588,7 @@ export function connect(window) {
     if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
     const browser = panes.get(session)?.browser;
     const now = () => {
-      const shown = authorsSites() && !isPrivate() && visibleDocument(browser);
+      const shown = authorsSites(turn) && !isPrivate() && visibleDocument(browser);
       return shown && String(shown.global.innerWindowId) === allowed.documentId && shown.uri.prePath === saved.origin ? shown.global : null;
     };
     const global = now();
@@ -2335,6 +2337,11 @@ export function connect(window) {
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
+    // Ending the other task must not bring back an offer or an earlier yes.
+    for (const other of turns.values()) {
+      other.overlapped = mine.overlapped = true;
+      other.savedTool = null;
+    }
     turns.set(mine.session, mine);
     tellHolder();
     const { choice } = params;
@@ -2547,7 +2554,7 @@ export function connect(window) {
       pendingAgentRequests.delete(msg.id);
       if (asked.method === "session/request_permission") showAsked(asked.params?.sessionId);
       if (turn && asked.method === "session/request_permission" && msg.result?.outcome?.optionId === "allow") {
-        turn.savedTool = asked.saved;
+        turn.savedTool = turn.overlapped ? null : asked.saved;
         // A yes hands the page back, unless they've clicked or typed there since
         // the question came: they may have done it themselves. inUse() then
         // leaves the step to them. Scrolling is only looking.
