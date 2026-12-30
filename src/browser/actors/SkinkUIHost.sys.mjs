@@ -1733,27 +1733,33 @@ export function connect(window) {
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
 
   // Runs a tool Skink wrote, if the person's last yes in this answer was for
-  // exactly this code and input, on this document. One yes is one run.
+  // exactly this code and input, on this document. One yes is one run. One that
+  // says it only reads is held to that, so it needs no yes, and like any
+  // reading it doesn't take the page from the person.
   async function callSavedTool(session, saved, args, signal) {
     const failed = (text, fault) => ({ text, isError: true, ...(fault && { structuredContent: { skink: "saved_tool_failed" } }) });
     const turn = turns.get(session);
-    const allowed = turn?.savedTool;
+    const reads = saved.readsOnly === true && saved.destructive !== true;
+    let allowed = turn?.savedTool;
     if (turn) turn.savedTool = null;
-    if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
     const browser = panes.get(session)?.browser;
+    if (reads && turn) allowed = { documentId: String(visibleDocument(browser)?.global.innerWindowId) };
+    else if (allowed?.call !== savedCall(saved, args)) return failed("Nobody was asked about this tool.");
     const now = () => {
       const shown = authorsSites(turn) && !isPrivate() && visibleDocument(browser);
       return shown && String(shown.global.innerWindowId) === allowed.documentId && shown.uri.prePath === saved.origin ? shown.global : null;
     };
     const global = now();
     if (!global) return failed("The page changed before this tool ran.");
-    const busy = inUse(session, saved.origin);
+    const busy = !reads && inUse(session, saved.origin);
     if (busy) return busy;
     if (signal.aborted) return failed("Stopped");
-    takePage(session);
-    SkinkAgent.localAddresses.acting(browser);
+    if (!reads) {
+      takePage(session);
+      SkinkAgent.localAddresses.acting(browser);
+    }
     const { text, error, fault } = await global.getActor("SkinkPage")
-      .runTool({ origin: saved.origin, code: saved.code, input: args }, signal, () => now() === global);
+      .runTool({ origin: saved.origin, code: saved.code, input: args, reads }, signal, () => now() === global);
     return error ? failed(error, fault) : { text };
   }
 

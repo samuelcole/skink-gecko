@@ -82,24 +82,27 @@ export class SkinkPageParent extends JSWindowActorParent {
    * @param {string} tool.origin  The site it was made for.
    * @param {string} tool.code  The body of an async function of `input`.
    * @param {object} tool.input
+   * @param {boolean} [tool.reads]  Hold it to reading this page and its site. Then
+   *   nobody has to have been asked.
    * @param {AbortSignal} signal
    * @param {() => boolean} may  Asked again just before the code is given out.
    * @returns {Promise<{text?: string, error?: string, fault?: boolean}>} JSON from
    *   the page, or why there's none. `fault`: it was the tool's own.
    */
-  async runTool({ origin, code, input }, signal, may) {
+  async runTool({ origin, code, input, reads = false }, signal, may) {
     const id = Services.uuid.generateUUID().toString();
     const { promise: stopped, resolve: stop } = Promise.withResolvers();
     const onAbort = () => stop({ error: "Stopped" });
     // The page stops it itself. This is for one that's too busy to.
     const timer = lazy.setTimeout(() => stop({ error: "The page didn't answer." }), TOOL_WAIT_MS);
     signal.addEventListener("abort", onAbort, { once: true });
-    this.#tools.set(id, () => !signal.aborted && may() ? { origin, code, input: JSON.stringify(input) } : null);
+    this.#tools.set(id, () => !signal.aborted && may() ? { origin, code, reads, input: JSON.stringify(input) } : null);
     try {
       if (signal.aborted) return { error: "Stopped" };
       return await Promise.race([stopped, this.sendQuery("Skink:RunTool", { id })]);
     } catch {
-      return { error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." };
+      return { error: reads ? "The page changed while the tool read it."
+        : "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." };
     } finally {
       lazy.clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);

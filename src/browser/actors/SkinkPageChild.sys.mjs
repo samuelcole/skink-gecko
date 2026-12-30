@@ -170,10 +170,13 @@ export class SkinkPageChild extends JSWindowActorChild {
     }
     const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
     const dbg = new globalThis.Debugger();
-    const page = dbg.addDebuggee(win);
-    const windows = [win];
+    // One that only reads runs beside the page, not in it: see giveReading().
+    const { bareSandbox, giveReading } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+    const box = given.reads ? bareSandbox() : null;
+    const page = dbg.addDebuggee(box ?? win);
+    const windows = box ? [] : [win];
     // The site's own functions can live in a frame of the same origin.
-    const contexts = [this.browsingContext];
+    const contexts = box ? [] : [this.browsingContext];
     for (const context of contexts) {
       if (contexts.length + context.children.length > 64) break;
       contexts.push(...context.children);
@@ -198,7 +201,7 @@ export class SkinkPageChild extends JSWindowActorChild {
     const check = () => (!first || ++steps % 100 ? undefined : late());
     dbg.onNewScript = script => { source ??= script.source; };
     dbg.onEnterFrame = frame => {
-      const mine = source && frame.script?.source === source;
+      const mine = box || (source && frame.script?.source === source);
       if (over) return mine || first ? null : undefined;
       if (mine) own.add(frame);
       if (!first) {
@@ -228,13 +231,15 @@ export class SkinkPageChild extends JSWindowActorChild {
     };
 
     // A page that's left can be kept for Back, with the tool still waiting in it.
-    const gone = event => event.isTrusted && end({ error: "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
+    const gone = event => event.isTrusted && end({ error: box ? "The page changed while the tool read it."
+      : "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
     win.addEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
-    let timer;
+    let timer, stopReading;
     try {
+      if (box) stopReading = giveReading(win, box, page, why => end({ error: why, fault: true }));
       const made = page.executeInGlobal(wrapped(given.code), { url: "skink-saved-tool.js" });
       dbg.onNewScript = undefined;
-      if (source) {
+      if (source && !box) {
         if (!this.#keeper) {
           this.#keeper = new globalThis.Debugger();
           this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
@@ -276,7 +281,10 @@ export class SkinkPageChild extends JSWindowActorChild {
       // it slows all of the page. The one that stays has only breakpoints in the
       // tool's own code.
       try {
-        if (source) {
+        if (box) {
+          stopReading?.();
+          Cu.nukeSandbox(box);
+        } else if (source) {
           const keeper = this.#keeper;
           const stop = { hit: () => ({ return: undefined }) };
           for (const frame of own) {
@@ -286,7 +294,9 @@ export class SkinkPageChild extends JSWindowActorChild {
             for (const offset of script.getPossibleBreakpointOffsets()) script.setBreakpoint(offset, stop);
           }
         }
-        dbg.removeAllDebuggees();
+        // Beside the page it slows nothing, so it stays and ends what would go
+        // on there. It goes with the sandbox, once nothing is waiting.
+        if (!box) dbg.removeAllDebuggees();
       } catch (error) {
         // Slow is better than a tool that goes on: the debugger stays, and stops it.
         console.error(error);
