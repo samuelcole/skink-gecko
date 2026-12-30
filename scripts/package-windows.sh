@@ -4,6 +4,7 @@
 # a self-extracting archive that runs setup.exe on the app in its core folder.
 # scripts/build.sh leaves setup.exe and the self-extractor in dist/installer.
 # N is SKINK_BUILD_NUMBER (default: the commit count).
+# Set SKINK_WINDOWS_CHECK_DIR to a new path to keep the staged app for a separate check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^Version=//p' dist/skink/application.ini | head -1 | tr -d '\r')
@@ -28,8 +29,14 @@ cp dist/installer/setup.exe "$root/app/"
   find bin -type f | sed 's/.*/remove "&"/'
   find bin -depth -type d | sed 's|.*|rmdir "&/"|'
 } >> precomplete)
-scripts/check.sh "$root/app/core"
+# This script also runs during signing. Inspect the payload without launching it.
+python3 scripts/check-dlls.py "$root/app/core"
+python3 scripts/check-dlls.py "$root/app/core/bin"
 (cd "$root/app" && 7z a -r -t7z ../app.7z -mx -m0=BCJ2 -m1=LZMA:d25 -m2=LZMA:d19 -m3=LZMA:d19 -mb0:1 -mb0s1:2 -mb0s2:3 >/dev/null)
 out="dist/skink-gecko-$version+$build-setup.exe"
 cat dist/installer/7zSD.Win32.sfx branding/installer.tag "$root/app.7z" > "$out"
+if [ -n "${SKINK_WINDOWS_CHECK_DIR:-}" ]; then
+  test ! -e "$SKINK_WINDOWS_CHECK_DIR"
+  mv "$root/app/core" "$SKINK_WINDOWS_CHECK_DIR"
+fi
 echo "$out"

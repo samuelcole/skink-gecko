@@ -37,6 +37,12 @@ function Install {
   $p = Start-Process $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
   Check 'the installer succeeds' ($p.ExitCode -eq 0)
   Check 'the app is installed' (Test-Path "$app\skink.exe")
+  # Firefox uses these file versions to decide whether its children prefer System32.
+  foreach ($dll in "$env:SystemRoot\System32\msvcp140.dll", "$app\msvcp140.dll") {
+    $file = Get-Item -LiteralPath $dll -ErrorAction SilentlyContinue
+    if ($file) { Write-Output "$dll version: $($file.VersionInfo.FileVersion)" }
+    else { Write-Output "$dll version: absent" }
+  }
   Check 'the agent runs' ((& "$app\bin\skink-agent.exe" --version) -eq 'skink-agent 0.2.0')
   $entries = @(Uninstallers)
   Check 'Installed apps lists it once' ($entries.Count -eq 1)

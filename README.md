@@ -228,7 +228,7 @@ scripts/build-agent.sh dist/skink/bin
 python scripts/check-dlls.py dist/skink/bin
 export SKINK_WORK_DIR="$(mktemp -d)" SKINK_AGENT_DIR=dist/skink/bin
 scripts/prepare-memory.sh && scripts/memory-archive.sh   # the memory archive and its manifest
-scripts/package-windows.sh       # checks the staged app, then writes dist/skink-gecko-<version>+<N>-setup.exe
+scripts/package-windows.sh       # checks DLL imports, then writes dist/skink-gecko-<version>+<N>-setup.exe
 ```
 
 The agent is built apart from Firefox because Visual Studio's environment changes what Firefox's configure finds. The installer is Firefox's own NSIS installer with Skink's branding. It copies the agent's Visual C++ runtime DLLs needed by the browser beside the browser executable, so both use the same runtime version even when Windows doesn't have it. `scripts/check-dlls.py` checks the browser and agent folders separately for missing libraries.
