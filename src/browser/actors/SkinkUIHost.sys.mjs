@@ -1136,8 +1136,8 @@ export function connect(window) {
       ? webDocument(browser) : null;
   }
 
-  // Not a general substitute for visibility: a site's own tools and saved
-  // permissions still require the page on screen. A popup breaks the match.
+  // A popup breaks the match. This changes where a page step can run, not
+  // which steps need a yes. A site's own tools still require visibility.
   function asideDocument(session, browser) {
     const host = window.skinkPaneHost;
     return browser && viewing === session && browser === panes.get(session)?.browser &&

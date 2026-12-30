@@ -21869,8 +21869,25 @@ sys.exit(proc.wait())
     def test_work_on_a_page_put_aside_with_several_tasks(self):
         self.work_aside(True)
 
-    def work_aside(self, several):
+    def test_work_after_a_sign_in_interrupts_a_drag_from_aside(self):
+        self.work_aside(True, interrupted=True)
+
+    def work_aside(self, several, interrupted=False):
         m, server, tab = self.aside_task(several)
+        if interrupted:
+            self.columns_settled(m)
+            trying = lambda: m.execute_script("""
+                const h = window.skinkPaneHost;
+                return h.tryingAside(h.find(arguments[0]).skinkTask);
+            """, [tab])
+            release = self.page_edge(m, 10, 20, drop=False)
+            self.wait(trying, "the edge held with the page still aside")
+            m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.signingIn() && !document.documentElement.hasAttribute('dragging-edge')"), "the sign-in to interrupt the drag")
+            release()
+            m.execute_script("window.endSignIn()")
+            self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')"), "back to the conversation")
+            self.assertFalse(trying())
         values = lambda: self.ui_in_pane(m, tab, "return ['q','n'].map(id => document.getElementById(id).value)")
         for name, action, before, after in [
             ("Search", dict(do="type", text="Walden"), ["", "0"], ["Walden", "0"]),
