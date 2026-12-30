@@ -22,4 +22,15 @@ for (const [a, w] of [["/search?quill=quillfeather", "quillfeather"], ["/search?
   assert.equal(s(o + a, w), null, a);
 assert.equal(s("http://shop.example/search?q=ferns", "ferns"), null);
 assert.equal(s("https://me@shop.example/search?q=ferns", "ferns"), null);
+
+// A box that has held a password teaches nothing, shown or not (SkinkSearchChild.sys.mjs).
+globalThis.JSWindowActorChild = class {};
+const child = readFileSync(new URL("../../src/browser/actors/SkinkSearchChild.sys.mjs", import.meta.url));
+const { searchWords } = await import("data:text/javascript;base64," + child.toString("base64"));
+const box = more => ({ localName: "input", type: "text", name: "q", id: "", value: "quillfeather", defaultValue: "", hasBeenTypePassword: false, ...more });
+const typed = (...fields) => searchWords({ elements: fields.map(box) });
+assert.equal(typed({}), "quillfeather");
+assert.equal(typed({ type: "password", hasBeenTypePassword: true }), null);
+assert.equal(typed({ hasBeenTypePassword: true }), null, "a password that's shown");
+assert.equal(typed({}, { name: "p", value: "", hasBeenTypePassword: true }), null, "an empty one beside the words");
 console.log("ok");
