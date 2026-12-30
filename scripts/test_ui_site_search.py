@@ -19,6 +19,9 @@ made up and served from this computer.
 - test_a_bot_check_in_the_results: the agent is told what page is on show, so it
   can leave the check to the person.
 - test_switched_during_a_task: the model is offered search only while it's on.
+- test_switched_with_several_tasks: so is every open task's.
+- test_two_tasks_search_at_once: using one task's results leaves the other's
+  search alone.
 - test_stopped_before_it_opens: Stop never opens the page again.
 - test_taken_before_the_search: the model is told that the page is the person's.
 - test_a_remembered_site, test_no_remembered_site_without_its_setting:
@@ -38,6 +41,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -124,7 +128,7 @@ PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(
 
 
 class UISiteSearch(UINext):
-    def open_sites(self, on=True):
+    def open_sites(self, on=True, **prefs):
         self.asked = asked = []
         self.fronts = fronts = []
         self.held = held = threading.Event()
@@ -193,7 +197,7 @@ class UISiteSearch(UINext):
         self.addCleanup(server.shutdown)
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": server.server_port,
-            "dom.security.https_first": False, **({} if on is None else {"skink.ui.siteSearch": on})})
+            "dom.security.https_first": False, **({} if on is None else {"skink.ui.siteSearch": on}), **prefs})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         (self.data_root / "go").touch()
         self.wait_agent_ready(m)
@@ -456,25 +460,89 @@ class UISiteSearch(UINext):
         self.assertIn("without search", told["note"])
 
     def test_switched_during_a_task(self):
-        m = self.open_sites()
+        self.switch_it(self.open_sites(), 1)
+
+    def test_switched_with_several_tasks(self):
+        self.switch_it(self.open_sites(**{"skink.tasks.several": True}), 2)
+
+    def switch_it(self, m, tasks):
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
             const bind = SkinkPagesServer.bindRegistry;
-            window.offered = [];
+            window.offered = []; // for each task, what it was offered last
             SkinkPagesServer.bindRegistry = function (...args) {
-              const made = bind.apply(this, args), {update} = made;
+              const made = bind.apply(this, args), {update} = made, task = window.offered.push(null) - 1;
               made.update = tools => {
-                window.offered.push("search" in tools.find(tool => tool.name === "webpane_open").inputSchema.properties);
+                window.offered[task] = ("search" in tools.find(tool => tool.name === "webpane_open").inputSchema.properties);
                 return update(tools);
               };
               return made;
             };""")
-        self.ask(m, ["webpane_open", {"url": "http://plain.example.com/"}])
-        offered = lambda: m.execute_script("return window.offered.at(-1)")
-        self.assertIs(offered(), True)
+        for _ in range(tasks):
+            self.ask(m, ["webpane_open", {"url": "http://plain.example.com/"}])
+        offered = lambda: m.execute_script("return window.offered")
+        self.assertEqual(offered(), [True] * tasks)
         for on in (False, True):
             m.execute_script("Services.prefs.setBoolPref('skink.ui.siteSearch', arguments[0])", script_args=[on])
-            self.wait(lambda: offered() is on, f"search to be offered: {on}", timeout=5)
+            self.wait(lambda: offered() == [on] * tasks, f"search to be offered: {on}", timeout=5)
+
+    def test_two_tasks_search_at_once(self):
+        """The person goes on from one task's results while the other's are still
+        on their way. Those arrive, and are still kept to their own site."""
+        m = self.open_sites(**{"skink.tasks.several": True})
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            window.testBindings = [];
+            SkinkPagesServer.bindRegistry = function (...args) {
+              const bound = bind.apply(this, args);
+              window.testBindings.push([bound.url, bound.token]);
+              return bound;
+            };""")
+        for _ in range(2):
+            self.ask(m, ["webpane_open", {"url": "http://plain.example.com/"}])
+        self.asked.clear()
+        tasks = m.execute_script("return window.testBindings")
+        self.assertEqual(len(tasks), 2)
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        told = {}
+
+        def search(task, name):
+            # Straight to the task's own page server: the stand-in agent does one thing at a time.
+            url, token = task
+            for method, params in (("tools/list", {}), ("tools/call", dict(name="webpane_open", arguments=self.look(name)[1]))):
+                request = urllib.request.Request(url, json.dumps(dict(jsonrpc="2.0", id=method, method=method, params=params)).encode(),
+                                                 {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+                with client.open(request, timeout=60) as reply:
+                    result = json.load(reply)["result"]
+            told[name] = (result["isError"], result["content"][0]["text"])
+
+        # The second task is the one on show.
+        for task, name, path in zip(tasks, ("slow", "halfway"), ("/slow", "/saw/drawn")):
+            threading.Thread(target=search, args=(task, name), daemon=True).start()
+            self.wait(lambda: any(row[1:3] == [name, path] for row in self.asked), f"the results of {name}", timeout=30)
+        self.wait(lambda: m.execute_script("return !window.skinkPaneHost.selected().skinkCovered"), "the results to be on show")
+        self.assertEqual(told, {}, "both searches are under way")
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});""")
+        self.wait(lambda: "halfway" in told, "the used page's search to end", timeout=30)
+        self.assertIn("the user is using the page themselves", told["halfway"][1])
+        self.assertEqual(self.showing(m), "http://other.example.org/", "the page they chose")
+        self.assertNotIn("slow", told, "the other search still waits for its site")
+        # Only the used page may leave its site.
+        rules = m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+            return [...document.querySelectorAll("browser")].filter(b => SkinkAgent.localAddresses.kept.has(b)).map(b => b === window.skinkPaneHost.selected());""")
+        self.assertEqual(rules, [False])
+        self.held.set()
+        self.wait(lambda: "slow" in told, "the other task's results", timeout=30)
+        failed, text = told["slow"]
+        self.assertFalse(failed, text)
+        self.assertIn("the site's own search led", json.loads(text)["note"])
+        self.assertTrue(json.loads(text)["url"].startswith("http://slow.example.com/slow?"), text)
+        self.assertEqual(self.showing(m), "http://other.example.org/", "the page on show")
 
     def hold(self, m, message):
         """The page's answer to `message` waits until window.letGo()."""

@@ -124,7 +124,9 @@ function onCommand(event) {
   const { target } = event;
   if (target.id == "cmd_newNavigator") {
     event.stopImmediatePropagation();
-    lazy.openSkinkWindow();
+    // A newly opened window already starts in the new task box.
+    const win = lazy.openSkinkWindow();
+    win.dispatchEvent(new win.Event("skink-new-task"));
   } else if (isOff(target) || HIDDEN_ITEMS.includes(target.id)) {
     event.stopImmediatePropagation();
   } else if (target.closest("#mainKeyset")) {
@@ -185,6 +187,11 @@ function closeSharedWays() {
 export function skinkMenus(window) {
   const { document } = window;
   closeSharedWays();
+  const newTask = document.getElementById("menu_newNavigator");
+  if (newTask && Services.prefs.getBoolPref("skink.ui.next", false)) {
+    newTask.removeAttribute("data-l10n-id");
+    newTask.setAttribute("label", "New task");
+  }
   // Also turns off the keyboard shortcuts.
   for (const command of document.querySelectorAll("#mainCommandSet > command")) {
     if (isOff(command)) {
