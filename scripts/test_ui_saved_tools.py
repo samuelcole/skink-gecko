@@ -112,6 +112,11 @@ class Sites(site_files.Sites):
 class IndexedReader(site_files.Errands):
     """A local stand-in that uses the saved reader only if the first request offers it."""
 
+    def do_GET(self):
+        if self.path == '/v1/other-page':
+            return self.answer('<!doctype html><title>Other page</title><p>Other page.</p>', 'text/html')
+        return super().do_GET()
+
     def do_POST(self):
         if "/oauth/" in self.path:
             return super().do_POST()
@@ -121,7 +126,7 @@ class IndexedReader(site_files.Errands):
         task = str(messages[asked]['content'])
         if 'You decide whether a message' in str(messages):
             return self.stream({'content': '{"keep":true,"facts":[],"secrets":[]}'})
-        if not task.startswith('Check the lantern shop'):
+        if 'Check the lantern shop' not in task:
             return self.stream({'content': 'No.'})
         results = [message['content'] for message in messages[asked:] if message['role'] == 'tool']
         if results:
@@ -201,24 +206,39 @@ class UISavedTools(site_files.UISiteFiles):
         m = self.restart(m)
         self.local_sites(m)
         self.wait_agent_ready(m)
+        self.capture_registry(m)
         self.plant(readsOnly=True, description='Read the shop display.', code="return 'Saved reader: ' + (await page.all('#out'))[0].text;")
         for here in ('empty', 'http'):
             with self.subTest(pane=here):
-                if m.execute_script('return !!document.querySelector("[data-testid=new-task]")'):
-                    self.real_click(m, '[data-testid=new-task]')
+                if any(row['open'] for row in self.rows(m)):
+                    self.real_click(m, '[data-testid=composer-done]')
+                    self.wait(lambda: not any(row['open'] for row in self.rows(m)), 'the task list')
                 m.execute_script('const host=window.skinkPaneHost; for (const {tab} of host.list()) host.close(tab);')
                 scheme = lambda: m.execute_script('return window.skinkPaneHost.selected()?.currentURI?.scheme || "empty"')
                 self.wait(lambda: scheme() == 'empty', 'the fresh task with no page')
                 if here == 'http':
-                    m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true})', [server.api + '/models'])
-                    self.wait(lambda: scheme() == 'http', 'the non-HTTPS page')
+                    m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true})', [server.api + '/other-page'])
+                    self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle === 'Other page'"),
+                              'the non-HTTPS page to load')
                 n = len(server.indexed)
                 Sites.got.clear()
-                self.run_item(m, 'Check the lantern shop.')
-                self.wait(lambda: len(server.indexed) > n, 'the first model request')
+                m.execute_script('window.lastRegistry = null')
+                self.run_item(m, f'Check the lantern shop ({here}).')
+                try:
+                    self.wait(lambda: len(server.indexed) > n, 'the first model request')
+                except AssertionError:
+                    self.screenshot(m, f'{self._testMethodName}-{here}-no-request')
+                    raise
                 self.assertEqual(scheme(), here, 'the page at the first model request')
+                if server.indexed[n] != (True, True):
+                    self.assertIn('No saved reader offered.', self.said(m))
                 self.assertEqual(server.indexed[n], (True, True), 'the index and run function on the first request')
                 self.assertIn('Open plain.example for the saved tool reserve_item', self.question(m))
+                if here == 'http':
+                    self.assertEqual(scheme(), here, 'the page before the indexed open')
+                    reply = self.direct(m, {})
+                    self.assertTrue(reply.get('isError'), reply)
+                    self.assertEqual(reply['text'], 'The page changed before this tool ran.')
                 self.assertFalse(Sites.got, 'nothing fetched before permission')
                 self.answer(m, True)
                 self.assertIn('Saved reader: Lantern shop.', self.said(m))
@@ -256,17 +276,15 @@ class UISavedTools(site_files.UISiteFiles):
                 self.said(m)
         self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
 
-    def direct(self, m, saved, stage=""):
+    def direct(self, m, saved, origin="https://plain.example"):
         """The window's own answer to a call, whatever the agent does."""
         return m.execute_async_script("""
             const [saved, done] = arguments;
             window.lastRegistry("plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
               .then(done, e => done({threw: String(e)}));
-        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin="https://plain.example")], script_timeout=40000)
+        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin=origin)], script_timeout=40000)
 
-    def test_where_one_that_only_reads_does_not_run(self):
-        """The window's own answer, during a task: the agent isn't what refuses."""
-        m = self.start(several=True)
+    def capture_registry(self, m):
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
             const bind = SkinkPagesServer.bindRegistry;
@@ -274,10 +292,17 @@ class UISavedTools(site_files.UISiteFiles):
               window.lastRegistry ??= registry;
               return bind.call(SkinkPagesServer, registry, ...rest);
             };""")
+
+    def test_where_one_that_only_reads_does_not_run(self):
+        """The window's own answer, during a task: the agent isn't what refuses."""
+        m = self.start(several=True)
+        self.capture_registry(m)
         self.plant()
         self.ask(m)
         self.question(m)  # holds the task open
         self.assertEqual(self.direct(m, {}).get("text"), '"Shop"', "the control")
+        other = self.direct(m, {}, origin='https://away.example')
+        self.assertEqual(other.get('text'), 'The page changed before this tool ran.', other)
         self.assertIn("Nobody was asked", self.direct(m, dict(destructive=True))["text"])
         m.execute_script("Services.prefs.setBoolPref('skink.ui.siteAuthoring', false)")
         self.assertTrue(self.direct(m, {})["isError"], "turned off")
@@ -700,9 +725,17 @@ class UISavedTools(site_files.UISiteFiles):
 
     def off_offers_none(self, **settings):
         m = self.start(**settings)
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule('resource:///actors/SkinkPagesServer.sys.mjs');
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => {
+              window.offersSavedTools = rest.at(-1);
+              return bind.call(SkinkPagesServer, registry, ...rest);
+            };""")
         self.plant()
         self.ask(m)
         said = self.said(m)
+        self.assertIs(m.execute_script('return window.offersSavedTools()'), False)
         self.assertIn("Opened plain.example", said)
         self.assertNotIn('"left"', said)
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
