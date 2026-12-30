@@ -426,7 +426,8 @@ def use_tools(calls):
         if name in ("wait", "turn"):  # not a call: time passes, or a test changes something meanwhile
             if name == "wait": time.sleep(args)
             else:
-                with open(data + "/turn", "w") as f: f.write(args)
+                with open(data + "/turn.new", "w") as f: f.write(args)
+                os.replace(data + "/turn.new", data + "/turn")
                 while os.path.exists(data + "/turn"): time.sleep(0.05)
             with open(data + "/used", "a") as f: f.write(json.dumps({"failed": False, "text": ""}) + "\\n")
             continue
@@ -6298,6 +6299,12 @@ class UINext(unittest.TestCase):
         self.assertEqual(style("#conversation-root [data-testid=conversation] h2"),
                           style("[data-testid=list-heading]"), "the conversation's own heading must look like the list's h1")
 
+    def publish_model_state(self, state, **details):
+        # The watcher reads the file as soon as it exists.
+        pending = self.data_root / "model-state.new"
+        pending.write_text(json.dumps({"state": state, **details}))
+        pending.replace(self.data_root / "model-state")
+
     def test_list_is_usable_while_the_model_loads_and_a_run_waits_for_it(self):
         """The list and the box appear, focused and typeable, without
         waiting for the model; "Connecting to the agent…" never appears; a
@@ -6387,7 +6394,7 @@ class UINext(unittest.TestCase):
         self.add_item(m, "say second.")
         self.assertEqual(self.rows(m)[2]["status"], "Starts when Skink’s AI is ready.", "queued behind the first, still waiting")
 
-        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.publish_model_state("ready")
         self.wait(lambda: self.rows(m)[0]["status"] not in (None, "Starts when Skink’s AI is ready."),
                   "the first waiting run to start by itself once the model is ready")
         self.wait(lambda: self.rows(m)[0]["status"] == "Ready", "it finishes")
@@ -6445,7 +6452,7 @@ class UINext(unittest.TestCase):
         list-wide one either."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        (self.data_root / "model-state").write_text(json.dumps({"state": "failed", "reason": "model_missing"}))
+        self.publish_model_state("failed", reason="model_missing")
         self.wait_agent_ready(m)
         self.assertIsNone(m.execute_script(
             "return document.querySelector('[data-testid=list-error]')"),
@@ -6734,7 +6741,7 @@ class UINext(unittest.TestCase):
     def test_oversized_reply_to_a_completed_task(self):
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, files={"items.json": self.COMPLETED})
         # A waiting model queues the reply before the length check.
-        (self.data_root / "model-state").write_text('{"state":"ready"}')
+        self.publish_model_state("ready")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.real_type(m, "[data-testid=add-input]", "pottery")
@@ -6746,7 +6753,7 @@ class UINext(unittest.TestCase):
     def test_a_reply_too_long_to_send_has_no_retry(self):
         m = self.run_app(ui_next=True, agent=self.no_space_agent())
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        (self.data_root / "model-state").write_text('{"state":"ready"}')
+        self.publish_model_state("ready")
         self.wait_agent_ready(m)
         self.run_item(m, "say Hello")
         self.wait(lambda: m.execute_script("""
@@ -6787,8 +6794,7 @@ class UINext(unittest.TestCase):
         be present in innerText (which reads past any clipping)."""
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
         self.addCleanup(self.screenshot, m, self._testMethodName)
-        (self.data_root / "model-state").write_text(json.dumps(
-            {"state": "failed", "reason": "memory", "required": 6_871_947_674, "available": 1_073_741_824}))
+        self.publish_model_state("failed", reason="memory", required=6_871_947_674, available=1_073_741_824)
         self.wait_agent_ready(m)
         self.run_item(m, "say This never runs either.")
         self.wait(
@@ -8206,7 +8212,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: len(self.slow_requests) > asked, "Skink to be opening the slow page")
         self.click_passage(m, 1)
         self.wait(lambda: self.marked(m) == "Nothing like the first one", "the words, instead of the page Skink was opening")
-        self.wait(used.exists, "Skink's own try to end")
+        self.wait(lambda: used.exists() and used.read_text().endswith("\n"), "Skink's own try to end")
         self.slow.set()
         self.assertIn("using the page themselves", json.loads(used.read_text())["text"])
         time.sleep(1)
@@ -11432,7 +11438,7 @@ class UINext(unittest.TestCase):
         self.check_keep_position(m)
         self.real_click(m, "[data-testid=item-keep]")
         self.real_click(m, "[data-testid=found] [data-testid=item-stop]")
-        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.publish_model_state("ready")
         self.real_type(m, "[data-testid=add-input]", (Keys.META if MAC else Keys.CONTROL) + "a")
         self.add_item(m, "say Just this.")
         prompts = self.data_root / "prompts.log"
@@ -15533,7 +15539,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
                   "the next agent", 30)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         # This stand-in agent writes down everything it's asked, whatever the model.
-        (self.data_root / "model-state").write_text(json.dumps({"state": "ready"}))
+        self.publish_model_state("ready")
         self.add_item(m, "say tulip")
         log = self.data_root / "prompts.log"
         self.wait(lambda: log.exists() and "tulip" in log.read_text(), "the new item to run")
