@@ -1764,9 +1764,9 @@
   display: flex;
   flex: 1;
   flex-wrap: wrap;
+  align-content: start;
   align-items: end;
   column-gap: 12px;
-  padding-inline-end: 0;
 }
 
 .skink-task-ai {
@@ -1781,10 +1781,9 @@
   color: color-mix(in srgb, var(--quiet) 80%, var(--ghost));
 }
 
-@media (max-width: 390px) {
-  .skink-task-ai {
-    flex-basis: 100%;
-  }
+/* Keep the row's usual clearance for the dot when there is one. */
+.skink-item:not(:has(.skink-item-mark > span)) .skink-item-note:has(> .skink-task-ai) {
+  padding-inline-end: 0;
 }
 
 .skink-task-status {

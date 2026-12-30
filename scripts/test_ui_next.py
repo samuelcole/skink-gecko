@@ -18718,6 +18718,39 @@ sys.exit(proc.wait())
         self.accept_storage_warning(m)
         self.wait(lambda: "For bob: done." in self.conversation(m, "bob"), "bob's answer", 30)
 
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT")
+    def test_a_waiting_tasks_ai_clears_its_dot(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site = self.pages_server(folder, "shop.example.com")
+        (folder / "index.html").write_text("<!doctype html><title>Shop</title><h1>Your basket</h1><button>Continue</button>")
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs={**self.public_prefs, "skink.tasks.several": True})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        self.run_item(m, "Open the shop. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=site + "/index.html"))]))
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the shop")
+        self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([
+            dict(name="pages__webpane_snapshot", arguments={}),
+            dict(name="pages__webpane_act", arguments=dict(actions=[
+                dict(ref="e2", do="click", why="You asked", happens="It goes on", effect="none")]))]) + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["status"] == "Needs your answer", "the question")
+        server = self.stand_in(Errands)
+        server.issues, server.gates, server.thinking = "first-key", {}, set()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Otari" in self.model_line(m), "Otari chosen", 30)
+        self.run_item(m, "say bob")
+        self.look(m, 1280, 800)
+        gap = m.execute_script("""
+            const row = document.querySelector('[data-testid=item][data-status=waiting]');
+            const dot = row.querySelector('.skink-item-mark > span').getBoundingClientRect();
+            const words = document.createRange();
+            words.selectNodeContents(row.querySelector('[data-testid=item-ai]'));
+            const name = words.getBoundingClientRect();
+            return name.width && dot.width && dot.left - name.right;
+        """)
+        self.assertGreater(gap, 0, "the dot covers the waiting task’s AI")
+
     def test_a_task_with_a_question_about_its_page_stays_on_its_ai(self):
         """Another AI is chosen while a task asks before it presses a button. The
         question stays, and after a yes the task ends where it began."""
@@ -18908,7 +18941,9 @@ sys.exit(proc.wait())
                     const box = el.closest('[data-testid=item], [data-testid=conversation]').getBoundingClientRect();
                     const line = el.parentElement.getBoundingClientRect();
                     const status = el.previousElementSibling?.getBoundingClientRect();
-                    const aligned = Math.abs(r.right - line.right) < 1 && (innerWidth > 390 || r.top >= status?.bottom);
+                    const aligned = Math.abs(r.right - line.right) < 1 && status &&
+                        (r.top >= status.bottom || r.left >= status.right + 11) &&
+                        (innerWidth !== 390 || r.top < status.bottom);
                     return aligned && r.width && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom
                         ? el.innerText : 'clipped';
                 });
