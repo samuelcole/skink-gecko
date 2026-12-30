@@ -15,7 +15,9 @@ saves tools. The sites are one https server on this machine, under made-up names
 - test_a_private_window_has_no_tools: none offered, none run, nothing saved.
 - test_off_it_offers_none: with either setting off, and none runs once the second
   is turned off, even after a yes.
-- test_what_the_window_refuses: other code or input than was asked about.
+- test_what_the_window_refuses: other code, input or document after Yes.
+- test_many_runs_on_one_page: after each batch the page releases its callbacks;
+  no tool scripts survive collection, and no callback or stopped wait continues.
 - test_what_stops_a_tool: loops, Stop, too long, a page that moves on, and what
   goes on all the same.
 """
@@ -286,6 +288,10 @@ class UISavedTools(site_files.UISiteFiles):
         before = files()
         for _ in range(2): # twice, as it takes to save something
             self.ask(m)
+            # The new row can still say idle while its first reply is starting.
+            self.wait(lambda: m.execute_script("""
+                return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened plain.example');
+            """), "the private page to open", timeout=30)
             said = self.said(m)
             self.assertIn("Opened plain.example", said)
             self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
@@ -328,27 +334,116 @@ class UISavedTools(site_files.UISiteFiles):
     def test_what_the_window_refuses(self):
         m = self.start()
         self.plant()
-        # What the agent sends to the pages server, changed on its way.
+        # The pages server gets the call only after Yes. Change it there, or
+        # hold it until the same site has loaded a different document.
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
             const bind = SkinkPagesServer.bindRegistry;
-            SkinkPagesServer.bindRegistry = (registry, ...rest) => bind.call(SkinkPagesServer, (name, args, binding, ...more) => {
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => bind.call(SkinkPagesServer, async (name, args, binding, ...more) => {
               if (binding.kind === "saved" && Services.prefs.getStringPref("test.swap", "")) {
                 const swap = Services.prefs.getStringPref("test.swap");
+                if (swap === "page") {
+                  Services.prefs.setBoolPref("test.waiting", true);
+                  await new Promise(resolve => {
+                    const resume = () => {
+                      Services.prefs.removeObserver("test.waiting", resume);
+                      resolve();
+                    };
+                    Services.prefs.addObserver("test.waiting", resume);
+                  });
+                }
                 if (swap === "code") binding = {...binding, saved: {...binding.saved, code: "return reserve('lamp', 3)"}};
                 if (swap === "input") args = {...args, count: 3};
               }
               return registry(name, args, binding, ...more);
             }, ...rest);""")
-        for swap in ("code", "input", ""):
+        for swap in ("code", "input", "page", ""):
             with self.subTest(swap or "the control"):
                 m.execute_script("Services.prefs.setStringPref('test.swap', arguments[0])", [swap])
                 self.ask(m)
                 self.question(m)
                 self.answer(m, True)
+                if swap == "page":
+                    self.wait(lambda: m.execute_script("return Services.prefs.getBoolPref('test.waiting', false)"), "approved call")
+                    self.move(m, "location.href = '/shelf'", "/shelf")
+                    m.execute_script("Services.prefs.setBoolPref('test.waiting', false)")
                 said = self.said(m)
-                self.assertEqual("Nobody was asked about this tool." in said, bool(swap), said[-300:])
+                reason = "The page changed before this tool ran." if swap == "page" else "Nobody was asked about this tool."
+                self.assertEqual(reason in said, bool(swap), said[-300:])
                 self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4 if swap else 3)
+
+    def move(self, m, action, path):
+        self.page_script(m, action)
+        self.wait(lambda: m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            return b.currentURI.spec === 'https://plain.example' + arguments[0] && !b.webProgress.isLoadingDocument;
+        """, [path]), path)
+
+    def tool_scripts(self, m):
+        # Count live compiled scripts, not process RSS. Only inspect after collection;
+        # the measuring debugger must not keep any scripts alive between batches.
+        return m.execute_async_script("""
+            const done = arguments[0], b = window.skinkPaneHost.selected();
+            b.messageManager.addMessageListener('check:scripts', function got({data}) {
+              b.messageManager.removeMessageListener('check:scripts', got);
+              done(data);
+            });
+            b.messageManager.loadFrameScript('data:,' + encodeURIComponent(`(() => {
+              Cu.forceGC(); Cu.forceCC(); Cu.forceGC();
+              const scope = Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal());
+              ChromeUtils.importESModule('moz-src:///devtools/platform/jsdebugger.sys.mjs').addDebuggerToGlobal(scope);
+              const dbg = new scope.Debugger();
+              dbg.addDebuggee(content);
+              const scripts = dbg.findScripts({url: 'skink-saved-tool.js'});
+              dbg.removeAllDebuggees();
+              sendAsyncMessage('check:scripts', scripts.length);
+            })()`), false);
+        """, script_timeout=20000)
+
+    def test_many_runs_on_one_page(self):
+        m = self.start()
+        self.open_site(m, 'plain')
+        self.assertEqual(self.tool_scripts(m), 0)
+        code = '''ticks++;
+            addEventListener('release', () => late++, {once:true});
+            if (input.kind === 1) throw Error('expected');
+            if (input.kind === 2) {
+              await new Promise(resolve => addEventListener('release', resolve, {once:true}));
+              late++;
+            }
+            return ticks;'''
+        for batch in range(4):
+            for n in range(30):
+                kind = n % 3
+                result = self.run_tool(m, code, {'kind': kind}, stop_after=100 if kind == 2 else None)
+                if kind == 0:
+                    self.assertEqual(result['text'], str(batch * 30 + n + 1))
+                elif kind == 1:
+                    self.assertIn('expected', result['error'])
+                else:
+                    self.assertEqual(result['error'], 'Stopped')
+            held = self.tool_scripts(m)
+            # A positive control: the page itself still holds 30 callbacks.
+            self.assertGreaterEqual(held, 30)
+            self.page_script(m, "dispatchEvent(new Event('release'))")
+            now = json.loads(self.shown(m)['text'])
+            self.assertEqual((now['ticks'], now['late']), ((batch + 1) * 30, 0))
+            left = self.tool_scripts(m)
+            print('batch', batch + 1, 'scripts before and after release:', held, left)
+            self.assertEqual(left, 0)
+        # Require Back to restore the same document, with callbacks pending.
+        # A reload would have no callbacks to stop.
+        for kind in range(3):
+            self.run_tool(m, code, {'kind': kind}, stop_after=100 if kind == 2 else None)
+        self.assertEqual(json.loads(self.shown(m)['text'])['ticks'], 123)
+        self.move(m, "location.href = '/shelf'", '/shelf')
+        self.move(m, 'history.back()', '/')
+        self.page_script(m, "dispatchEvent(new Event('release'))")
+        now = json.loads(self.shown(m)['text'])
+        print('ticks after Back:', now['ticks'])
+        self.assertEqual(now['ticks'], 123)
+        self.assertEqual(now['late'], 0)
+        self.assertEqual(self.tool_scripts(m), 0)
 
     def test_what_stops_a_tool(self):
         m = self.start()
