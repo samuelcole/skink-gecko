@@ -6274,6 +6274,77 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: pressed == ["ann"], "the button, on show again", 30)
 
+    def test_page_aside_and_closed_while_skink_asks(self):
+        """A question doesn't outlive its page, hidden under the hand or not."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.look(m, 1280, 800)
+        asked = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
+        self.run_item(m, "press ann")
+        self.wait(asked, "the question", 60)
+        self.columns_settled(m)
+        let_go = self.page_edge(m, -100, -900, drop=False)
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')"), "the page to go", 5)
+        self.assertTrue(asked())
+        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.list()[0].tab))")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question to go with its page", 10)
+        let_go()
+        self.assertEqual(pressed, [])
+
+    def test_page_edge_and_another_task(self):
+        """Opening another task in the middle of a drag calls it off."""
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.look(m, 1280, 800)
+        now = lambda: m.execute_script(self.ASIDE)
+        dragging = lambda: m.execute_script("return document.documentElement.hasAttribute('dragging-edge')")
+        names = [f"open {site}/{name}.html" for name in "ab"]
+        for name in names:
+            self.run_item(m, name)
+            self.wait(lambda: now()["selected"], name)
+        self.columns_settled(m)
+        for side, moves, b_aside in (("conversation", (-100, -900), False), ("tasks", (40,), True)):
+            with self.subTest(side):
+                self.open_row(m, names[1])
+                self.wait(lambda: self.showing(m) == names[1][5:], "b", 5)
+                self.columns_settled(m)
+                if b_aside:
+                    self.real_click(m, "[data-testid=page-toggle]")
+                    self.wait(lambda: now()["aside"], "b's page to go", 5)
+                self.open_row(m, names[0])
+                self.wait(lambda: self.showing(m) == names[0][5:], "a", 5)
+                self.columns_settled(m)
+                let_go = self.page_edge(m, *moves, drop=False, side=side)
+                self.wait(dragging, "the drag", 5)
+                self.open_row(m, names[1])
+                self.wait(lambda: not dragging(), "the drag to be called off", 5)
+                let_go()
+                self.columns_settled(m)
+                self.assertEqual(now()["aside"], b_aside)
+                self.open_row(m, names[0])
+                self.wait(lambda: self.showing(m) == names[0][5:] and not now()["aside"], "a's page, as it was", 5)
+
+    def test_reply_edge_and_a_question(self):
+        """In a narrow window, a question calls off a drag of the reply's edge."""
+        m = self.start_beside_page()
+        self.look(m, 390, 800)
+        bar = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.dataset.bar")
+        if bar() == "away":
+            self.real_click(m, "[data-testid=bar]")
+        self.wait(lambda: bar() == "up", "the open reply")
+        self.columns_settled(m)
+        self.real_type(m, "[data-testid=composer-input]", "ask to hold two places")
+        let_go = self.page_edge(m, -40, -700, drop=False, axis="y")
+        self.wait(lambda: m.execute_script(self.ASIDE)["aside"], "the page to go", 5)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question")
+        self.wait(lambda: not m.execute_script(self.ASIDE)["aside"], "the page to be back", 5)
+        let_go()
+        time.sleep(0.5)
+        self.assertEqual((m.execute_script(self.ASIDE)["aside"], bar()), (False, "up"))
+
     def test_page_aside_after_allow(self):
         """A press already allowed doesn't happen once the page is aside."""
         m, server, pressed = self.errands()
@@ -6341,6 +6412,28 @@ class UINext(unittest.TestCase):
                 m.execute_script("window.endSignIn()")
                 self.columns_settled(m)
                 self.wait(lambda: state() == [began, False, False], "what it was before", 5)
+        put(True)
+        self.wait(lambda: state() == [True, False, False], "it to go", 5)
+        self.columns_settled(m)
+        with self.subTest("a sign-in opens as the page is pulled back"):
+            let_go = self.page_edge(m, 60, 300, drop=False)
+            self.wait(lambda: state() == [False, False, True], "the page under the hand", 5)
+            m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+            self.wait(lambda: not state()[2], "the drag to be called off", 5)
+            let_go()
+            m.execute_script("window.endSignIn()")
+            self.columns_settled(m)
+            self.wait(lambda: state() == [True, False, False], "still aside", 5)
+        put(False)
+        self.columns_settled(m)
+        with self.subTest("something about another task"):
+            let_go = self.page_edge(m, -100, -900, drop=False)
+            trying = lambda: m.execute_script("return window.skinkPaneHost.tryingAside(arguments[0])", script_args=[task])
+            self.wait(trying, "the page to be gone under the hand", 5)
+            m.execute_script("window.skinkPaneHost.setAside('another', false)")
+            self.assertTrue(trying())
+            let_go()
+            self.wait(lambda: state() == [True, False, False], "it to go", 5)
         with self.subTest("a page that failed"):
             put(True)
             self.wait(lambda: state()[0], "the page to go", 5)
