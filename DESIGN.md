@@ -246,7 +246,7 @@ The window has three parts: the list, the page and the conversation. The address
 
 Under 900px there's one thing at a time, and everything Skink has works here too, down to a phone's width. Things to press are at least 44px.
 
-- **The list** has the whole window. "What's next?" is at the bottom, by your thumb. From a conversation or page, Command-T shows the list and selects any words left in the box. Escape, Command-T again or pressing the task takes you back to what you were looking at. Both boxes keep their words. Skink keeps working.
+- **The list** has the whole window. "What's next?" is at the bottom, by your thumb. From a conversation or page, Command-N or Command-T shows the list and selects any words left in the box. Escape, either shortcut again or pressing the task takes you back to what you were looking at. Both boxes keep their words. Skink keeps working.
 - **A conversation with no page** has the whole window, with "‹ List" above it. A dot there means another task wants you.
 - **A page** has the whole window except a bar under it. Nothing of Skink's lies on the page. The bar shows the site, with `http://` before it when that's how it came, what Skink is doing, and the reply's button at its end. Press the bar and the reply box opens around that button, which stays where it is, with the latest question and answer above it. The button's end never opens the conversation, even when there's nothing to press, so the same place never means two things. A page Skink brought to answer you comes with Skink open, because the answer is there. A page you opened yourself, by its address or from a link, has the window, and Skink stays in the bar until you press it. Back to page, Escape or a press on the page puts Skink away: that press does nothing else, and what you've typed stays. Skink keeps working.
 - **What the bar says.** The step under way while Skink works. "Needs your answer", in orange, for a question. A dot is an answer you haven't seen.
@@ -289,7 +289,7 @@ The list goes between the middle and the left column when a task opens or closes
 
 **The address.** Above a page, the same box shows where you are, read from the browser. The site is in ink and the rest is quiet. If it doesn't fit, the path is cut first, then the start of the site's name: its end says whose site it is. Click anywhere on it and all of it is selected, where it stands and at the same size, so you can change it or type over it. An address goes there in the same task. Words start a new one. Escape, or leaving the box, puts back where the page really is. Words you've half typed always stay. There's no room above the box, so here it grows down over the page while you type, and is one line again when you leave it.
 
-**A new task (New task on the list, or Command-T)** in a wide window with a page open brings the box back to its full size, on top of the page. The list stays on the left. Escape, Command-T again, or going to the page shrinks the box to one line and keeps the words you typed. When it's empty the address comes back. With no page open, it puts the keyboard in the box. Either way, any words left there are selected, ready to type over. New task is a quiet row above the list, level with the address and in the tasks' own columns, and doesn't scroll away. It's there whenever the list is at the side. With nothing open, and in a narrow window, "What's next?" is right there instead.
+**A new task (New task on the list, Command-N or Command-T)** in a wide window with a page open brings the box back to its full size, on top of the page. The list stays on the left. Escape, either shortcut again, or going to the page shrinks the box to one line and keeps the words you typed. When it's empty the address comes back. With no page open, it puts the keyboard in the box. Either way, any words left there are selected, ready to type over. New task is a quiet row above the list, level with the address and in the tasks' own columns, and doesn't scroll away. It's there whenever the list is at the side. With nothing open, and in a narrow window, "What's next?" is right there instead.
 
 **Suggestions** are tasks that haven't happened yet, so they're in the same list and the same columns, after your own, with no heading and no fill. They look not quite there: the words are as faint as words may be (4.5:1), and the circle is barely drawn. Your own tasks' names are in ink. Point at one, or reach it with the keyboard, and it comes up to ink. A click anywhere on the row starts it, and it stays where it is until its task is there. If there's a reason it's offered, that's on a second line, always.
 
@@ -370,7 +370,7 @@ Anything big gets a question of its own, with Allow once and Deny, and one line 
 
 If more than one is true, only the biggest shows: pays, deletes, posts, then sends. "This is next to a password or card field." is always added when it's true. Skink doesn't type into those fields itself.
 
-**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. The selected choice is marked by its fill alone, like the open task in the list. Until there is one, nothing is filled: the first only has the focus ring, for the keyboard. The heading stays in the same place from step to step.
+**Where Skink's AI runs** takes the whole window. Each choice says first where your questions go or where the AI runs, then what it needs. A small, quiet note beside the name says “Using now” for the default AI or “Signed in” for another online AI you’re signed in to. The choice being set up is marked by its fill alone, like the open task in the list. Until there is one, nothing is filled: the first only has the focus ring, for the keyboard. The heading stays in the same place from step to step.
 
 Not now and Escape both leave, and everything comes back as it was, the page included. The keyboard stays inside while it's up, and screen readers hear a dialog. It fades in and out.
 
@@ -384,7 +384,9 @@ If a sign-in fails, the question stays, or comes back, at the step where it can 
 
 Once a choice is made the list is back, with any download in it.
 
-Afterwards the corner of the list says "On this Mac", "Otari" or "ChatGPT", and pressing that changes it. The model's name belongs on the screen where you change it.
+Afterwards the AI’s name is in “What’s next?” or, with a task open, in the corner of the list. For an online AI the current choice follows the name: “Otari · Quick” or “ChatGPT · Everyday”. Press it to see the choices this account offers. With the box open, a rising wedge joins the choices, with a short upright mark at the one in use. In the corner, just the words fit. The site’s permission slider stays separate.
+
+ChatGPT starts at Everyday and can offer Quick and Deep. Otari starts at Quick and can offer Deep. Show only available choices and explain when there’s just one. Each has an example in Georgia. “Which AI is it?” gives the model’s ordinary name. “Change AI” opens the choice of service. Escape closes the picker. Changing the stop keeps the task and page and applies from the next message, including after a restart.
 
 **Memory** has a line under the tasks while it's downloading or starting, or if it failed, with Try again. Once it's working the line goes away.
 
