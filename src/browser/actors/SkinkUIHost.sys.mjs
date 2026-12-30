@@ -576,7 +576,7 @@ export function connect(window) {
     // A reload in the same visible browser still goes through the normal
     // document and target checks. Only a change of pane stops the turn.
     if (question.browser && !question.browser.skinkCovered && question.browser === panes.get(session)?.browser &&
-        question.browser === window.skinkPaneHost?.selected()) return false;
+        (question.browser === window.skinkPaneHost?.selected() || asideDocument(session, question.browser))) return false;
     pendingAgentRequests.delete(question.id);
     turn.question = null;
     void sendToAgent(JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } })).catch(console.error);
@@ -776,6 +776,9 @@ export function connect(window) {
   }
 
   function onFront(session, uri) {
+    const pane = panes.get(session);
+    if (pane?.attention && !currentAttention(pane)) clearAttention(pane);
+    if (viewing === session) stopHiddenQuestion(session);
     if (session === leaving) return;
     if (!uri && session === failing) {
       // Nobody closed a page here, so the one from before can still come back.
@@ -927,6 +930,7 @@ export function connect(window) {
         }
       },
       userActed(input) {
+        clearAttention(this);
         // SkinkAgent keeps how the page was last used; inUse() asks it.
         this.onUse?.(input);
       },
@@ -945,12 +949,16 @@ export function connect(window) {
     const host = window.skinkPaneHost;
     check(host);
     host.onFront = onFront;
+    host.attentionFor = task => task === viewing ? currentAttention(panes.get(task)) : null;
     const pane = panes.get(task) ?? createPane(task);
     pane.browser ??= host.createPane(pane);
     return pane;
   }
 
   function view(session) {
+    // A step relying solely on the person's choice to put the page aside
+    // can't finish in another task. A yes to finish after a switch is separate.
+    if (session !== viewing && panes.get(viewing)?.actingAside) stopActing(viewing);
     viewing = session;
     const host = window.skinkPaneHost;
     if (!host) return;
@@ -1120,13 +1128,21 @@ export function connect(window) {
       ? webDocument(browser) : null;
   }
 
+  // Not a general substitute for visibility: a site's own tools and saved
+  // permissions still require the page on screen. A popup breaks the match.
+  function asideDocument(session, browser) {
+    const host = window.skinkPaneHost;
+    return browser && viewing === session && browser === panes.get(session)?.browser &&
+      !browser.skinkCovered && host?.asidePage(session) === browser ? webDocument(browser) : null;
+  }
+
   // Only looks: the agent asks before it decides anything, and again before each step.
   // A task in the background may ask about its own page: the question waits, and
   // nothing is pressed until that page is in front. One behind its own popup may not.
   async function describeTargets(session, { refs }, signal) {
     const page = () => {
       const browser = panes.get(session)?.browser;
-      if (viewing === session) return visibleDocument(browser);
+      if (viewing === session) return visibleDocument(browser) ?? asideDocument(session, browser);
       return browser && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser ? webDocument(browser) : null;
     };
     const shown = page();
@@ -1154,7 +1170,8 @@ export function connect(window) {
     const page = webDocument(browser);
     const finishAfterSwitch = several && order.finishAfterSwitch === true && !!page &&
       turn?.allowedOn === page.global && !browser.skinkCovered && window.skinkPaneHost?.frontOf(session) === browser;
-    const shown = finishAfterSwitch ? page : visibleDocument(browser);
+    const aside = !finishAfterSwitch && asideDocument(session, browser);
+    const shown = finishAfterSwitch ? page : aside ?? visibleDocument(browser);
     const now = shown && documentOf(shown);
     if (!Array.isArray(actions) || actions.length !== 1 || !now || now.origin !== origin || now.document !== document) return result(false, "stale");
     const taken = inUse(session, origin);
@@ -1166,13 +1183,45 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
-    const done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, finishAfterSwitch }, signal);
+    pane.actingAside = !!aside;
+    let done;
+    try {
+      done = await askPage(shown.global, "Skink:ActStep", { step: actions[0], expect, approved: approved === true, finishAfterSwitch, aside: !!aside }, signal);
+    } finally {
+      pane.actingAside = false;
+    }
     if (!done) stopActing(session); // stopped, or out of time
     // No answer isn't a no: the step may have happened.
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
     return result(done.ok === true, done.reason);
+  }
+
+  // A cue belongs to one document, not to whatever happens to have the same
+  // site or title later. Only the host reads the address and chooses the icon.
+  function currentAttention(pane) {
+    const cue = pane?.attention;
+    if (!cue) return null;
+    const page = webDocument(pane.browser);
+    return page?.global === cue.global && page.uri.spec === cue.url && !pane.browser.skinkCovered &&
+      window.skinkPaneHost?.frontOf(pane.task) === pane.browser ? cue.info : null;
+  }
+
+  function clearAttention(pane) {
+    if (!pane?.attention) return;
+    pane.attention = null;
+    window.dispatchEvent(new window.Event("skink-attention"));
+  }
+
+  function requestAttention(pane, global, reason) {
+    const page = webDocument(pane?.browser);
+    if (!page || page.global !== global || pane.browser.skinkCovered ||
+        window.skinkPaneHost?.frontOf(pane.task) !== pane.browser) return false;
+    const info = { reason, site: page.uri.displayHostPort, origin: page.uri.prePath };
+    pane.attention = { global, url: page.uri.spec, info };
+    window.dispatchEvent(new window.Event("skink-attention"));
+    return true;
   }
 
   async function pointAt(session, args, signal) {
@@ -1184,8 +1233,9 @@ export function connect(window) {
     const pane = panes.get(session);
     // A background task can prepare a mark for when the person returns.
     // In the open task a different page in front means no mark at all.
-    const deferred = viewing !== session;
-    const { global } = (deferred ? webDocument : visibleDocument)(pane?.browser) ?? {};
+    const aside = asideDocument(session, pane?.browser);
+    const deferred = viewing !== session || !!aside;
+    const { global } = aside ?? (deferred ? webDocument : visibleDocument)(pane?.browser) ?? {};
     if (!global) return { text: "No page is open beside the chat.", isError: true };
     const busy = inUse(session);
     if (busy) return busy;
@@ -1201,6 +1251,7 @@ export function connect(window) {
       return { text: (found.error || "That passage is not on this page.") +
         (found.reason === "many" ? " Or send the same text again, with near set to the heading above it." : ""), isError: true };
     }
+    if (aside && window.skinkPaneHost?.asidePage(session) === pane.browser) requestAttention(pane, global, "passage");
     pane.pointed = deferred ? { global, quote, near, at } : null;
     if (deferred) pointAgain(pane); // it may have come into view during the check
     // Kept only if every word of it is on the page: it's shown as the page's own.
@@ -2403,6 +2454,7 @@ export function connect(window) {
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
       hasPage: params._meta.skinkHandBack === true };
+    clearAttention(panes.get(mine.session));
     turns.set(mine.session, mine);
     tellHolder();
     const { choice } = params;

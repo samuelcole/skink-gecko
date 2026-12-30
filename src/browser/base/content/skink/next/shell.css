@@ -872,6 +872,36 @@
 .tasks .edge-toggle { left: 10px; }
 .conversation .edge-toggle { right: 10px; }
 .edge-page { right: 46px; }
+
+.skink-transcript [data-testid="see-page"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  margin-inline-start: -8px;
+  border-radius: 8px;
+  color: var(--ink);
+  font: 500 15px/21px var(--sans);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  & img { flex: none; }
+  &:hover { background: var(--press); }
+}
+
+@keyframes skink-look {
+  50% { scale: 1.12; background: var(--press); color: var(--ink); }
+}
+
+:root[page-aside]:has([data-testid="see-page"]) :is(.edge-page, [data-testid="put-away"]) {
+  animation: skink-look 1.6s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+}
 .skink-edge .edge-stop { right: 84px; width: auto; }
 @media (min-width: 900px) {
   :root:is([beside], [pages]) {
