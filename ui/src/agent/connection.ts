@@ -134,7 +134,7 @@ export type SessionUpdate =
       sessionUpdate: "user_message_chunk";
       content: ChunkContent;
       /** `typed`: the person typed these words, as this window said when it sent them. */
-      _meta?: { skink?: { typed?: boolean } };
+      _meta?: { skink?: { typed?: boolean; retry?: boolean } };
     }
   | {
       sessionUpdate: "agent_message_chunk";
@@ -354,6 +354,7 @@ function hasValidSkinkMeta(meta: unknown): boolean {
     (skink.permission === undefined || isPermissionOutcome(skink.permission)) &&
     (skink.step === undefined || typeof skink.step === "string") &&
     (skink.typed === undefined || typeof skink.typed === "boolean") &&
+    (skink.retry === undefined || typeof skink.retry === "boolean") &&
     (skink.steps === undefined ||
       (Array.isArray(skink.steps) && skink.steps.every(part => isRecord(part) && typeof part.text === "string" && typeof part.status === "string"))) &&
     (skink.passage === undefined || isPassage(skink.passage)) &&
