@@ -274,6 +274,12 @@ jobs:
           path: dist
           github-token: ${{ github.token }}
           run-id: ${{ inputs.source_run || github.run_id }}
+      - name: Capture the installer welcome window
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force results | Out-Null
+          scripts/check-windows-setup-window.ps1 results/installer.png
+
       - name: Install
         id: install
         shell: pwsh
@@ -282,7 +288,6 @@ jobs:
       - name: Prepare the installed app checks
         run: |
           python -m pip install -q marionette_driver==3.8.0 psutil==5.9.8
-          mkdir results
           # The profile, chats and the rest of the app's data go in a folder with spaces and non-English letters.
           export TMPDIR="$RUNNER_TEMP\\Zoë Łuk 木 data"
           mkdir "$TMPDIR"
