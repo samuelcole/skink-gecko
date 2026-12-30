@@ -8,7 +8,7 @@
 
 export const MOVE = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
 
-const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const ROOT = document.documentElement;
 

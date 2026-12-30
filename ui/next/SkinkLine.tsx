@@ -204,9 +204,11 @@ export function Spiral({ place, runs, narrow }: {
     measure();
     draw();
     const stop = place.onMove(draw);
-    // It opens for its word.
+    // It opens for its word, and moves when the row it's in changes size. The
+    // row is there from the start, also while the conversation is hidden.
     const sized = new ResizeObserver(measure);
     sized.observe(button);
+    sized.observe(button.parentElement!);
     return () => {
       stop();
       sized.disconnect();

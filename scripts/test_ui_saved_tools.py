@@ -1,0 +1,694 @@
+"""Rendered check for running a tool Skink wrote for a site (skink.ui.siteLearning
+and skink.ui.siteAuthoring).
+
+Same app, helpers and arguments as test_ui_site_files.py. Needs
+SKINK_SCRIPTED_AGENT, skink-agent's memory-agent test build, from a commit that
+saves tools. The sites are one https server on this machine, under made-up names.
+
+- test_it_asks_then_runs_in_the_page: the question names the site, what the tool
+  does and its input; No runs nothing; Yes runs it once, with the page's own
+  variables, functions and sign-in; a second run asks again.
+- test_a_strict_site: a tool runs where the site forbids added code, as a line in
+  the browser's console does. The site's rule holds for all else, also after.
+- test_it_learns_a_site_then_uses_what_it_saved: the whole of it, with nothing
+  planted. Two visits, a tool saved, the notes shown, the tool asked about and run.
+- test_a_private_window_has_no_tools: none offered, none run, nothing saved.
+- test_off_it_offers_none: with either setting off, and none runs once the second
+  is turned off, even after a yes.
+- test_what_the_window_refuses: other code, input or document after Yes.
+- test_many_runs_on_one_page: after each batch the page releases its callbacks;
+  no tool scripts survive collection, and no callback or stopped wait continues.
+- test_what_stops_a_tool: loops, Stop, too long, a page that moves on, and what
+  goes on all the same.
+"""
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ui_site_files as site_files  # noqa: E402
+from test_ui_next import executable, take_option  # noqa: E402
+
+PAGE = """<!doctype html><title>Shop</title><p id=out>Lantern shop.</p><iframe src=/inner></iframe><script nonce=own>
+const stock = {lamp: 4}; var ticks = 0, late = 0;
+function reserve(what, count) { stock[what] -= count; document.getElementById("out").textContent = `${stock[what]} ${what} left`; return stock[what]; }
+</script>"""
+CODE = """const left = reserve(input.what, input.count);
+const reply = await fetch("/seen");
+return {left, visitor: await reply.text(), privileged: typeof ChromeUtils + typeof Components?.classes};"""
+
+
+def tool(**more):
+    return {"name": "reserve_item", "description": "Reserves an item in the shop.", "code": CODE, "readsOnly": False, "destructive": False,
+            "inputSchema": {"type": "object", "properties": {"what": {"type": "string"}, "count": {"type": "integer"}}}, **more}
+
+
+class Sites(site_files.Sites):
+    def do_GET(self):
+        name = self.headers["Host"].split(".")[0]
+        if self.path == "/seen":
+            return self.answer(200, self.headers.get("cookie", "nobody"))
+        if name == "short": # an address that leads there, so nobody says the site's name
+            return self.answer(302, Location="https://missing.example/shelf")
+        if self.path == "/slow":
+            time.sleep(2)
+            return self.answer(200, "slow")
+        if self.path == "/inner":
+            return self.answer(200, "<!doctype html><p>inner", "text/html")
+        if self.path in ("/", "/shelf"):
+            rule = {"missing": "default-src 'none'; script-src 'nonce-own'; connect-src 'self'", "page": "require-trusted-types-for 'script'"}.get(name)
+            return self.answer(200, PAGE, "text/html", **{"Set-Cookie": "visitor=seen; Secure; Path=/"},
+                               **({"Content-Security-Policy": rule} if rule else {}))
+        return self.answer(404)
+
+
+class UISavedTools(site_files.UISiteFiles):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(site_files.mock.patch.object(site_files, "Sites", Sites))
+
+    def start(self, on=True, authors=True, several=False):
+        return super().start(on, several=several, authors=authors)
+
+    def plant(self, name="plain", **more):
+        origin = f"https://{name}.example"
+        folder = self.data_root / "service/native/site-guides"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"https-{name}.example.tools").write_text(json.dumps(
+            {"version": 1, "site": origin, "tools": [tool(revision="r1", **more)]}))
+
+    def kept(self, name="plain"):
+        return json.loads((self.data_root / f"service/native/site-guides/https-{name}.example.tools").read_text())["tools"][0]
+
+    def ask(self, m, name="plain", times=1):
+        url = f"https://{name}.example/"
+        self.run_item(m, f"TELL me about {url} CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url))] + [
+            dict(name=f"pages__{name}_example_page__reserve_item", arguments=dict(what="lamp", count=1))] * times))
+
+    def question(self, m):
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", timeout=30)
+        return m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+
+    def answer(self, m, yes):
+        self.real_click(m, f"[data-testid=permission-{'allow' if yes else 'deny'}]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-allow]:not(:disabled)')"), "the answer to be taken")
+
+    def said(self, m):
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=task-status]')?.dataset.status === 'idle' &&
+              !document.querySelector('[data-testid=conversation]')?.innerText.includes('Starting…');
+        """), "the end", timeout=40)
+        return m.execute_script("return document.querySelector('[data-testid=conversation]').innerText")
+
+    def run_tool(self, m, code, input=None, origin="https://plain.example", may=True, stop_after=None):
+        return m.execute_async_script("""
+            const [code, input, origin, may, stopAfter, done] = arguments;
+            const stop = new AbortController();
+            if (stopAfter !== null) setTimeout(() => stop.abort(), stopAfter);
+            const began = Date.now();
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage")
+              .runTool({origin, code, input}, stop.signal, () => may)
+              .then(r => done({...r, ms: Date.now() - began}), e => done({threw: String(e)}));
+        """, [code, input or {}, origin, may, stop_after], script_timeout=40000)
+
+    def shown(self, m, name="plain"):
+        return self.run_tool(m, "return {ticks, late, stock: stock.lamp}", origin=f"https://{name}.example")
+
+    def page_script(self, m, code):
+        """As the page's own script, with no tool or debugger near it."""
+        m.execute_async_script("""
+            const [code, done] = arguments;
+            window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            const b = window.skinkPaneHost.selected();
+            b.messageManager.loadFrameScript("data:,(" + encodeURIComponent(`function () {
+              content.document.head.append(Object.assign(content.document.createElement("script"), {textContent: ${JSON.stringify(code)}}));
+              sendAsyncMessage("check:ran", null); }`) + ")()", false);
+            b.messageManager.addMessageListener("check:ran", function ran() { b.messageManager.removeMessageListener("check:ran", ran); done(); });
+        """, [code], script_timeout=20000)
+
+    def frame_moved(self, m):
+        """The page's frame shows the other site's page, in a process of its own."""
+        got = m.execute_script("""
+            const top = window.skinkPaneHost.selected().browsingContext, frame = top.children[0].currentWindowGlobal;
+            return [frame.documentURI.spec, frame.osPid !== top.currentWindowGlobal.osPid];""")
+        self.assertEqual(got, ["https://away.example/inner", True])
+
+    def wait_took(self, m):
+        took = lambda: m.execute_async_script("""
+            const done = arguments[0], b = window.skinkPaneHost.selected();
+            b.messageManager.addMessageListener("check:took", function took({data}) { b.messageManager.removeMessageListener("check:took", took); done(data); });
+            b.messageManager.loadFrameScript("data:,sendAsyncMessage('check:took', content.wrappedJSObject.took || 0)", false);
+        """, script_timeout=20000)
+        self.wait(took, "the page's work", timeout=60)
+        return took()
+
+    def test_it_asks_then_runs_in_the_page(self):
+        m = self.start()
+        self.plant()
+        self.ask(m, times=2)
+        asked = self.question(m)
+        print(asked)
+        self.screenshot(m, f"{self._testMethodName}-asks")
+        self.assertIn("Skink wants to use a tool it made on plain.example: Reserves an item in the shop.", " ".join(asked.split()))
+        self.assertIn("lamp", asked)
+        code = lambda: m.execute_script("const d = document.querySelector('[data-testid=tool-code]'); return [d.open, d.querySelector('pre').checkVisibility(), d.querySelector('pre').textContent]")
+        self.assertEqual(code(), [False, False, CODE], "closed at first")
+        self.real_click(m, "[data-testid=tool-code] summary")
+        self.assertEqual(code(), [True, True, CODE])
+        self.screenshot(m, f"{self._testMethodName}-code")
+        self.assertEqual(self.shown(m)["text"], '{"ticks":0,"late":0,"stock":4}', "nothing before the yes")
+        self.answer(m, True)
+        self.question(m)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 3, "one yes is one run")
+        self.answer(m, True)
+        said = self.said(m)
+        print(said[-600:])
+        self.assertIn('"left":2', said)
+        self.assertIn("visitor=seen", said)
+        self.assertIn("undefinedundefined", said)
+        self.assertFalse(self.kept().get("failures"))
+
+        self.ask(m)
+        self.question(m)
+        self.answer(m, False)
+        self.said(m)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4, "a new page, and No ran nothing")
+
+    def test_a_failing_tool_is_counted(self):
+        m = self.start()
+        self.plant(code="throw new Error('no such shelf');")
+        self.ask(m)
+        self.question(m)
+        self.answer(m, True)
+        self.assertIn("The tool failed: no such shelf", self.said(m))
+        self.assertEqual(self.kept()["failures"], 1)
+
+    def test_a_strict_site(self):
+        m = self.start()
+        blocked = {
+            "eval": "return eval('1')", "new Function": "return new Function('return 1')()",
+            "a script tag": """window.added = 0; const s = document.createElement("script"); s.text = "added = 1"; document.head.append(s);
+                await new Promise(r => setTimeout(r, 100)); if (!window.added) throw new Error("blocked"); return 1""",
+            "text for a timer": """window.added = 0; try { setTimeout("added = 1", 1); } catch {}
+                await new Promise(r => setTimeout(r, 100)); if (!window.added) throw new Error("blocked"); return 1""",
+        }
+        for name in ("missing", "page"):
+            with self.subTest(name):
+                origin = f"https://{name}.example"
+                run = lambda code, **k: self.run_tool(m, code, origin=origin, **k)
+                self.plant(name)
+                self.ask(m, name)
+                self.question(m)
+                self.answer(m, True)
+                said = self.said(m)
+                self.assertIn('"left":3', said)
+                self.assertIn("visitor=seen", said)
+                self.assertIn("undefinedundefined", said)
+                # The rule holds for what the tool adds, and once it's done.
+                for what, code in blocked.items():
+                    got = run(code)
+                    print(name, what, got)
+                    self.assertIn("error", got, what)
+                # Only a rule on where pages may send things stops this one.
+                away = run("try { await fetch('https://plain.example/seen', {mode: 'no-cors'}); return 'sent' } catch { return 'blocked' }")
+                self.assertEqual(away["text"], '"blocked"' if name == "missing" else '"sent"')
+                scripts = run("return document.scripts.length")["text"]
+                self.assertEqual(run("return document.scripts.length")["text"], scripts, "nothing is added to the page")
+                for wait in ("", "await new Promise(r => setTimeout(r, 50)); "):
+                    got = run(wait + "for (;;) ticks++;")
+                    self.assertIn("too long", got["error"])
+                    self.assertLess(got["ms"], 3000)
+                    before = run("return ticks")["text"]
+                    time.sleep(0.5)
+                    self.assertEqual(run("return ticks")["text"], before, "it went on")
+                self.assertEqual(run("late = 0; await fetch('/slow'); late = 1; return 1", stop_after=500)["error"], "Stopped")
+                time.sleep(3)
+                self.assertEqual(run("return late")["text"], "0", "its next step ran after Stop")
+
+    def test_it_learns_a_site_then_uses_what_it_saved(self):
+        """The stand-in AI saves a tool when it's asked, after the second visit."""
+        m = self.start()
+        folder = self.data_root / "service/native/site-guides"
+        notes = "saved notes on how https://missing.example works"
+        def visit(*more):
+            self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/")), dict(name="pages__webpane_read", arguments={}), *more]))
+        visit()
+        first = self.said(m)
+        self.assertNotIn(notes, first)
+        self.assertFalse(list(folder.glob("*.tools")))
+        visit()
+        self.said(m)
+        # It's written after the task has ended.
+        self.wait(lambda: list(folder.glob("*.tools")), "the saved tool", timeout=20)
+        self.screenshot(m, f"{self._testMethodName}-saved")
+        # What the visits taught is shown to the AI when it opens the site.
+        self.run_item(m, "TELL me about it CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://short.example/"))]))
+        self.assertIn(notes, self.said(m))
+        self.assertIn("reserve(input.what", self.kept("missing")["code"])
+        visit(dict(name="pages__missing_example_page__reserve_item", arguments=dict(what="lamp", count=1)))
+        self.assertIn("Reserves an item in the shop.", " ".join(self.question(m).split()))
+        self.assertEqual(json.loads(self.shown(m, "missing")["text"])["stock"], 4, "nothing ran before the yes")
+        self.answer(m, True)
+        third = self.said(m)
+        self.assertIn('"left":3', third)
+        self.assertIn("visitor=seen", third)
+        self.assertEqual(json.loads(self.shown(m, "missing")["text"])["stock"], 3, "it ran once")
+        print(sorted(p.name for p in folder.iterdir()), third[-400:])
+
+    def test_a_private_window_has_no_tools(self):
+        m = self.start()
+        self.plant()
+        folder = self.data_root / "service/native/site-guides"
+        files = lambda: {p.name: p.read_bytes() for p in folder.iterdir()}
+        def direct():
+            """The window's own answer to a call, whatever the agent does."""
+            return m.execute_async_script("""
+                const [saved, done] = arguments;
+                ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRegistry(
+                  "plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
+                  .then(done, e => done({threw: String(e)}));
+            """, [dict(tool(revision="r1"), origin="https://plain.example")])
+        runs = lambda: m.execute_script("""
+            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRuns()""")
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => {
+              SkinkPagesServer.lastRegistry = registry;
+              SkinkPagesServer.lastRuns = rest.at(-1);
+              return bind.call(SkinkPagesServer, registry, ...rest);
+            };""")
+        self.ask(m)
+        self.question(m)
+        self.answer(m, False)
+        self.said(m)
+        self.assertEqual(direct()["text"], "Nobody was asked about this tool.", "the control: an ordinary window gets as far as the question")
+        self.assertIs(runs(), True)
+        self.go_private(m)
+        before = files()
+        for _ in range(2): # twice, as it takes to save something
+            self.ask(m)
+            # The new row can still say idle while its first reply is starting.
+            self.wait(lambda: m.execute_script("""
+                return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened plain.example');
+            """), "the private page to open", timeout=30)
+            said = self.said(m)
+            self.assertIn("Opened plain.example", said)
+            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+        self.assertNotIn('"left"', said)
+        self.assertTrue(direct()["isError"])
+        self.assertIs(runs(), False)
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+        self.assertEqual(files(), before)
+
+    def off_offers_none(self, **settings):
+        m = self.start(**settings)
+        self.plant()
+        self.ask(m)
+        said = self.said(m)
+        self.assertIn("Opened plain.example", said)
+        self.assertNotIn('"left"', said)
+        self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+
+    def test_off_it_offers_none(self):
+        self.off_offers_none(on=False)
+
+    def test_learning_alone_offers_none(self):
+        self.off_offers_none(authors=False)
+
+    def test_a_saved_tool_can_run_alone_with_several_tasks_on(self):
+        m = self.start(several=True)
+        self.plant()
+        self.ask(m)
+        self.question(m)
+        self.answer(m, True)
+        self.assertIn('"left":3', self.said(m))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 3)
+
+    def test_another_task_retires_a_saved_tool(self):
+        """Hold the question, the call after Yes, then the actor's last check.
+        The second task starts and stops before each hold is released."""
+        m = self.start(several=True)
+        self.plant()
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule('resource:///actors/SkinkPagesServer.sys.mjs');
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, frame, page, used, file, offers) => {
+              const held = async (name, args, binding, ...more) => {
+                if (binding.kind === 'saved' && window.holdAt === 'call') {
+                  await new Promise(resolve => { window.releaseCall = resolve; });
+                }
+                return registry(name, args, binding, ...more);
+              };
+              if (!window.firstOffers) window.firstOffers = offers;
+              return bind.call(SkinkPagesServer, held, frame, page, used, file, offers);
+            };
+        """)
+        for stage in ("question", "call", "actor"):
+            with self.subTest(stage):
+                m.execute_script("window.holdAt = arguments[0]; window.firstOffers = window.releaseCall = null", [stage])
+                self.ask(m)
+                self.question(m)
+                self.assertTrue(m.execute_script("return window.firstOffers()"))
+                if stage == "actor":
+                    m.execute_script("""
+                        const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage');
+                        const run = actor.runTool.bind(actor);
+                        actor.runTool = async (...args) => {
+                          actor.runTool = run; // don't hold the stock check as well
+                          await new Promise(resolve => { window.releaseCall = resolve; });
+                          return run(...args);
+                        };
+                    """)
+                if stage != "question":
+                    self.answer(m, True)
+                    self.wait(lambda: m.execute_script("return !!window.releaseCall"), stage)
+                title = f"second task during {stage} WAIT FOR STOP"
+                self.add_item(m, title)
+                # A question can give up the local model, so the other task
+                # may already be running rather than waiting in line.
+                self.wait(lambda: m.execute_script("return window.firstOffers() === false"), "offer withdrawn")
+                m.execute_script("""
+                    [...document.querySelectorAll('[data-testid=item]')]
+                      .find(row => row.querySelector('[data-testid=item-open]')?.textContent === arguments[0])
+                      .querySelector('[data-testid=item-stop]').click();
+                """, [title])
+                self.wait(lambda: any(row["name"] == title and row["status"] == "Stopped."
+                                      for row in self.rows(m)), "second task stopped")
+                self.assertFalse(m.execute_script("return window.firstOffers()"))
+                if stage == "question":
+                    self.answer(m, True)
+                else:
+                    m.execute_script("window.releaseCall()")
+                self.assertNotIn('"left"', self.said(m))
+                self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+
+    def test_turning_it_off_stops_the_next_run(self):
+        m = self.start()
+        self.plant()
+        self.ask(m)
+        self.question(m)
+        m.execute_script("Services.prefs.setBoolPref('skink.ui.siteAuthoring', false)")
+        self.answer(m, True)
+        self.assertNotIn('"left"', self.said(m))
+        self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
+
+    def test_what_the_window_refuses(self):
+        m = self.start()
+        self.plant()
+        # The pages server gets the call only after Yes. Change it there, or
+        # hold it until the same site has loaded a different document.
+        m.execute_script("""
+            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+            const bind = SkinkPagesServer.bindRegistry;
+            SkinkPagesServer.bindRegistry = (registry, ...rest) => bind.call(SkinkPagesServer, async (name, args, binding, ...more) => {
+              if (binding.kind === "saved" && Services.prefs.getStringPref("test.swap", "")) {
+                const swap = Services.prefs.getStringPref("test.swap");
+                if (swap === "page") {
+                  Services.prefs.setBoolPref("test.waiting", true);
+                  await new Promise(resolve => {
+                    const resume = () => {
+                      Services.prefs.removeObserver("test.waiting", resume);
+                      resolve();
+                    };
+                    Services.prefs.addObserver("test.waiting", resume);
+                  });
+                }
+                if (swap === "code") binding = {...binding, saved: {...binding.saved, code: "return reserve('lamp', 3)"}};
+                if (swap === "input") args = {...args, count: 3};
+              }
+              return registry(name, args, binding, ...more);
+            }, ...rest);""")
+        for swap in ("code", "input", "page", ""):
+            with self.subTest(swap or "the control"):
+                m.execute_script("Services.prefs.setStringPref('test.swap', arguments[0])", [swap])
+                self.ask(m)
+                self.question(m)
+                self.answer(m, True)
+                if swap == "page":
+                    self.wait(lambda: m.execute_script("return Services.prefs.getBoolPref('test.waiting', false)"), "approved call")
+                    self.move(m, "location.href = '/shelf'", "/shelf")
+                    m.execute_script("Services.prefs.setBoolPref('test.waiting', false)")
+                said = self.said(m)
+                reason = "The page changed before this tool ran." if swap == "page" else "Nobody was asked about this tool."
+                self.assertEqual(reason in said, bool(swap), said[-300:])
+                self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4 if swap else 3)
+
+    def move(self, m, action, path):
+        self.page_script(m, action)
+        self.wait(lambda: m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            return b.currentURI.spec === 'https://plain.example' + arguments[0] && !b.webProgress.isLoadingDocument;
+        """, [path]), path)
+
+    def tool_scripts(self, m):
+        # Count live compiled scripts, not process RSS. Only inspect after collection;
+        # the measuring debugger must not keep any scripts alive between batches.
+        return m.execute_async_script("""
+            const done = arguments[0], b = window.skinkPaneHost.selected();
+            b.messageManager.addMessageListener('check:scripts', function got({data}) {
+              b.messageManager.removeMessageListener('check:scripts', got);
+              done(data);
+            });
+            b.messageManager.loadFrameScript('data:,' + encodeURIComponent(`(() => {
+              Cu.forceGC(); Cu.forceCC(); Cu.forceGC();
+              const scope = Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal());
+              ChromeUtils.importESModule('moz-src:///devtools/platform/jsdebugger.sys.mjs').addDebuggerToGlobal(scope);
+              const dbg = new scope.Debugger();
+              dbg.addDebuggee(content);
+              const scripts = dbg.findScripts({url: 'skink-saved-tool.js'});
+              dbg.removeAllDebuggees();
+              sendAsyncMessage('check:scripts', scripts.length);
+            })()`), false);
+        """, script_timeout=20000)
+
+    def test_many_runs_on_one_page(self):
+        m = self.start()
+        self.open_site(m, 'plain')
+        self.assertEqual(self.tool_scripts(m), 0)
+        code = '''ticks++;
+            addEventListener('release', () => late++, {once:true});
+            if (input.kind === 1) throw Error('expected');
+            if (input.kind === 2) {
+              await new Promise(resolve => addEventListener('release', resolve, {once:true}));
+              late++;
+            }
+            return ticks;'''
+        for batch in range(4):
+            for n in range(30):
+                kind = n % 3
+                result = self.run_tool(m, code, {'kind': kind}, stop_after=100 if kind == 2 else None)
+                if kind == 0:
+                    self.assertEqual(result['text'], str(batch * 30 + n + 1))
+                elif kind == 1:
+                    self.assertIn('expected', result['error'])
+                else:
+                    self.assertEqual(result['error'], 'Stopped')
+            held = self.tool_scripts(m)
+            # A positive control: the page itself still holds 30 callbacks.
+            self.assertGreaterEqual(held, 30)
+            self.page_script(m, "dispatchEvent(new Event('release'))")
+            now = json.loads(self.shown(m)['text'])
+            self.assertEqual((now['ticks'], now['late']), ((batch + 1) * 30, 0))
+            left = self.tool_scripts(m)
+            print('batch', batch + 1, 'scripts before and after release:', held, left)
+            self.assertEqual(left, 0)
+        # Require Back to restore the same document, with callbacks pending.
+        # A reload would have no callbacks to stop.
+        for kind in range(3):
+            self.run_tool(m, code, {'kind': kind}, stop_after=100 if kind == 2 else None)
+        self.assertEqual(json.loads(self.shown(m)['text'])['ticks'], 123)
+        self.move(m, "location.href = '/shelf'", '/shelf')
+        self.move(m, 'history.back()', '/')
+        self.page_script(m, "dispatchEvent(new Event('release'))")
+        now = json.loads(self.shown(m)['text'])
+        print('ticks after Back:', now['ticks'])
+        self.assertEqual(now['ticks'], 123)
+        self.assertEqual(now['late'], 0)
+        self.assertEqual(self.tool_scripts(m), 0)
+
+    def test_what_stops_a_tool(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        run = lambda *a, **k: self.run_tool(m, *a, **k)
+        now = lambda: json.loads(self.shown(m)["text"])
+
+        self.assertEqual(run("return input.a + 1", {"a": 1})["text"], "2")
+        self.assertIn("changed before", run("ticks = 9", origin="https://other.example")["error"])
+        self.assertEqual(run("ticks = 9", may=False)["error"], "Stopped")
+        self.assertEqual(now()["ticks"], 0)
+
+        for name, code in {
+            "a loop": "for (;;) ticks++;",
+            "a loop after a wait": "await new Promise(r => setTimeout(r, 50)); for (;;) ticks++;",
+            "a loop in a callback": "[1].forEach(() => { for (;;) ticks++; });",
+            "a loop in the page's own function": "window.spin = new Function('for (;;) ticks++'); await null; spin();",
+            "a loop that waits for nothing": "while (!window.never) { ticks++; await null; }",
+            "a loop of the page's that waits for nothing": "window.spin = new Function('return (async () => { for (;;) { ticks++; await null; } })()'); await spin();",
+            "a loop it tries to go on from": "try { for (;;) ticks++; } finally { late = 99; for (;;) ticks++; }",
+        }.items():
+            with self.subTest(name):
+                got = run(code)
+                print(name, got)
+                self.assertIn("too long", got["error"])
+                self.assertIs(got["fault"], True)
+                self.assertLess(got["ms"], 3000)
+                before = now()
+                time.sleep(0.5)
+                self.assertEqual(now(), before, "it went on")
+                self.assertEqual(before["late"], 0)
+
+        # The page's own work isn't the tool's, even in the same go.
+        self.run_tool(m, """document.head.append(Object.assign(document.createElement("script"), {textContent: `
+            window.busy = () => { const began = performance.now(); while (performance.now() - began < 400); ticks = 1000; };
+            window.later = () => new Promise(done => setTimeout(() => { done(); Promise.resolve().then(busy); }, 20));`})); return 1""")
+        for name, code in {"then a wait": "await later(); await new Promise(r => setTimeout(r, 10)); return ticks",
+                           "then more of its own": "await later(); await null; await null; return ticks"}.items():
+            with self.subTest(name):
+                self.assertEqual(run("ticks = 0; " + code).get("text"), "1000")
+
+        # Once it has answered, that's all it does.
+        for name, code in {
+            "a timer": "setInterval(() => { late++; fetch('/late'); }, 50); return 1",
+            "work it didn't wait for": "(async () => { for (;;) { await new Promise(r => setTimeout(r, 50)); late++; } })(); return 1",
+            "a listener": "document.addEventListener('ping', () => { late++; }); setTimeout('document.dispatchEvent(new Event(\\'ping\\'))', 100); return 1",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(run(code)["text"], "1")
+                time.sleep(0.5)
+                self.assertEqual(now()["late"], 0, "it went on")
+        # The site's own code that calls into it isn't broken off.
+        self.assertEqual(run("window.mine = () => { late = 5; return 1; }; return 1")["text"], "1")
+        self.assertEqual(run("const f = new Function('mine(); return 7'); return f()")["text"], "7")
+        self.assertEqual(now()["late"], 0)
+
+        # Nor does it leave the page slower than it was.
+        with self.subTest("the page's speed after a run"):
+            self.open_site(m, "plain")
+            speed = """window.work ??= new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); let n = 0; for (let i = 0; i < 3e7; i++) n = (n * 31 + i) | 0;
+                best = Math.min(best, performance.now() - began); } return best`);
+              window.speed ??= new Function(`setTimeout(() => { window.took = work(); }, 50)`);"""
+            self.page_script(m, speed + "window.speed()")
+            fresh = self.wait_took(m)
+            self.assertEqual(run("return 1")["text"], "1")
+            self.page_script(m, "window.took = 0; window.speed()")
+            after = self.wait_took(m)
+            print("the page's work, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 3 * fresh + 5)
+        with self.subTest("the page's WebAssembly after a run"):
+            self.open_site(m, "plain")
+            speed = """window.wasm = new Function(`setTimeout(() => {
+                const {w} = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,7,5,1,1,119,0,0,
+                  10,30,1,28,1,1,127,3,64,32,1,65,31,108,32,0,106,33,1,32,0,65,1,107,34,0,13,0,11,32,1,11]))).exports;
+                let best = 1e9; for (let k = 0; k < 8; k++) { const began = performance.now(); w(5e7); best = Math.min(best, performance.now() - began); }
+                window.took = best; }, 50)`); window.took = 0; window.wasm()"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertEqual(run("return 1")["text"], "1")
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's WebAssembly, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 1.5 * fresh + 5)
+        with self.subTest("the page's errors after code that can't be read"):
+            self.open_site(m, "plain")
+            speed = """window.took = 0; setTimeout(new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); for (let i = 0; i < 2e5; i++) { try { throw i; } catch {} }
+                best = Math.min(best, performance.now() - began); } window.took = best + 0.01;`), 50)"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertIn("couldn't be read", run("return (")["error"])
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's errors, ms: fresh", fresh, "after code that can't be read", after)
+            self.assertLess(after, 1.5 * fresh + 5)
+        with self.subTest("the page's speed after a frame moved to another site"):
+            self.open_site(m, "plain")
+            speed = """window.work = new Function(`let best = 1e9; for (let k = 0; k < 6; k++) {
+                const began = performance.now(); let n = 0; for (let i = 0; i < 3e7; i++) n = (n * 31 + i) | 0;
+                best = Math.min(best, performance.now() - began); } return best`);
+              window.took = 0; setTimeout(() => { window.took = work(); }, 50)"""
+            self.page_script(m, speed)
+            fresh = self.wait_took(m)
+            self.assertEqual(run("const f = document.querySelector('iframe'); await new Promise(r => { f.addEventListener('load', r, {once: true}); f.src = 'https://away.example/inner'; }); setTimeout(() => { late = 7; }, 50); return 1")["text"], "1")
+            self.frame_moved(m)
+            self.page_script(m, speed)
+            after = self.wait_took(m)
+            print("the page's work, a frame moved, ms: fresh", fresh, "after a run", after)
+            self.assertLess(after, 3 * fresh + 5)
+            self.assertEqual(now()["late"], 0, "it went on")
+        with self.subTest("beside a frame of another site"):
+            self.frame_moved(m)
+            got = run("return 1")
+            print("beside a frame of another site", got)
+            self.assertEqual(got.get("text"), "1")
+        self.open_site(m, "plain")
+        with self.subTest("the page's own function it started"):
+            self.page_script(m, """window.slow = new Function(`return (async () => { await new Promise(r => setTimeout(r, 600));
+                const began = performance.now(); let n = 0; for (let i = 0; i < 2e6; i++) n = (n * 31 + i) | 0; window.took = performance.now() - began; })()`); window.took = 0; window.slow()""")
+            alone = self.wait_took(m)
+            self.page_script(m, "window.took = 0")
+            self.assertEqual(run("slow(); return 1")["text"], "1")
+            started = self.wait_took(m)
+            print("a function of the page's, ms: alone", alone, "started by a tool", started)
+            self.assertLess(started, 5 * alone + 20)
+
+        for name, code in {
+            "bad code": "return (", "an error": "null.x", "too long an answer": "return 'x'.repeat(9000)", "no JSON": "return 1n",
+        }.items():
+            with self.subTest(name):
+                got = run(code)
+                print(name, got)
+                self.assertIs(got.get("fault"), True)
+
+        # Work that's heavy but fine.
+        heavy = run("let n = 0; for (let i = 0; i < 20000; i++) n += i % 7; return n")
+        print("20,000 turns of a loop", heavy)
+
+        with self.subTest("Stop, while it waits"):
+            got = run("late = 0; await fetch('/slow'); late = 1; return 1", stop_after=500)
+            print(got)
+            self.assertEqual(got["error"], "Stopped")
+            time.sleep(3)
+            self.assertEqual(now()["late"], 0, "its next step ran after Stop")
+        with self.subTest("Stop, with its own timer set"):
+            run("late = 0; setTimeout(() => { late = 1; }, 1500); await fetch('/slow'); return 1", stop_after=500)
+            time.sleep(2)
+            self.assertEqual(now()["late"], 0, "its own timer ran after Stop")
+        with self.subTest("Stop doesn't reach work given to the page"):
+            run("late = 0; setTimeout('late = 1', 1500); await fetch('/slow'); return 1", stop_after=500)
+            time.sleep(2)
+            self.assertEqual(now()["late"], 1, "known: this goes on. If it doesn't, the README is out of date")
+        with self.subTest("a time limit"):
+            got = run("late = 0; await new Promise(r => setTimeout(r, 21000)); late = 1; return 1")
+            print(got)
+            self.assertIn("didn't finish in 20 seconds", got["error"])
+            time.sleep(2)
+            self.assertEqual(now()["late"], 0)
+        with self.subTest("the page works after all that"):
+            self.assertEqual(run("return reserve('lamp', 1)")["text"], "3")
+        with self.subTest("a page that moves on"):
+            got = run("location.href = '/inner'; await new Promise(() => {})")
+            print(got)
+            self.assertIn("page changed while the tool ran", got["error"])
+            self.assertNotIn("fault", got)
+
+
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite(UISavedTools(name) for name in loader.getTestCaseNames(UISavedTools) if name in UISavedTools.__dict__)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(f"usage: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    UISavedTools.app_src = Path(sys.argv[1])
+    if not executable(UISavedTools.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app, or the Linux app folder")
+    output, rest = take_option(sys.argv[2:], "--output")
+    UISavedTools.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    UISavedTools.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_ui_saved_tools", *rest], verbosity=2)

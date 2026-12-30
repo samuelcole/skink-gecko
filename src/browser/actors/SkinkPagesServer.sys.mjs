@@ -225,10 +225,13 @@ async function handle(method, path, headers, body) {
       binding.unlisted = null;
       binding.listed = new Map(binding.tools.map(t => [t.name, t.binding]));
       const openPage = binding.openPage?.();
+      // Whether this window runs tools Skink wrote on the page on show.
+      const savedTools = binding.savedTools?.() === true;
       return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
-      })), ...(openPage?.host && { _meta: { skink: { openPage } } }) });
+      })), ...((openPage?.host || savedTools) &&
+        { _meta: { skink: { ...(openPage?.host && { openPage }), ...(savedTools && { savedTools }) } } }) });
     }
     case "tools/call": {
       const key = `${token}:${msg.id}`;
@@ -236,7 +239,6 @@ async function handle(method, path, headers, body) {
       inflight.set(key, controller);
       try {
         const name = msg.params?.name;
-        const document = binding.listed.get(name);
         const proposed = msg.params?._meta?.skink?.expectedEffect;
         const expected = proposed === "mediaStart" ? "mediaStarted" :
           typeof proposed === "string" && /^e[0-9]{1,10}$/.test(proposed) ? proposed : null;
@@ -247,6 +249,11 @@ async function handle(method, path, headers, body) {
           if (expected && value === expected) observedEffect = value;
           playbackStarted = typeof playback === "boolean" ? playback : null;
         };
+        // A tool Skink wrote comes with its code, and is never listed here. A
+        // tool of the site's own by that name wins.
+        const saved = msg.params._meta?.skink?.savedTool;
+        const listed = binding.listed.get(name);
+        const document = saved ? !listed && { kind: "saved", saved } : listed;
         const result = document ? await binding.registry(name, msg.params.arguments ?? {}, document, controller.signal,
           msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
@@ -282,12 +289,12 @@ async function handle(method, path, headers, body) {
 
 export const SkinkPagesServer = {
   // A chat can open its first pane before there is a tab to bind.
-  bindRegistry(registry, frame, openPage, pageUsed, siteFile) {
+  bindRegistry(registry, frame, openPage, pageUsed, siteFile, savedTools) {
     startServer();
     const token = Services.uuid.generateUUID().toString().slice(1, -1);
     const binding = {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      registry, frame, openPage, pageUsed, siteFile, tools: [], listed: new Map(), streams: new Set(),
+      registry, frame, openPage, pageUsed, siteFile, savedTools, tools: [], listed: new Map(), streams: new Set(),
       cleanup() {
         for (const stream of this.streams) {
           try { stream.close(); } catch { /* client already disconnected */ }

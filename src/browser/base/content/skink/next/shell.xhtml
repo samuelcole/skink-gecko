@@ -83,6 +83,14 @@
     <html:link rel="localization" href="browser/identityCredentialNotification.ftl"/>
     <html:link rel="localization" href="browser/firefoxRelay.ftl"/>
   </linkset>
+  <html:link rel="stylesheet" href="chrome://browser/skin/tabbrowser/fullscreen-and-pointerlock.css"/>
+#include ../../fullscreen-and-pointerlock.inc.xhtml
+  <!-- FullScreen.toggle updates Firefox's menu and toolbar controls. -->
+  <box hidden="true">
+    <command id="View:FullScreen"/>
+    <menuitem id="enterFullScreenItem"/><menuitem id="exitFullScreenItem"/>
+    <box id="fullscr-toggler"/>
+  </box>
   <!-- Firefox's password prompts look this icon up. -->
   <box hidden="true"><box id="password-notification-icon"/></box>
   <popupset id="mainPopupSet">

@@ -17,12 +17,78 @@ const lazy = {};
 if (globalThis.ChromeUtils) {
   ChromeUtils.defineESModuleGetters(lazy, {
     ActorManagerParent: "resource://gre/modules/ActorManagerParent.sys.mjs",
+    PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
     clearTimeout: "resource://gre/modules/Timer.sys.mjs",
     setTimeout: "resource://gre/modules/Timer.sys.mjs",
   });
 }
 
 const ANSWER_MS = 30000;
+
+// One visit in the selected pane, across documents. Unlike a search guide,
+// this is personal: only the memory observer supplies these actions. Never
+// wait for a model, and never let a timer save after permission was revoked.
+export function browsingVisits(save, clock = lazy) {
+  let current = null;
+  const clean = text => typeof text === "string" ? text.replace(/\s+/gu, " ").trim() : "";
+
+  function discard() {
+    if (current) clock.clearTimeout(current.timer);
+    current = null;
+  }
+
+  function finish() {
+    if (!current) return;
+    const { origin, generation, chatId, at, title, search, opened } = current;
+    discard();
+    const host = new URL(origin).host;
+    const site = title ? `${title} (${host})` : host;
+    const links = opened.map(name => `“${name}”`).join(" and ");
+    const text = search
+      ? `Searched ${site} for “${search}”${links ? ` and opened ${links}` : ""}.`
+      : `Opened ${links} on ${site}.`;
+    save({ origin, generation, chatId, at, text });
+  }
+
+  function leave(page) {
+    if (!current) return;
+    if (page && page.generation !== current.generation) discard();
+    else if (page?.pane !== current.pane || page.origin !== current.origin || page.pane.task !== current.chatId) finish();
+  }
+
+  function record(page, action) {
+    leave(page);
+    const { origin, generation, pane } = page;
+    const search = clean(action.search), opened = clean(action.opened), title = clean(action.title);
+    if (!pane.task || typeof generation !== "string" || (!search && !opened) || search.length > 200 || opened.length > 120) return;
+    if (search) finish();
+    if (!current) {
+      current = { origin, generation, pane, chatId: pane.task, at: new Date().toISOString(),
+        title: title.length <= 120 ? title : "", search, opened: [] };
+    } else {
+      clock.clearTimeout(current.timer);
+    }
+    if (opened && current.opened.length < 2 && !current.opened.includes(opened)) current.opened.push(opened);
+    const timer = clock.setTimeout(() => {
+      if (current?.timer === timer) finish();
+    }, 15000);
+    current.timer = timer;
+  }
+
+  function stay({origin, generation, pane, chatId, entered}, address, pageTitle) {
+    if (!chatId || pane.task !== chatId || typeof generation !== "string") return;
+    // Preserve the date on the person's clock, including when UTC is a day away.
+    const offset = -entered.getTimezoneOffset();
+    const local = new Date(entered.getTime() + offset * 60000).toISOString().slice(0, 19);
+    const digits = n => String(n).padStart(2, "0");
+    const zone = `${offset < 0 ? "-" : "+"}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
+    const title = address === origin + "/" ? clean(pageTitle) : "";
+    save({origin, generation, chatId, kind: "stay", at: local + zone, text: `Visited ${new URL(origin).host}.`,
+      ...(title && title.length <= 120 && {title})});
+  }
+
+  return { record, leave, discard, stay };
+}
 
 const fold = text => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 const plain = text => fold(text).normalize("NFKD").replace(/\p{M}/gu, "");
@@ -90,6 +156,96 @@ export function learnSearches(window, learn) {
       enablePreference: "skink.ui.siteGuides",
       safeForUntrustedWebProcess: true,
     },
+  });
+}
+
+// What Skink learned about a site goes when the person clears that site's data
+// or the last of its history, and all of it when they clear everything. A site
+// that clears its own data, as some do at sign-out, doesn't do this. Firefox
+// clears cookies as it quits, or for a stretch of time, the same way, so those
+// don't either. Clearing history does, in both cases.
+//
+// Firefox can clear data as it quits, or while the agent is away. The names of
+// the sites wait in memory only, since they're what the person cleared. A
+// preference says that something was still waiting, and then everything goes
+// once an agent is there. A window gives remove(what), which says whether it's
+// done. what is {host}, {host, under: true} for the addresses under it too, or
+// {} for everything.
+// A failed memory purge must not keep a search guide around, or vice versa.
+const jobs = {
+  guides: { pref: "skink.ui.siteGuides.cleared" },
+  visits: { pref: "skink.ui.browsingMemory.cleared" },
+};
+const PURGED = "browser:purge-sessionStorage";
+const removers = new Set();
+let looking = 0; // removed pages whose site may have other visits left
+
+async function drain(kind, job) {
+  if (!job.pending) return;
+  for (const what of [...job.pending]) {
+    for (const remove of removers) {
+      if (!await remove[kind](what).catch(() => false)) continue;
+      job.pending.delete(what);
+      break;
+    }
+  }
+  if (!job.pending.size && !looking) Services.prefs.clearUserPref(job.pref);
+}
+
+export function removeCleared() {
+  return Promise.all(Object.entries(jobs).map(([kind, job]) => drain(kind, job)));
+}
+
+function clear(what) {
+  for (const job of Object.values(jobs)) {
+    if (!what.host) job.pending.clear();
+    job.pending.add(what);
+    Services.prefs.setBoolPref(job.pref, true);
+  }
+  removeCleared().catch(() => {});
+}
+
+async function historyRemoved(events) {
+  if (events.some(event => event.type === "history-cleared")) return clear({});
+  const hosts = new Set(events.filter(event => event.reason === PlacesVisitRemoved.REASON_DELETED)
+    .map(event => URL.parse(event.url)).filter(url => url?.protocol === "https:").map(url => url.host));
+  if (!hosts.size) return;
+  // Before the wait, in case Skink quits during it.
+  looking++;
+  for (const job of Object.values(jobs)) Services.prefs.setBoolPref(job.pref, true);
+  for (const host of hosts) {
+    let left = []; // with no answer, it goes
+    try {
+      const db = await lazy.PlacesUtils.promiseDBConnection();
+      left = await db.executeCached(`SELECT 1 FROM moz_origins o JOIN moz_places h ON h.origin_id = o.id
+        WHERE o.host = :host AND h.last_visit_date NOT NULL LIMIT 1`, { host });
+    } catch (error) {
+      console.error("Skink: clearing", error?.name);
+    }
+    if (!left.length) clear({ host });
+  }
+  looking--;
+  await removeCleared();
+}
+
+function dataCleared(subject, topic, data) {
+  if (!subject) return clear(data ? { host: data, under: true } : {});
+  const entry = subject.QueryInterface(Ci.nsIClearBySiteEntry);
+  // A person's clearing names no container or partition. Nor does Firefox's own
+  // when a site runs short of storage, so that site's notes go too.
+  if (entry.patternJSON === "{}") clear({ host: entry.schemelessSite, under: true });
+}
+
+export function forgetWhenCleared(window, remove) {
+  removers.add(remove);
+  window.addEventListener("unload", () => removers.delete(remove), { once: true });
+  if (jobs.guides.pending) return;
+  for (const job of Object.values(jobs)) {
+    job.pending = new Set(Services.prefs.getBoolPref(job.pref, false) ? [{}] : []);
+  }
+  Services.obs.addObserver(dataCleared, PURGED);
+  lazy.PlacesUtils.observers.addListener(["history-cleared", "page-removed"], events => {
+    historyRemoved(events).catch(error => console.error("Skink: clearing", error?.name));
   });
 }
 

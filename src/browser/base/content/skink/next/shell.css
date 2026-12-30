@@ -394,10 +394,11 @@
   stroke-linejoin: round;
 }
 
-/* The same line, around the page while Skink has it. */
+/* Just above the page, below everything that opens over it. In particular,
+   the new task box comes earlier in the document, so a tie puts it under. */
 .skink-page-line {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -497,6 +498,93 @@
   color: var(--ink);
 }
 
+.skink-answer-choice {
+  display: block;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.skink-answer-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 4px 0;
+  border-top: 1px solid var(--line);
+  font: 14px / 20px var(--sans);
+  color: var(--ink);
+}
+
+.skink-stops {
+  display: flex;
+  justify-content: space-between;
+  position: relative;
+}
+
+.skink-wedge {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 24px;
+  pointer-events: none;
+}
+
+.skink-wedge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--tick) var(--position), var(--press) var(--position));
+  clip-path: polygon(0 92%, 100% 0, 100% 100%, 0 100%);
+}
+
+.skink-wedge[data-marked]::after {
+  content: "";
+  position: absolute;
+  left: var(--position);
+  transform: translateX(-50%);
+  width: 8px;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ink);
+  outline: 3px solid var(--type);
+}
+
+.skink-pane-root .skink-answer-options [data-stop] {
+  flex: 1;
+  min-width: 0;
+  padding: 32px 0 6px;
+  text-align: center;
+  color: var(--quiet);
+}
+
+.skink-stops [data-stop]:first-of-type { text-align: left; }
+.skink-stops [data-stop]:last-of-type { text-align: right; }
+.skink-pane-root .skink-answer-options [aria-pressed="true"] { font-weight: 600; color: var(--ink); }
+.skink-stop-example { display: block; font: 17px / 23px var(--serif); }
+.skink-answer-links { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 13px; }
+.skink-answer-links button:last-child { margin-inline-start: auto; }
+.skink-model .skink-answer-options { font-size: 13px; }
+.skink-model .skink-wedge { display: none; }
+.skink-pane-root .skink-model [data-stop] { padding-top: 0; }
+.skink-model .skink-stops { flex-wrap: wrap; gap: 8px; }
+.skink-pane-root .skink-model .skink-stops button { flex: none; }
+
+@media (min-width: 900px) {
+  :root:has(.skink-box-foot .skink-answer-options) { --open-line: min(466px, 76vh); }
+}
+
+@media (width < 900px) {
+  .skink-pane-root .skink-answer-choice button { min-height: 44px; }
+}
+
+[data-testid="add"]:has(.skink-answer-options) {
+  max-height: 90vh;
+  overflow-y: auto;
+  align-items: start;
+}
+
+/* Use the room below Go as well as below the name. */
+.skink-box-foot .skink-answer-options { margin-inline-end: -76px; }
+
 [data-testid="add"] .skink-main {
   width: 64px;
   height: 44px;
@@ -526,6 +614,21 @@
 :root stack#panes {
   background-repeat: no-repeat;
   background-size: 100% 100%;
+}
+
+/* Firefox sets this only for a page, not when the window itself goes
+   full screen. Leave the task's column sizes and visibility untouched. */
+:root[inDOMFullscreen] {
+  & #shell-body > :not(#panes),
+  & #skink-update, & #notices, & #find {
+    display: none;
+  }
+
+  & #shell-body stack#panes {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 /* Beside a task or a page it's the address box: exactly as wide as the page,
@@ -729,6 +832,126 @@
   font-weight: 500;
 }
 
+/* The hit area is in the mat, never on top of the site. */
+.skink-edge [role="separator"] {
+  position: fixed;
+  z-index: 3;
+  top: var(--above-page);
+  bottom: 0;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.tasks [role="separator"] { left: calc(var(--list-width) - 10px); }
+.conversation [role="separator"] { right: calc(var(--talk-width) - 10px); }
+.skink-edge [role="separator"]:is(:hover, :focus-visible, :active)::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  background: var(--quiet);
+  opacity: .75;
+}
+/* What's left of a page that was put aside: a faint line to bring it back by. */
+:root[page-aside] .conversation [role="separator"] {
+  right: auto;
+  left: var(--list-width);
+  translate: var(--edge-pull, 0) 0;
+}
+:root[page-aside] .conversation [role="separator"]:not(:hover, :focus-visible, :active)::after {
+  content: "";
+  position: absolute;
+  inset: 0 4.5px;
+  background: var(--quiet);
+  opacity: .4;
+}
+.skink-edge button {
+  position: fixed;
+  z-index: 2;
+  top: 8px;
+  height: 32px;
+  width: 32px;
+  padding: 7px;
+  color: var(--quiet);
+}
+.skink-edge button:hover:enabled { background: var(--press); }
+.skink-edge svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.skink-edge [aria-expanded="true"] svg { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.tasks .edge-toggle { left: 10px; }
+.conversation .edge-toggle { right: 10px; }
+.edge-page { right: 46px; }
+
+.skink-transcript [data-testid="see-page"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  margin-inline-start: -8px;
+  border-radius: 8px;
+  color: var(--ink);
+  font: 500 15px/21px var(--sans);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  &:hover { background: var(--press); }
+}
+
+@keyframes skink-look {
+  50% { scale: 1.12; background: var(--press); color: var(--ink); }
+}
+
+:root[page-aside]:has([data-testid="see-page"]) :is(.edge-page, [data-testid="put-away"]) {
+  animation: skink-look 1.6s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    box-shadow: inset 0 0 0 2px var(--focus);
+  }
+}
+.skink-edge .edge-stop { right: 84px; width: auto; }
+@media (min-width: 900px) {
+  :root:is([beside], [pages]) {
+    --list-width: var(--edge-list, clamp(170px, 15vw, 216px));
+    --talk-width: var(--edge-talk, clamp(220px, 20vw, 288px));
+  }
+  /* The page went, and the tasks stay where they are. */
+  :root[open][page-aside]:not([beside]) { --list-width: var(--edge-list, clamp(170px, 15vw, 216px)); }
+  :root:is([pages], [page-aside]) .skink-list { margin-right: 10px; padding-right: 0; }
+  /* The open task's fill goes on over the edge's place. */
+  :root:is([pages], [page-aside]) .skink-under { --edge-place: 10px; }
+  :root:is([pages], [page-aside]) .skink-new { left: 44px; width: calc(var(--list-width) - 54px); }
+  :root:is([beside], [pages]):is([tasks-hidden], [talk-hidden], [dragging-edge]) [data-testid="add"] {
+    left: max(54px, var(--list-width));
+    width: calc(100vw - max(54px, var(--list-width)) - max(146px, var(--talk-width)));
+  }
+  /* Clear of the two icons at its end. */
+  :root[open][page-aside]:not([beside]) [data-testid="add"] {
+    width: min(var(--open-width), 100vw - var(--open-left) - 90px);
+  }
+  /* As long as in the open space, however wide the conversation is. */
+  :root[beside] :is(.skink-transcript li[data-testid="turn"], .skink-next) { max-width: 680px; }
+  :root:is([beside], [pages], [page-aside])[tasks-hidden] :is(.skink-new, .skink-rows, .skink-model, .skink-under),
+  :root:is([beside], [pages])[talk-hidden] #conversation-root > .skink-pane-root { display: none; }
+  /* Freeze the site's viewport during a drag. Its stack clips the old
+     drawing and takes the new width only once, on release. */
+  :root[dragging-edge] #panes > browser {
+    min-width: var(--site-width);
+    max-width: var(--site-width);
+    pointer-events: none;
+  }
+  :root[dragging-edge] { cursor: col-resize; user-select: none; }
+  :root[dragging-edge] #conversation-root > .skink-pane-root { min-width: 220px; }
+  :root[dragging-edge]:not([page-aside]) .skink-list { min-width: 160px; align-self: end; width: calc(100% - 10px); }
+}
+
 .skink-pane-root .skink-new:hover {
   background: var(--press);
 }
@@ -807,9 +1030,9 @@
     display: block;
     position: absolute;
     z-index: -1;
-    left: calc(100% - var(--bar, 0px));
+    left: calc(100% - var(--bar, 0px) - var(--edge-place, 0px));
     top: var(--top, var(--above-page));
-    width: calc(var(--bar, 0px) + 10px);
+    width: calc(var(--bar, 0px) + var(--edge-place, 0px) + 10px);
     height: var(--high, 10px);
     background: linear-gradient(transparent var(--from, 0px), var(--press) var(--from, 0px) var(--to, 0px), transparent var(--to, 0px));
   }
@@ -1758,6 +1981,34 @@
   content: " · no answer in time";
 }
 
+/* Leave the status its full measure. When the two don't fit, the AI
+   takes the last line rather than taking space from the status. */
+:is(.skink-item-note, .skink-task-status):has(> .skink-task-ai) {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-content: start;
+  align-items: end;
+  column-gap: 12px;
+}
+
+.skink-task-ai {
+  margin-inline-start: auto;
+  text-align: end;
+  font: 400 12px/18px var(--sans);
+  color: var(--ghost);
+}
+
+/* Ghost alone loses contrast against the open row's fill. */
+.skink-item[data-open] .skink-task-ai {
+  color: color-mix(in srgb, var(--quiet) 80%, var(--ghost));
+}
+
+/* Keep the row's usual clearance for the dot when there is one. */
+.skink-item:not(:has(.skink-item-mark > span)) .skink-item-note:has(> .skink-task-ai) {
+  padding-inline-end: 0;
+}
+
 .skink-task-status {
   min-width: 0;
   /* 24px, and more with larger text. Never cut: it takes the lines it needs. */
@@ -1858,6 +2109,27 @@
 
 .skink-site-values dd {
   margin: 0;
+}
+
+.skink-tool-code {
+  margin: 10px 0 0;
+  font: 13px / 18px var(--sans);
+}
+
+.skink-tool-code summary {
+  width: fit-content;
+  color: var(--quiet);
+  cursor: pointer;
+}
+
+.skink-tool-code pre {
+  max-height: 180px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 12px / 17px ui-monospace, Menlo, monospace;
 }
 
 /* What Skink wants to do on a page. */
@@ -2166,6 +2438,12 @@
   font: 17px / 24px var(--serif);
 }
 
+.skink-choice-place strong small {
+  display: inline;
+  margin-inline-start: 8px;
+  font: 12px / 18px var(--sans);
+}
+
 .skink-choice-place span {
   display: block;
   font-size: 14px;
@@ -2324,7 +2602,13 @@
   list-style: none;
 }
 
-.skink-memories > input {
+.skink-memory-reason {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-block-start: 8px;
+}
+
+.skink-memories input {
   box-sizing: border-box;
   display: block;
   width: 100%;
@@ -2339,7 +2623,11 @@
   font: inherit;
 }
 
-.skink-memories > input::placeholder {
+.skink-memory-reason input {
+  margin-block: 4px;
+}
+
+.skink-memories input::placeholder {
   color: var(--quiet);
   opacity: 1;
 }
@@ -2353,8 +2641,27 @@
   white-space: pre-wrap;
 }
 
-.skink-memories li span {
+.skink-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   font-size: 13px;
+  gap: 4px;
+}
+
+.skink-pane-root .skink-memory-actions .skink-plain {
+  flex: none;
+  padding: 0 8px;
+  min-height: 24px;
+  font: inherit;
+}
+
+.skink-memory-reason + .skink-plain {
+  margin-inline-start: -8px; /* Align the button text with the memory above. */
+}
+
+.skink-memory-actions span:empty {
+  margin-inline-start: -12px;
 }
 
 .skink-pane-root .skink-memories > .skink-plain {
@@ -2393,7 +2700,8 @@
   color: var(--ink);
 }
 
-.skink-known-sites img {
+.skink-known-sites img,
+[data-testid="see-page"] img {
   /* Firefox’s fallback globe uses context-fill. */
   -moz-context-properties: fill;
   fill: currentColor;
@@ -2490,7 +2798,7 @@
     inset-block-start: 12px;
   }
 
-  .skink-memories > input {
+  .skink-memories input {
     font-size: 16px;
   }
 
@@ -2970,6 +3278,75 @@
 
     &[pages][open] div#conversation-root > .skink-pane-root {
       height: auto;
+    }
+
+    /* The open reply's top edge: up for all of the window, down for the bar. */
+    & .skink-fold [role="separator"] {
+      position: absolute;
+      z-index: 1;
+      inset: -12px 0 auto;
+      height: 18px;
+      cursor: row-resize;
+      touch-action: none;
+      user-select: none;
+      translate: 0 var(--edge-pull, 0);
+
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 14px calc(50% - 18px) auto;
+        height: 3px;
+        border-radius: 2px;
+        background: var(--quiet);
+        opacity: .5;
+      }
+
+      &:is(:hover, :focus-visible, :active)::after {
+        opacity: 1;
+      }
+    }
+
+    /* Room for a finger, over the page: a press there puts Skink away anyway. */
+    @media (pointer: coarse) {
+      &:not([page-aside]) .skink-fold [role="separator"] {
+        inset-block-start: -38px;
+        height: 44px;
+
+        &::after {
+          inset-block-start: 40px;
+        }
+      }
+    }
+
+    &[page-aside] .skink-conversation {
+      position: relative;
+      padding-block-start: 12px;
+    }
+
+    &[page-aside] .skink-fold [role="separator"] {
+      inset-block-start: -6px;
+    }
+
+    /* As high as the person made it. A question has the room it needs. */
+    & [data-bar="up"][data-sized]:not(:has(.skink-permission)) {
+      height: var(--reply-high);
+
+      & .skink-panel {
+        flex: 1;
+        min-height: 0;
+      }
+
+      & .skink-panel-in {
+        max-height: none;
+      }
+
+      & .skink-transcript {
+        flex: 1 1 auto;
+      }
+    }
+
+    &[dragging-edge] :is(.skink-panel, #panes > browser) {
+      pointer-events: none;
     }
 
     & [data-bar] {
