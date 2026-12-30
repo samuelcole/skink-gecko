@@ -953,8 +953,8 @@
     width: calc(var(--list-drawing) - 54px);
   }
   :root[list-travel][tasks-hidden] :is(.skink-under, .skink-model) { visibility: hidden; }
-  /* The stack follows the edge; the site's viewport stays fixed under it.
-     On release or a toggle it takes its new width once, not on each frame. */
+  /* Clip the fixed site viewport to the stack as it follows the edge.
+     The viewport takes its new width once, not on each frame. */
   :root:is([dragging-edge], [side-travel]) #panes > browser {
     min-width: var(--site-width);
     max-width: var(--site-width);

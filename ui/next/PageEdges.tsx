@@ -6,6 +6,7 @@ import { applyEdits, fit, limits, pageMinimum, pull, pulledOut, readSides, resis
 const sides = ["tasks", "conversation"] as const;
 type Drag = {
   side: Side; pointer: number; start: number; size: number; preview: number; moved: boolean;
+  siteWidth: number;
   /** Whether the page was aside when it began: Escape goes back to that. */
   began: boolean;
   /** Whether this is the handle of a hidden side, rather than a resize. */
@@ -193,6 +194,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
       (before.drag && (before.left !== left || before.right !== right)));
     const keepMoving = previousMove && samePlace && !drag && !settles && before.left === left && before.right === right && !still();
     const style = settles && previousMove ? getComputedStyle(root) : null;
+    const oldSite = before?.drag?.siteWidth ?? (style && Number.parseFloat(style.getPropertyValue("--site-width")));
     const fromLeft = (before?.left ?? left) + (Number.parseFloat(style?.getPropertyValue("--list-motion") ?? "") || 0);
     const fromRight = (before?.right ?? right) + (Number.parseFloat(style?.getPropertyValue("--talk-motion") ?? "") || 0);
     if (!keepMoving) clearMotion();
@@ -203,7 +205,14 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
     }
     root.style.setProperty("--edge-list", `${next.left}px`);
     root.style.setProperty("--edge-talk", `${next.right}px`);
-    root.style.setProperty("--site-width", `${width - left - right}px`);
+    if (!keepMoving) {
+      const target = width - left - right;
+      // Clip the wider of the two site viewports under the moving edge. A
+      // growing page takes the extra room now; a shrinking one waits until
+      // the edge arrives. Neither exposes the mat inside the page.
+      const held = settles && !still() ? Math.max(target, oldSite || width - fromLeft - fromRight) : target;
+      root.style.setProperty("--site-width", `${drag?.siteWidth ?? held}px`);
+    }
     // The edge gives a little before the page comes back.
     root.style.setProperty("--edge-pull", `${aside && drag?.moved ? resist(Math.max(0, drag.size - drag.preview)) * .6 : 0}px`);
     root.toggleAttribute("dragging-edge", !!drag);
@@ -339,8 +348,9 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
           const part = tasks ? "list" : "talk";
           const offset = Number.parseFloat(style.getPropertyValue(`--${part}-motion`)) || 0;
           const drawing = choice.hidden && offset > 0 ? style.getPropertyValue(`--${part}-drawing`) : undefined;
+          const siteWidth = edgeMotion.current ? Number.parseFloat(style.getPropertyValue("--site-width")) : width - left - right;
           hold({ side, pointer: event.pointerId, start: event.clientX, size: size + offset, preview: size + offset,
-            moved: false, hidden: choice.hidden, drawing, began: aside, put: putAside });
+            moved: false, hidden: choice.hidden, drawing, siteWidth, began: aside, put: putAside });
         }}
         onPointerMove={event => {
           const drag = live.current;

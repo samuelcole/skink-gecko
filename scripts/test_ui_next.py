@@ -6298,26 +6298,28 @@ class UINext(unittest.TestCase):
             const widths = document.documentElement.dataset;
             window.addEventListener('resize', () => widths.edgeWidths += `,${window.innerWidth}`);
         """)
-        for selector, attr in [('.tasks .edge-toggle', 'tasks-hidden'),
-                               ('.conversation .edge-toggle', 'talk-hidden'),
-                               ('.edge-page', 'page-aside')]:
+        for controls, attr in [(['.tasks .edge-toggle'], 'tasks-hidden'),
+                               (['.conversation .edge-toggle'], 'talk-hidden'),
+                               (['.edge-page'], 'page-aside'),
+                               (['.tasks .edge-toggle', '.conversation .edge-toggle'], 'tasks-hidden')]:
             for hiding in (True, False):
-                with self.subTest(control=selector, hiding=hiding):
+                with self.subTest(controls=controls, hiding=hiding):
                     self.ui_in_pane(m, tab, 'document.documentElement.dataset.edgeWidths = String(window.innerWidth)')
                     seen = m.execute_async_script("""
-                        const [selector, attr, done] = arguments;
+                        const [controls, attr, done] = arguments;
                         const root = document.documentElement;
                         const stack = document.getElementById('panes');
                         const page = stack.querySelector('browser');
                         const viewportWidths = new Set([page.offsetWidth]);
                         const edges = new Set();
                         const samples = [];
-                        const button = document.querySelector(selector);
-                        button.click();
+                        let uncovered = 0;
+                        for (const selector of controls) document.querySelector(selector).click();
                         const start = performance.now();
                         requestAnimationFrame(function frame() {
                           viewportWidths.add(page.offsetWidth);
                           const rect = stack.getBoundingClientRect();
+                          uncovered = Math.max(uncovered, rect.width - page.offsetWidth);
                           edges.add(Math.round(attr === 'tasks-hidden' ? rect.left : rect.right));
                           const moves = document.getAnimations().filter(a => a.id === 'skink-edge-travel');
                           for (const move of moves) {
@@ -6325,11 +6327,12 @@ class UINext(unittest.TestCase):
                             if (progress > 0 && progress < 1) samples.push(progress);
                           }
                           if (performance.now() - start < 400) requestAnimationFrame(frame);
-                          else done({samples, edges: [...edges], sizes: [...viewportWidths], hidden: root.hasAttribute(attr)});
+                          else done({samples, uncovered, edges: [...edges], sizes: [...viewportWidths], hidden: root.hasAttribute(attr)});
                         });
-                    """, script_args=[selector, attr])
+                    """, script_args=[controls, attr])
                     self.assertEqual(seen['hidden'], hiding)
                     self.assertGreaterEqual(len(set(seen['samples'])), 2, 'the control draws intermediate frames')
+                    self.assertLessEqual(seen['uncovered'], 1, 'no blank strip inside the moving page')
                     if attr != 'page-aside':
                         self.assertGreaterEqual(len(seen['edges']), 3, 'the stack takes intermediate positions')
                         self.assertEqual(len(seen['sizes']), 2, 'the browser goes right to its new width')
@@ -6371,9 +6374,11 @@ class UINext(unittest.TestCase):
         m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
         self.real_click(m, '.conversation .edge-toggle')
         self.assertEqual(m.execute_script("""
+            const stack = document.getElementById('panes');
             return [document.documentElement.hasAttribute('talk-hidden'),
-                    document.getAnimations().some(a => a.id === 'skink-edge-travel')];
-        """), [True, False])
+                    document.getAnimations().some(a => a.id === 'skink-edge-travel'),
+                    Math.abs(stack.offsetWidth - stack.querySelector('browser').offsetWidth) <= 1];
+        """), [True, False, True])
 
     def test_tasks_handle_focus_with_page_aside(self):
         m = self.start_beside_page()
@@ -6427,6 +6432,10 @@ class UINext(unittest.TestCase):
 
         drop = move_then_hold()
         with self.subTest('a stationary grab resumes the opening when released'):
+            self.assertTrue(m.execute_script("""
+                const stack = document.getElementById('panes');
+                return stack.querySelector('browser').offsetWidth + 1 >= stack.offsetWidth;
+            """), 'grabbing an opening edge keeps the site under it')
             drop()
             self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('side-travel')"))
         self.columns_settled(m)
