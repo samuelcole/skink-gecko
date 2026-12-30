@@ -327,8 +327,6 @@ returns `null`/throws if no pane is attached.
 #### `webpane_open` with `search`
 
 Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`. Switched during a task, the offer changes at once.
-With `skink.ui.siteSuggestions` on too, after a restart, Skink may also suggest a search on a site the person told it
-about, when their question names none. That's also off, and needs an agent that supports it.
 A results page that fails but stays on show comes back as any failed page does, with its address, title and status, so the
 agent can leave a bot check to the person.
 
