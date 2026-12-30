@@ -1796,6 +1796,145 @@ class UINext(unittest.TestCase):
                          "a load during a save must not answer with the policy from before it")
         self.assertEqual(result["next"], "saved")
 
+    def test_page_fullscreen(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'index.html').write_text('''<!doctype html><title>Movie</title>
+            <video style="background:teal"></video>
+            <button style="position:fixed;inset:0;margin:auto;width:120px;height:48px">Full screen</button>
+            <script>onclick = event => {
+              if (event.target.localName === 'button') document.querySelector('video').requestFullscreen();
+            };</script>''')
+        url = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/index.html'
+        m = self.run_app(True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, f'open {url}')
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'movie page')
+        tab = str(m.execute_script(self.PAGE)['id'])
+
+        def panes():
+            return m.execute_script('''
+                return ['root', 'panes', 'conversation-root'].map(id => {
+                    const r = document.getElementById(id).getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height];
+                });
+            ''')
+
+        def enter(tab, width, name):
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"),
+                      'opening turn finished')
+            m.set_window_rect(width=width, height=800)
+            self.wait(lambda: m.execute_script('return innerWidth') == width, 'window width')
+            self.wait(lambda: m.execute_script('return Services.focus.activeWindow === window'), 'active window')
+            self.settled(panes, 'pane layout')
+            before = panes()
+            # A remote page can receive a synthetic click before the focus
+            # change reaches it. Click the video, then its fullscreen button.
+            m.execute_script('''
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup'])
+                  window.synthesizeMouseEvent(type, r.x + 50, r.y + 50, {button: 0, clickCount: 1}, {});
+            ''')
+            self.wait(lambda: self.ui_in_pane(m, tab, 'return document.hasFocus()'), 'video has focus')
+            self.press_page(m)
+            self.wait(lambda: m.execute_script('return window.fullScreen'), 'window full screen')
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                const v = document.querySelector('video'), r = v.getBoundingClientRect();
+                return document.fullscreenElement === v && !r.x && !r.y &&
+                    r.width === screen.width && r.height === screen.height;
+            '''), 'video fills the screen')
+            self.wait(lambda: m.execute_script('''
+                const warning = document.querySelector('#fullscreen-warning');
+                return warning?.hasAttribute('onscreen') && warning.textContent.includes('127.0.0.1') &&
+                    /esc/i.test(warning.textContent) && warning.getBoundingClientRect().top > 0;
+            '''), 'site and Escape warning')
+            self.screenshot(m, f'fullscreen-{name}')
+            self.assertEqual(panes()[1], m.execute_script('return [0, 0, innerWidth, innerHeight]'))
+            return before
+
+        def restored(before):
+            self.wait(lambda: m.execute_script('return !window.fullScreen && !document.fullscreenElement')
+                      and panes() == before, 'all panes restored')
+
+        before = enter(tab, 1280, 'escape')
+        m.execute_script('return document.activeElement').send_keys(Keys.ESCAPE)
+        restored(before)
+        before = enter(tab, 390, 'page-exit')
+        self.ui_in_pane(m, tab, 'document.exitFullscreen()')
+        restored(before)
+        before = enter(tab, 1280, 'navigate')
+        self.ui_in_pane(m, tab, "location.search = 'next'")
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url + '?next', 'next page')
+        restored(before)
+
+        # Keep a real click's activation until the task goes into the background.
+        self.ui_in_pane(m, tab, '''
+            window.onclick = () => {
+                document.title = 'armed';
+                document.onvisibilitychange = () => {
+                    if (!document.hidden) return;
+                    document.title = navigator.userActivation.isActive ? 'active' : 'expired';
+                    document.querySelector('video').requestFullscreen().then(
+                        () => document.title += ':entered', () => document.title += ':denied');
+                };
+            };
+        ''')
+        self.press_page(m)
+        self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'armed', 'page click')
+        self.new_task_key(m)
+        self.run_item(m, 'open ' + url + '?second')
+        self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'active:denied',
+                  'background request denied while click was still active')
+        self.assertFalse(m.execute_script('return window.fullScreen'))
+
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url + '?second', 'second task')
+        second = str(m.execute_script(self.PAGE)['id'])
+        before = enter(second, 1280, 'switch')
+        # Invoke the first task's command even though fullscreen hides its row.
+        m.execute_script("document.querySelector('[data-testid=item]:first-child [data-testid=item-open]').click()")
+        self.wait(lambda: str(m.execute_script(self.PAGE)['id']) == tab, 'first task selected')
+        restored(before)
+        self.screenshot(m, 'fullscreen-restored')
+
+    def test_fullscreen_and_permission_prompts(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'index.html').write_text('''<!doctype html><title>Movie</title>
+            <script>
+              onclick = () => {
+                const enter = () => document.documentElement.requestFullscreen();
+                if (location.search) return enter();
+                navigator.geolocation.getCurrentPosition(() => {});
+                window.enter = enter;
+              };
+            </script>''')
+        url = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/index.html'
+        m = self.run_app(True, url=url, extra_prefs={'geo.provider.use_corelocation': False})
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'movie page')
+        tab = str(m.execute_script(self.PAGE)['id'])
+        self.press_page(m)
+        self.wait(lambda: self.prompt(m), 'location request before fullscreen')
+        self.ui_in_pane(m, tab, 'window.wrappedJSObject.enter()')
+        self.wait(lambda: m.execute_script('''
+            const r = window.skinkPaneHost.selected().getBoundingClientRect();
+            const warning = document.querySelector('#fullscreen-warning');
+            return warning?.hasAttribute('onscreen') && warning.getBoundingClientRect().top > 0 &&
+                warning.textContent.includes('127.0.0.1') && /esc/i.test(warning.textContent) &&
+                r.width === screen.width && r.height === screen.height;
+        ''') and not self.prompt(m), 'warning replaces prompt over the fullscreen page')
+        self.screenshot(m, 'fullscreen-prompt')
+        self.ui_in_pane(m, tab, "location.href = location.href.replace('127.0.0.1', 'localhost') + '?other'")
+        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url.replace('127.0.0.1', 'localhost') + '?other'
+                  and not m.execute_script('return window.fullScreen'), 'other origin')
+        self.press_page(m)
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('inDOMFullscreen')"),
+                  'second fullscreen page')
+        self.ui_in_pane(m, tab, '''
+            navigator.geolocation.getCurrentPosition(() => {}, () => document.title = 'refused');
+        ''')
+        self.wait(lambda: self.prompt(m) and not m.execute_script('return window.fullScreen'),
+                  'a new prompt leaves fullscreen')
+        self.answer(m, False)
+        self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'refused', 'location denied')
+
     def test_video_stays_in_the_page(self):
         # Run from the Firefox tree with mach python. Its eight-second test
         # clip needs a shorter minimum than Firefox's usual 45 seconds.
@@ -11165,6 +11304,47 @@ class UINext(unittest.TestCase):
             const prompt = document.querySelector("#notification-popup popupnotification:not([hidden])");
             (arguments[0] ? prompt.button : prompt.secondaryButton).click();
         """, script_args=[allow])
+
+    def test_page_icon_and_capture(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'icon.svg').write_text('''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+            <circle cx="8" cy="8" r="7"/></svg>''')
+        (folder / 'index.html').write_text('''<!doctype html><link rel="icon" href="icon.svg">
+            <script>navigator.mediaDevices.getUserMedia({video:true, audio:true}).then(stream => {
+              window.capture = stream;
+              document.title = stream.getTracks().map(track => track.readyState).join(',');
+            });</script>''')
+        url = f'http://127.0.0.1:{urlsplit(self.pages_server(folder)).port}/index.html'
+        m = self.run_app(True, url=url, extra_prefs={
+            'media.navigator.streams.fake': True, 'media.navigator.permission.fake': True,
+        })
+        self.wait(lambda: self.prompt(m), 'camera and microphone prompt')
+        self.answer(m, True)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle === 'live,live'"),
+                  'both tracks live')
+        self.wait(lambda: m.execute_script('''
+            const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
+            return webrtcUI.getActiveStreams(true, true, false, false).some(s =>
+                s.browser === window.skinkPaneHost.selected() && s.types.camera && s.types.microphone);
+        '''), 'both devices in Firefox’s sharing indicator')
+        self.assertTrue(m.execute_script('''
+            const box = document.querySelector('[data-testid=add-input]');
+            box.focus();
+            return document.activeElement === box;
+        '''), 'keyboard starts outside the page')
+        m.execute_script('''
+            const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
+            const stream = webrtcUI.getActiveStreams(true, true, false, false).find(
+                s => s.browser === window.skinkPaneHost.selected());
+            window.gBrowser.selectedTab = stream.tab;
+        ''')
+        self.wait(lambda: m.execute_script('return document.activeElement === window.skinkPaneHost.selected()'),
+                  'sharing indicator focuses the page')
+        self.wait(lambda: '/icon.svg' in self.requests, 'page icon requested')
+        self.wait(lambda: m.execute_script('''
+            const browser = window.skinkPaneHost.selected();
+            return !!window.gBrowser.getTabForBrowser(browser)?.getAttribute('image');
+        '''), 'Firefox attached the icon to this page')
 
     def test_page_permission_prompts(self):
         port = self.serve_permission_pages()

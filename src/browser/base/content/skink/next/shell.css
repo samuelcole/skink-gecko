@@ -616,6 +616,21 @@
   background-size: 100% 100%;
 }
 
+/* Firefox sets this only for a page, not when the window itself goes
+   full screen. Leave the task's column sizes and visibility untouched. */
+:root[inDOMFullscreen] {
+  & #shell-body > :not(#panes),
+  & #skink-update, & #notices, & #find {
+    display: none;
+  }
+
+  & #shell-body stack#panes {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
 /* Beside a task or a page it's the address box: exactly as wide as the page,
    right above it, and only an outline, so the page stays the picture. There's
    no room above it, so more words grow down over the page while you type them,
