@@ -481,14 +481,16 @@ const host = {
   // it was in the page. `hold`: the hand is still on the edge. Says whether the
   // page is now as asked.
   setAside(name, on, hold = false) {
-    const task = now(name), page = front.get(task);
-    if (on && (!task || !page || signInOf(page))) return false;
-    const tried = trying === task;
-    trying = on && hold ? task : null;
-    if (on === isAside(task)) {
-      if (on && tried && !hold) host.onAside?.(task);
+    const task = now(name), page = front.get(task), tried = trying === task;
+    trying = null;
+    // Called off or let go under a sign-in, too: that hides the choice, not undoes it.
+    if (on === aside.has(task) && (!on || page)) {
+      if (on && hold && !signInOf(page)) trying = task;
+      else if (on && tried) host.onAside?.(task);
       return true;
     }
+    if (on && (!task || !page || signInOf(page))) return false;
+    if (on && hold) trying = task;
     // Whatever Skink was about to press there, nobody would see.
     if (on) host.onAside?.(task);
     if (on) aside.set(task, page);

@@ -6253,8 +6253,7 @@ class UINext(unittest.TestCase):
                 """), True, (width, aside))
 
     def test_page_aside_while_skink_asks(self):
-        """A question about the page waits while the edge is under the hand.
-        Once the page is aside, a press already allowed doesn't happen."""
+        """A question about the page waits while the edge is under the hand."""
         m, server, pressed = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.look(m, 1280, 800)
@@ -6263,19 +6262,33 @@ class UINext(unittest.TestCase):
         self.run_item(m, "press ann")
         self.wait(asked, "the question", 60)
         self.columns_settled(m)
-        self.page_edge(m, -100, -900, drop=False)
+        let_go = self.page_edge(m, -100, -900, drop=False)
         self.wait(aside, "the page to go", 5)
         time.sleep(1)
         self.assertTrue(asked(), "the question went before the hand let go")
         m.execute_script("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))")
+        let_go()
         self.wait(lambda: not aside(), "the page to be back", 5)
         self.wait(asked, "the same question", 5)
+        self.columns_settled(m)
+        self.real_click(m, "[data-testid=permission-allow]")
+        self.wait(lambda: pressed == ["ann"], "the button, on show again", 30)
+
+    def test_page_aside_after_allow(self):
+        """A press already allowed doesn't happen once the page is aside."""
+        m, server, pressed = self.errands()
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.look(m, 1280, 800)
+        aside = lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')")
+        self.run_item(m, "press ann")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "the question", 60)
+        self.columns_settled(m)
         server.pointing.clear()
         self.real_click(m, "[data-testid=permission-allow]")
         self.assertTrue(server.pointing.wait(20), "Skink never pointed at the button")
         m.execute_script("document.querySelector('[data-testid=page-toggle]').click()")
         self.wait(aside, "the page to go", 5)
-        self.wait(lambda: self.row(m, "ann")["status"] == "Ready", "the turn to end", 30)
+        self.wait(lambda: "For ann: done." in m.execute_script("return document.getElementById('conversation-root').innerText"), "the turn to end", 30)
         self.assertEqual(pressed, [], "pressed where nobody could see it")
 
     def test_page_aside_interrupted(self):
@@ -6290,11 +6303,13 @@ class UINext(unittest.TestCase):
         task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
         put = lambda on: m.execute_script("window.skinkPaneHost.setAside(arguments[0], arguments[1])", script_args=[task, on])
         with self.subTest("the window changes size"):
-            self.page_edge(m, -100, -900, drop=False)
+            let_go = self.page_edge(m, -100, -900, drop=False)
             self.wait(lambda: state() == [True, False, True], "the page to go", 5)
             self.look(m, 1200, 800)
+            let_go()
             self.wait(lambda: state() == [False, False, False], "the page to be back", 5)
         put(False)
+        self.columns_settled(m)
         with self.subTest("the conversation was hidden before"):
             self.real_click(m, ".conversation .edge-toggle")
             self.wait(lambda: state() == [False, True, False], "no conversation", 5)
@@ -6310,6 +6325,22 @@ class UINext(unittest.TestCase):
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=page-toggle]')"), "no way to put it aside", 5)
             m.execute_script("window.endSignIn()")
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=page-toggle]')"), "the page again", 5)
+        self.columns_settled(m)
+        for began, moves in ((False, (-100, -900)), (True, (60, 300, 0))):
+            with self.subTest("a sign-in opens under the hand", aside=began):
+                put(began)
+                self.wait(lambda: state() == [began, False, False], "it to begin", 5)
+                self.columns_settled(m)
+                let_go = self.page_edge(m, *moves, drop=False)
+                trying = lambda: m.execute_script("return window.skinkPaneHost.tryingAside(arguments[0])", script_args=[task])
+                self.wait(trying, "the page to be gone under the hand", 5)
+                m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+                self.wait(lambda: not state()[2], "the drag to be called off", 5)
+                let_go()
+                self.assertFalse(trying())
+                m.execute_script("window.endSignIn()")
+                self.columns_settled(m)
+                self.wait(lambda: state() == [began, False, False], "what it was before", 5)
         with self.subTest("a page that failed"):
             put(True)
             self.wait(lambda: state()[0], "the page to go", 5)
@@ -6368,7 +6399,10 @@ class UINext(unittest.TestCase):
         aside(True)
         self.real_click(m, "[data-testid=turn-text] a, [data-testid=turn-text] button")
         aside(False)
-        self.assertEqual(self.showing(m), page)
+        # The echoed link has the end of the call in it: another page.
+        self.wait(lambda: (self.showing(m) or "").startswith(page + "%22"), "the link's page")
+        self.columns_settled(m)
+        page = self.showing(m)
 
         # A fresh point waits to be drawn, and never brings the page back.
         self.real_click(m, "[data-testid=page-toggle]")
