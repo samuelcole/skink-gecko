@@ -21774,6 +21774,81 @@ sys.exit(proc.wait())
         self.wait(lambda: idle() and button(), "the page to be offered back", timeout=30)
         self.assertEqual([r for r in self.requests if r.startswith("/pressed")], ["/pressed-bar"])
 
+    def aside_task(self, several):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "visit.html").write_text("""<!doctype html><title>Wrong site.example</title>
+            <h1 id=passage>The library opens at nine.</h1><label>Search <input id=q></label>
+            <button onclick="n.value++">Next</button><output id=n>0</output>""")
+        url = self.pages_server(folder, "books.example.com") + "/visit.html"
+        server = self.stand_in(Scripted)
+        m = self.run_app(ui_next=True, extra_prefs={**self.public_prefs, "skink.tasks.several": several})
+        self.sign_in(m, server, "chat-key", use="chat")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        server.script = [url, "Ready."]
+        self.run_item(m, "Open the library.")
+        self.wait(lambda: m.execute_script("""
+            return window.skinkPaneHost.selected()?.currentURI.spec === arguments[0] &&
+              [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText === 'Ready.';
+        """, [url]), "the library page")
+        tab = m.execute_script("return window.skinkPaneHost.list().find(p => p.url === arguments[0]).tab", [url])
+        self.real_click(m, "[data-testid=page-toggle]")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside') && !window.skinkPaneHost.selected()"), "the page put aside")
+        return m, server, tab
+
+    def test_work_on_a_page_put_aside(self):
+        self.work_aside(False)
+
+    def test_work_on_a_page_put_aside_with_several_tasks(self):
+        self.work_aside(True)
+
+    def work_aside(self, several):
+        m, server, tab = self.aside_task(several)
+        values = lambda: self.ui_in_pane(m, tab, "return ['q','n'].map(id => document.getElementById(id).value)")
+        for name, action, before, after in [
+            ("Search", dict(do="type", text="Walden"), ["", "0"], ["Walden", "0"]),
+            ("Next", dict(do="click"), ["Walden", "0"], ["Walden", "1"]),
+        ]:
+            def act(messages):
+                outline = next(t["content"] for t in reversed(messages) if t["role"] == "tool")
+                ref = re.search(rf'"{name}".*\[ref=(e\d+)\]', outline)
+                return ("webpane_act", {"actions": [dict(action, ref=ref[1] if ref else "", why="You asked",
+                                                        happens="It goes on", effect="none")]})
+
+            end = name + " done."
+            server.script = [("webpane_snapshot", {}), act, end]
+            self.real_type(m, "[data-testid=composer-input]", "Use " + name + Keys.ENTER)
+            finished = lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText") == end
+            question = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]')?.innerText")
+            self.wait(lambda: question() or finished(), "the question about " + name)
+            self.assertIn("books.example.com", question() or "")
+            self.assertIn(name, question())
+            self.assertEqual(values(), before)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false"), "Allow")
+            self.screenshot(m, self._testMethodName + "-" + name)
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(finished, end)
+            self.assertEqual(values(), after)
+            self.assertTrue(m.execute_script("return document.documentElement.hasAttribute('page-aside') && !window.skinkPaneHost.selected()"))
+
+    def test_show_a_passage_on_a_page_put_aside(self):
+        m, server, tab = self.aside_task(False)
+        server.script = [("webpane_snapshot", {}), ("webpane_point", {"text": "The library opens at nine."}), "Found it."]
+        self.real_type(m, "[data-testid=composer-input]", "Show me the hours." + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText === 'Found it.'"), "the answer")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=see-page]')?.innerText"), "See books.example.com")
+        self.assertTrue(m.execute_script("""
+            return !window.skinkPaneHost.selected() && document.querySelector('[data-testid=page-toggle]')
+              .getAnimations({subtree:true}).some(a => a.effect.getTiming().iterations === Infinity);
+        """))
+        self.assertFalse(self.pointed(m, "passage", tab)["marked"])
+        self.screenshot(m, self._testMethodName + "-aside")
+        self.real_click(m, "[data-testid=see-page]")
+        self.wait(lambda: m.execute_script("return !!window.skinkPaneHost.selected() && !document.querySelector('[data-testid=see-page]')")
+                  and self.pointed(m, "passage")["marked"], "the requested passage on return")
+
     def test_skink_wont_press_a_page_hidden_behind_another(self):
         """A popup and its opener share a site and button name. The task's
         references still belong to the opener, even with the popup in front."""
