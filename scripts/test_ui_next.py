@@ -3884,6 +3884,98 @@ class UINext(unittest.TestCase):
             shortcut(True)
             self.wait(lambda: at() == b and enabled(), "Forward from the page")
 
+    def test_page_back_paint_stays_inside_its_target(self):
+        site = self.two_pages()
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
+                         extra_prefs={"ui.prefersReducedMotion": 1})
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        for name in "ab":
+            url = f"{site}/{name}.html"
+            self.real_type(m, "[data-testid=add-input]", url + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec") == url, url)
+
+        back = "[data-testid=page-back]"
+        enabled = lambda: m.execute_script("return document.querySelector(arguments[0])?.matches(':enabled')", [back])
+        self.wait(enabled, "Back enabled")
+        for width in (1200, 390):
+            for dark in (False, True):
+                self.look(m, width, 800, dark)
+                for state in ("rest", "keyboard", "field", "disabled"):
+                    tag = f"back-{width}-{'dark' if dark else 'light'}-{state}"
+                    with self.subTest(tag):
+                        self.point_away(m)
+                        if state == "disabled":
+                            m.execute_script("window.skinkPaneHost.goBack()")
+                            self.wait(lambda: enabled() is False, "Back disabled")
+                        # Open the narrow reply before exercising its field outline.
+                        if width == 390 and state == "field":
+                            m.execute_script("document.querySelector('[data-bar=away] [data-testid=bar]')?.click()")
+                            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-bar=up]')"), "narrow reply open")
+                        m.execute_script("""
+                            const [state, selector] = arguments;
+                            const button = document.querySelector(selector);
+                            const target = state === 'field' ? button.form.querySelector('textarea') :
+                                           state === 'keyboard' ? button : null;
+                            if (target) Services.focus.setFocus(target, Ci.nsIFocusManager.FLAG_BYKEY);
+                            else document.activeElement?.blur();
+                        """, [state, back])
+                        x, y, w, h, scale, focused, hits = m.execute_script("""
+                            const b = document.querySelector(arguments[0]);
+                            const {x, y, width: w, height: h} = b.getBoundingClientRect();
+                            const hits = [[x+.5,y+h/2],[x+w-.5,y+h/2],[x+w/2,y+.5],[x+w/2,y+h-.5]]
+                                .every(([px,py]) => b.contains(document.elementFromPoint(px,py)));
+                            return [x,y,w,h,devicePixelRatio,document.activeElement?.matches(':focus-visible') ?? false,hits];
+                        """, [back])
+                        if state in ("rest", "field"):
+                            print(f"{tag} box={x},{y},{w},{h} scale={scale}", flush=True)
+                        self.assertEqual((w, h), (32, 32) if width == 1200 else (44, 44))
+                        self.assertTrue(hits, "edges of the full-size hit target are available")
+                        self.assertEqual(focused, state in ("field", "keyboard"))
+
+                        def mouse(event):
+                            return m.execute_script("""
+                                const [type,x,y,selector] = arguments;
+                                window.synthesizeMouseEvent(type,x,y,{button:0,clickCount:1},{});
+                                return document.querySelector(selector).matches(':hover');
+                            """, [event, x + w / 2, y + h / 2, back])
+
+                        def sample(shot, dx, dy):
+                            return pixel_at(shot, int((x + dx) * scale), int((y + dy) * scale))
+
+                        idle = self.shot_pixels(m, f"{tag}-idle")
+                        self.assertTrue(mouse("mousemove"), "pointer reached Back")
+                        hover = self.shot_pixels(m, f"{tag}-hover")
+                        if state == "disabled":
+                            self.assertEqual(sample(hover, 7, h/2), sample(idle, 7, h/2), "disabled Back does not shade")
+                            m.execute_script("window.skinkPaneHost.selected().goForward()")
+                            self.wait(enabled, "Back enabled again after Forward")
+                            continue
+                        mouse("mousedown")
+                        try:
+                            pressed = self.shot_pixels(m, f"{tag}-pressed")
+                        finally:
+                            self.point_away(m)
+                            m.execute_script("window.synthesizeMouseEvent('mouseup', innerWidth-3, innerHeight-3, {button:0,clickCount:1}, {})")
+
+                        # Compare the actual painted pixels, including the 2px
+                        # focused outline, not the unchanged button rectangle.
+                        edges = [(dx, dy) for d in (.5, 1.5, 2.5)
+                                 for dx, dy in ((d, h/2), (w-d, h/2), (w/2, d), (w/2, h-d))]
+                        edge_pixels = lambda shot: [sample(shot, dx, dy) for dx, dy in edges]
+                        if state == "rest":
+                            rest_edges, rest_focus = edge_pixels(idle), sample(idle, 3.5, h/2)
+                        elif state == "keyboard":
+                            with self.subTest("keyboard outline"):
+                                self.assertEqual(edge_pixels(idle), rest_edges, "focus paints on the edge")
+                                self.assertNotEqual(sample(idle, 3.5, h/2), rest_focus, "focus ring is visible inside Back")
+                        with self.subTest("shade edges"):
+                            self.assertEqual(edge_pixels(hover), edge_pixels(idle), "hover paints on the edge")
+                            if state != "keyboard":
+                                self.assertEqual(edge_pixels(pressed), edge_pixels(idle), "press paints on the edge")
+                        self.assertNotEqual(sample(hover, 7, h/2), sample(idle, 7, h/2), "hover actually shades Back")
+                        self.assertNotEqual(sample(pressed, 7, h/2), sample(idle, 7, h/2), "press inside Back keeps its shade")
+
     def test_the_address_can_be_changed(self):
         """A click anywhere on the address selects all of it, as it was drawn.
         An address goes there in the same task, words start a new one, and
