@@ -10,6 +10,8 @@ Skink opens to your to-do list. Type what you want to do and press Enter, or pic
 
 The first time you start a task with the AI, choose **Otari**, **On this Mac** (or this computer) or **ChatGPT**. **Not now** leaves the task on your list. To switch later, click the AI’s name at the bottom left. **Using now** marks the default for new tasks. **Signed in** means you’re signed in to another AI you can choose. If continuing a conversation would send it to another online provider, Skink asks first. Choose **Share** or **Not now**. You can still read the conversation if you say no.
 
+When ChatGPT offers **Deep**, Skink asks for high effort if the model supports it. If not, Skink uses the highest effort below high, or the lowest above it if those are the only listed levels. If the model lists no levels, ChatGPT uses its own default.
+
 Use a video’s full-screen button to watch without the task list or conversation. Skink briefly shows which site is full screen. Press Escape to return to your task.
 
 ### Work with tasks

@@ -18174,7 +18174,7 @@ sys.exit(proc.wait())
             const protocol = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler);
             protocol.setSubstitution('skink-test', Services.io.newURI(arguments[0]));
             const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
-            fixture.levels = ['low', 'medium', 'high'];
+            fixture.levels = ['low', 'medium', 'high', 'xhigh', 'max'];
         """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
@@ -18192,6 +18192,18 @@ sys.exit(proc.wait())
         """)
         self.wait(lambda: sent(), "the first request", 30)
         self.assertEqual(sent()[0], ["fixture", "low", True])
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"),
+                  "the Quick reply to finish")
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Deep" in self.model_line(m), "the choices after the first reply")
+        self.real_click(m, '[data-stop="Deep"]')
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Deep"), "the Deep choice")
+        self.real_click(m, ".skink-answer-links button:first-child")
+        self.wait(lambda: "GPT Test" in self.model_line(m), "the model behind Deep")
+        self.real_click(m, "[data-testid=model-change]")
+        self.run_item(m, "Name a bird")
+        self.wait(lambda: len(sent()) == 2, "the Deep request", 30)
+        self.assertEqual(sent()[1], ["fixture", "high", True])
 
     def test_a_first_task_runs_on_chatgpt(self):
         m = self.run_app(ui_next=True)
