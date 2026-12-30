@@ -112,6 +112,9 @@ export function siteSearch(toolCall: unknown): Part[] | null {
   return ["Skink wants to search ", to.origin.replace(/^https:\/\//, ""), " for ", { quote: search, own: true }, "."];
 }
 
+// Only the agent sets this, after matching the live link. It still asks alone.
+const opensLink = (step: AskedStep) => step.act === "click" && step.role === "link" && step.effect === "open_link";
+
 const asksAlone = (step: AskedStep) => step.effect !== "none" || step.alwaysAsks.length > 0;
 
 /** The question in a permission request's tool call, or null when it isn't one
@@ -171,7 +174,7 @@ export function sentence({ site, steps: [step] }: PageAsk): Part[] {
       ? ["type ", { quote: step.text }, " in ", ...thing(step)]
       : step.act === "press"
         ? [`press ${keyName(step.key)} in `, ...thing(step)]
-        : ["press ", ...thing(step)];
+        : [opensLink(step) ? "open " : "press ", ...thing(step)];
   return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
@@ -219,7 +222,7 @@ export function warnings(step: AskedStep): string[] {
   const beside = asks.delete("sensitive");
   let biggest = CLAIMS.find(([effect]) => effect === step.effect)?.[1];
   // When Skink isn't sure, sending may be the least of it.
-  if (!biggest && step.effect !== "none") biggest = UNSURE;
+  if (!biggest && step.effect !== "none" && !opensLink(step)) biggest = UNSURE;
   if (!biggest && asks.has("form")) biggest = FORM;
   if (!biggest && asks.has("lineBreak")) biggest = "Typing this may send it.";
   if (!biggest && asks.size) biggest = UNCHECKED;

@@ -165,8 +165,10 @@ export interface Memory {
   id: string;
   content: string;
   provenance?: { source?: string; chat_id?: string; at?: string; site?: string | null } | null;
-  /** An AI looked for passwords in it. Online AIs get no others. */
+  /** An AI looked for passwords in it. Browsing has its own recall rule. */
   checked?: true;
+  browsing?: true;
+  visits?: string[];
 }
 export interface KnownSite {
   origin: string;

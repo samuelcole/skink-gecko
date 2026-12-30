@@ -61,6 +61,18 @@ function createFakeTransport(): FakeTransport {
   return fake;
 }
 
+test("an immediate layout refusal settles the request before a retry", { timeout: 1000 }, async () => {
+  const fake = createFakeTransport();
+  fake.transport.send = line => {
+    const { id } = JSON.parse(line);
+    fake.deliver({ jsonrpc: "2.0", id, error: { code: -32602, message: "stale layout" } });
+  };
+  const client = new AcpClient(fake.transport);
+  const request = client.replacePreferences(1, {});
+  fake.closeFromOtherSide(); // an unanswered request would get the disconnect error instead
+  await assert.rejects(request, /stale layout/);
+});
+
 test("a request resolves with the matching id's result", async () => {
   const fake = createFakeTransport();
   const client = new AcpClient(fake.transport);
