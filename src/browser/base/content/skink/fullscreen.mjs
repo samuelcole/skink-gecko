@@ -24,6 +24,11 @@ export function paneTabs(window, { panes, tabContainer, selected, anchor, sharin
       anchor.linkedBrowser = selected();
       return anchor;
     },
+    // Firefox's sharing indicator focuses the stream's browser in a
+    // window without tabs. Leave the choice of task to the shell.
+    set selectedTab(tab) {
+      tab?.linkedBrowser?.focus();
+    },
     getTabForBrowser(b) {
       if (!b || (b !== document.getElementById("chat") && !panes.contains(b))) return null;
       let tab = tabs.get(b);

@@ -10521,6 +10521,14 @@ class UINext(unittest.TestCase):
             return webrtcUI.getActiveStreams(true, true, false, false).some(s =>
                 s.browser === window.skinkPaneHost.selected() && s.types.camera && s.types.microphone);
         '''), 'both devices in Firefox’s sharing indicator')
+        m.execute_script('''
+            const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
+            const stream = webrtcUI.getActiveStreams(true, true, false, false).find(
+                s => s.browser === window.skinkPaneHost.selected());
+            window.gBrowser.selectedTab = stream.tab;
+        ''')
+        self.wait(lambda: m.execute_script('return document.activeElement === window.skinkPaneHost.selected()'),
+                  'sharing indicator focuses the page')
         self.wait(lambda: '/icon.svg' in self.requests, 'page icon requested')
         self.wait(lambda: m.execute_script('''
             const browser = window.skinkPaneHost.selected();
