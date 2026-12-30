@@ -8454,6 +8454,41 @@ class UINext(unittest.TestCase):
                           "never opens a conversation: the add itself failed")
         self.screenshot(m, f"{self._testMethodName}-after")
 
+    def test_a_failed_retry_does_not_replace_newer_typing(self):
+        # Fail the reply twice, holding the retry until the next draft is in the box.
+        agent = SCRIPTED_AGENT_MODEL.replace('        task(sid, status="running")', '''
+        task(sid, status="running")
+        if text == "Second":
+            while not os.path.exists(data + "/fail"):
+                time.sleep(0.05)
+            os.unlink(data + "/fail")
+            task(sid, status="failed")
+            out(id=m["id"], error={"code": -32603, "message": "Could not answer"})
+            continue''')
+        m = self.run_app(ui_next=True, agent=agent)
+        self.publish_model_state("ready")
+        self.wait_agent_ready(m)
+        self.run_item(m, "First")
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=conversation]')?.innerText.includes('First') &&
+                !document.querySelector('[data-testid=item-stop]');
+        """), "first answer")
+        box = "[data-testid=composer-input]"
+        draft = lambda: m.execute_script(f"return document.querySelector('{box}').value")
+        fail = self.data_root / "fail"
+        fail.touch()
+        self.real_type(m, box, "Second" + Keys.ENTER)
+        self.wait(lambda: draft() == "Second" and self.rows(m)[0]["run"], "failed reply returned")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+        prompts = self.data_root / "prompts.log"
+        self.wait(lambda: prompts.read_text().splitlines() == ["First", "Second", "Second"], "retry sent")
+        self.assertEqual(draft(), "")
+        self.real_type(m, box, "New draft")
+        fail.touch()
+        self.wait(lambda: not fail.exists() and self.rows(m)[0]["run"], "retry failed")
+        self.assertEqual(draft(), "New draft")
+        self.screenshot(m, self._testMethodName)
+
     def test_a_reply_stopped_before_it_is_sent_keeps_newer_typing_too(self):
         """A reply that's stopped while it waits was never sent, so it goes
         back in the box, ahead of anything typed since."""
@@ -12490,6 +12525,41 @@ class UINext(unittest.TestCase):
                   "the waiting run to start by itself and finish, once the model is", timeout=MODEL_STEP)
         self.complete_item(m, "[data-testid=item]:first-child")
         self.wait(lambda: len(self.rows(m)) == 1, "completing still works once the delay is over too")
+
+    def test_enter_during_composition_neither_sends_nor_renames(self):
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL)
+        self.publish_model_state("ready")
+        self.wait_agent_ready(m)
+
+        def choose_character(field):
+            # The IME, not the form, owns this Enter. A fresh Enter after
+            # composition ends should still submit the completed text.
+            self.assertTrue(m.execute_script("""
+                const input = document.querySelector(arguments[0]);
+                input.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+                const untouched = input.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: 'Enter', isComposing: true, bubbles: true, cancelable: true,
+                }));
+                input.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true}));
+                return untouched && document.activeElement === input;
+            """, script_args=[field]))
+
+        box = "[data-testid=add-input]"
+        self.real_type(m, box, "Books")
+        choose_character(box)
+        self.assertEqual(self.rows(m), [])
+        self.real_type(m, box, " today" + Keys.ENTER)
+        prompts = self.data_root / "prompts.log"
+        self.wait(lambda: prompts.exists() and prompts.read_text().splitlines() == ["Books today"], "only the completed text sent")
+        self.assertEqual([row["name"] for row in self.rows(m)], ["Books today"])
+        self.real_click(m, "[data-testid=item-edit]")
+        field = "[data-testid=item-edit-input]"
+        self.real_type(m, field, Keys.END + " at")
+        choose_character(field)
+        self.assertEqual(m.execute_script("return document.querySelector('.skink-item-edit').dataset.name"), "Books today")
+        self.real_type(m, field, " noon" + Keys.ENTER)
+        self.wait(lambda: self.rows(m)[0]["name"] == "Books today at noon", "rename saved")
+        self.screenshot(m, self._testMethodName)
 
     def test_rename_in_the_list(self):
         """Edit changes a task's name in its row, by mouse and keyboard
