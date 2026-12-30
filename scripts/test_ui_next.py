@@ -21927,6 +21927,15 @@ sys.exit(proc.wait())
         """))
         self.assertFalse(self.pointed(m, "passage", tab)["marked"])
         self.screenshot(m, self._testMethodName + "-aside")
+        self.look(m, 390, 800)
+        self.wait(lambda: m.execute_script("""
+            const back = document.querySelector('[data-testid=put-away]');
+            const button = document.querySelector('[data-testid=see-page]')?.getBoundingClientRect();
+            return back?.getAnimations().some(a => a.effect.getTiming().iterations === Infinity) &&
+              button?.left >= 0 && button.right <= window.innerWidth && button.height >= 44;
+        """), "Back to page to pulse, with the site button on screen")
+        self.screenshot(m, self._testMethodName + "-narrow")
+        self.look(m, 1280, 800)
         self.real_click(m, "[data-testid=see-page]")
         self.wait(lambda: m.execute_script("return !!window.skinkPaneHost.selected() && !document.querySelector('[data-testid=see-page]')")
                   and self.pointed(m, "passage")["marked"], "the requested passage on return")
