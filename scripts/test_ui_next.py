@@ -10521,6 +10521,11 @@ class UINext(unittest.TestCase):
             return webrtcUI.getActiveStreams(true, true, false, false).some(s =>
                 s.browser === window.skinkPaneHost.selected() && s.types.camera && s.types.microphone);
         '''), 'both devices in Firefox’s sharing indicator')
+        self.assertTrue(m.execute_script('''
+            const box = document.querySelector('[data-testid=add-input]');
+            box.focus();
+            return document.activeElement === box;
+        '''), 'keyboard starts outside the page')
         m.execute_script('''
             const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
             const stream = webrtcUI.getActiveStreams(true, true, false, false).find(
