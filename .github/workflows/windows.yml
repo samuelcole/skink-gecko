@@ -1,4 +1,4 @@
-name: Build Skink Gecko for Windows
+name: Build Skink for Windows
 
 on:
   workflow_dispatch:
@@ -291,24 +291,24 @@ jobs:
 
       - name: Check first launch in the default window
         run: |
-          python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
+          python scripts/test_ui_next.py "C:/Program Files/Skink" --output "$PWD/results" \
             UINext.test_a_new_person_starts_in_the_new_window
 
       - name: Check conversations, pages and Settings with a stand-in AI
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
+          python scripts/test_ui_next.py "C:/Program Files/Skink" --output "$PWD/results" \
             UINext.test_online_answer_survives_a_quit UINext.test_stop_an_online_task \
             UINext.test_an_online_model_uses_a_sites_own_tool UINext.test_settings_sign_out_of_otari
 
       - name: Check the installed package
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: scripts/check.sh "C:/Program Files/Skink Gecko"
+        run: scripts/check.sh "C:/Program Files/Skink"
 
       - name: Check the old window
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python scripts/test_native.py "C:/Program Files/Skink Gecko" unused "$PWD/results" \
+          python scripts/test_native.py "C:/Program Files/Skink" unused "$PWD/results" \
             Native.test_gateway Native.test_gateway_environment Native.test_gateway_stop \
             Native.test_gateway_restore Native.test_gateway_history \
             Native.test_gateway_page_permissions Native.test_gateway_page_permissions_early Native.test_gateway_page_permissions_covered \

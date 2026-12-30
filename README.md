@@ -61,12 +61,12 @@ The first completed reply saves the choice for this chat. If switching fails, Sk
 ## What you need to run it
 
 - A Mac with Apple silicon and macOS 14 or later;
-- an x86-64 PC running Windows 11. Run `skink-gecko-<version>+<N>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
+- an x86-64 PC running Windows 11. Run `skink-<version>+<N>-setup.exe`; it installs for everyone who uses the PC and asks for an administrator's permission. The installer isn't signed yet, so Windows SmartScreen warns before running it; or
 - an x86-64 PC running Ubuntu 24.04 or newer (or another distribution with glibc 2.39 and GTK 3). Install the `.deb` with `sudo apt install ./skink-gecko_<version>_amd64.deb`; it adds **Skink** to the applications menu and `skink-gecko` to the path.
 
 To install on a Mac, download `Skink.zip` from the newest pre-release on this repository's [Releases](../../releases) page, open it, and drag **Skink** to Applications. (`Skink-Gecko.zip` is the same app for installed copies to update from. It holds `Skink Gecko.app`, the name they look for.) It is signed and notarized, so it opens without a security warning. You don't need `Skink-Memory.zip`: the app downloads memory from the same release and checks its digest itself. The browser profile lives in `~/Library/Application Support/Skink Gecko`, apart from Firefox's; chats, models and memory live in `~/Library/Application Support/Skink`. After that it [updates itself](#updates).
 
-On Windows, running a newer installer updates the app in place. Removing it under **Settings → Apps → Installed apps** keeps your profile, chats, memory and models. To delete those too, remove the two folders named under [where data lives](#where-data-lives-on-windows-and-linux).
+On Windows, running a newer Skink installer updates the app in place. If you installed the preview named **Skink Gecko**, uninstall it under **Settings → Apps → Installed apps** first; otherwise you can end up with both copies. The uninstall leaves your profile files, chats, memory and models on disk. If Skink opens with an empty browser profile, open `about:profiles` and set your old profile as the default, then restart Skink. If you pinned the preview or made it your default browser, do that again for Skink. To delete the data too, remove the two folders named under [where data lives](#where-data-lives-on-windows-and-linux).
 
 To open links from other apps in Skink, make it your default browser: on a Mac, choose Skink under **System Settings → Desktop & Dock → Default web browser**; on Windows, choose it under **Settings → Apps → Default apps**; on Ubuntu, choose it under **Settings → Default Applications → Web**, or run `xdg-settings set default-web-browser skink-gecko.desktop`. In the new window, a link opens beside the list, replacing any previous page opened this way.
 
@@ -209,7 +209,7 @@ Build on the oldest Ubuntu you support: the agent is compiled with the system co
 
 ### Build for Windows
 
-The **Build Skink Gecko for Windows** workflow runs on hosted x86-64 Windows runners. Run it from the Actions tab; it takes a little over two hours. Four jobs build the agent, Firefox and the memory runtime, then make the installer. The last job installs it, checks chat in the installed app, installs it again as an update, removes it and checks that the data stays. It uploads `skink-gecko-windows`: the installer and `Skink-Memory-windows-x86_64.tar.gz`.
+The **Build Skink for Windows** workflow runs on hosted x86-64 Windows runners. Run it from the Actions tab; it takes a little over two hours. Four jobs build the agent, Firefox and the memory runtime, then make the installer. The last job installs it, checks chat in the installed app, installs it again as an update, removes it and checks that the data stays. It uploads `skink-gecko-windows`: the installer and `Skink-Memory-windows-x86_64.tar.gz`.
 
 To build on your own x86-64 Windows PC, install [MozillaBuild](https://firefox-source-docs.mozilla.org/setup/windows_build.html) in `C:\mozilla-build`, Visual Studio's C++ build tools, CMake, Ninja, Node.js, pnpm, 7-Zip, Python 3.12 and [vcpkg](https://vcpkg.io) with `curl:x64-windows`. Set Git's `core.autocrlf` to `false` before cloning, since CRLF line endings break the patches and scripts, and `core.longpaths` to `true`. In Git Bash:
 
@@ -227,7 +227,7 @@ python scripts/check-dlls.py dist/skink/bin
 export SKINK_WORK_DIR="$(mktemp -d)" SKINK_AGENT_DIR=dist/skink/bin
 scripts/prepare-memory.sh && scripts/memory-archive.sh   # the memory archive and its manifest
 scripts/check.sh dist/skink
-scripts/package-windows.sh       # dist/skink-gecko-<version>+<N>-setup.exe
+scripts/package-windows.sh       # dist/skink-<version>+<N>-setup.exe
 ```
 
 The agent is built apart from Firefox because Visual Studio's environment changes what Firefox's configure finds. The installer is Firefox's own NSIS installer with Skink's branding. The agent ships with the Visual C++ runtime and every other library it needs, and `scripts/check-dlls.py` fails if one is missing.
@@ -331,14 +331,14 @@ The package and the memory archive aren't signed. The app checks the archive aga
 A Windows release also goes with a published Mac release, because the app downloads memory from the same `build-<N>`:
 
 1. Publish the Mac release with `scripts/release.sh --publish`, and note its number.
-2. Run **Build Skink Gecko for Windows** on that commit with **build** set to the number.
-3. Download `skink-gecko-windows` and add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
+2. Run **Build Skink for Windows** on that commit with **build** set to the number.
+3. Download `skink-gecko-windows` and add both files to the release: `gh release upload build-<N> skink-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
 
 Nothing is signed yet. Until it is, SmartScreen warns about the installer, Windows shows an unknown publisher when it asks for permission, and users have only the release page to trust. Signing needs an Authenticode certificate in Skink's name, or a hosted signing service that issues one. Neither is set up for this repo. Once one is, sign and timestamp with `signtool sign /fd SHA256 /tr <timestamp server> /td SHA256`, in this order, because each file is packed inside the next:
 
 1. in `dist/skink`: every `.exe` and `.dll` that isn't already signed, including `bin/skink-agent.exe` and `uninstall/helper.exe`;
 2. `dist/installer/setup.exe`;
-3. the finished `dist/skink-gecko-*-setup.exe`, after `scripts/package-windows.sh`.
+3. the finished `dist/skink-*-setup.exe`, after `scripts/package-windows.sh`.
 
 The memory archive needs no signature of its own: the app checks it against the digest packed in the installer.
 
@@ -374,7 +374,7 @@ Test on a throwaway x86-64 Windows 11 PC or virtual machine: the installer insta
 ```powershell
 scripts/check-windows-install.ps1 install
 python -m pip install marionette_driver==3.8.0 psutil==5.9.8
-python scripts/test_native.py "C:/Program Files/Skink Gecko" unused results Native.test_gateway
+python scripts/test_native.py "C:/Program Files/Skink" unused results Native.test_gateway
 scripts/check-windows-install.ps1 update-remove
 ```
 
