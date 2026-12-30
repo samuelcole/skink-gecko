@@ -6273,9 +6273,17 @@ class UINext(unittest.TestCase):
         self.columns_settled(m)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: pressed == ["ann"], "the button, on show again", 30)
+        # An answered question doesn't keep the conversation there.
+        self.wait(lambda: m.execute_script("return document.querySelector('.conversation .edge-toggle').disabled === false"), "the conversation can be hidden again", 10)
 
     def test_page_aside_and_closed_while_skink_asks(self):
-        """A question doesn't outlive its page, hidden under the hand or not."""
+        """A question doesn't outlive its page: hidden under the hand, behind
+        a sign-in, or in another task."""
+        for hidden in ("hand", "sign-in", "another task"):
+            with self.subTest(hidden):
+                self.closes_while_skink_asks(hidden)
+
+    def closes_while_skink_asks(self, hidden):
         m, server, pressed = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.look(m, 1280, 800)
@@ -6283,11 +6291,20 @@ class UINext(unittest.TestCase):
         self.run_item(m, "press ann")
         self.wait(asked, "the question", 60)
         self.columns_settled(m)
-        let_go = self.page_edge(m, -100, -900, drop=False)
-        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')"), "the page to go", 5)
-        self.assertTrue(asked())
-        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.list()[0].tab))")
-        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the question to go with its page", 10)
+        let_go = lambda: None
+        if hidden == "hand":
+            let_go = self.page_edge(m, -100, -900, drop=False)
+            self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside')"), "the page to go", 5)
+        elif hidden == "sign-in":
+            m.execute_script("window.endSignIn = window.skinkPaneHost.openSignIn('about:blank', () => {})")
+        else:
+            self.run_item(m, "say bob")
+        if hidden != "another task":
+            self.assertTrue(asked())
+        m.execute_script("const host = window.skinkPaneHost; host.close(String(host.list().find(p => p.url.endsWith('/ann.html')).tab))")
+        if hidden == "sign-in":
+            m.execute_script("window.endSignIn()")
+        self.wait(lambda: self.row(m, "ann")["status"] != "Needs your answer", "the question to go with its page", 10)
         let_go()
         self.assertEqual(pressed, [])
 
@@ -6326,6 +6343,21 @@ class UINext(unittest.TestCase):
                 self.open_row(m, names[0])
                 self.wait(lambda: self.showing(m) == names[0][5:] and not now()["aside"], "a's page, as it was", 5)
 
+    def test_page_edge_and_the_keyboard(self):
+        """The side under the hand is hidden from the keyboard."""
+        m = self.start_beside_page()
+        self.look(m, 1280, 800)
+        dragging = lambda: m.execute_script("return document.documentElement.hasAttribute('dragging-edge')")
+        for button in (".tasks .edge-toggle", "[data-testid=page-toggle]"):
+            with self.subTest(button):
+                self.columns_settled(m)
+                let_go = self.page_edge(m, 40, drop=False, side="tasks")
+                self.wait(dragging, "the drag", 5)
+                m.execute_script("document.querySelector(arguments[0]).click()", script_args=[button])
+                self.wait(lambda: not dragging(), "the drag to be called off", 5)
+                let_go()
+                m.execute_script("document.querySelector(arguments[0]).click()", script_args=[button])
+
     def test_reply_edge_and_a_question(self):
         """In a narrow window, a question calls off a drag of the reply's edge."""
         m = self.start_beside_page()
@@ -6334,6 +6366,12 @@ class UINext(unittest.TestCase):
         if bar() == "away":
             self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the open reply")
+        self.columns_settled(m)
+        for _ in range(2):  # the second one of a task, too
+            self.question_calls_it_off(m, bar)
+
+    def question_calls_it_off(self, m, bar):
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "Skink to be done")
         self.columns_settled(m)
         self.real_type(m, "[data-testid=composer-input]", "ask to hold two places")
         let_go = self.page_edge(m, -40, -700, drop=False, axis="y")
@@ -6344,6 +6382,8 @@ class UINext(unittest.TestCase):
         let_go()
         time.sleep(0.5)
         self.assertEqual((m.execute_script(self.ASIDE)["aside"], bar()), (False, "up"))
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), "the no to arrive")
 
     def test_page_aside_after_allow(self):
         """A press already allowed doesn't happen once the page is aside."""
@@ -6372,6 +6412,7 @@ class UINext(unittest.TestCase):
             return [root.hasAttribute("page-aside"), root.hasAttribute("talk-hidden"), root.hasAttribute("dragging-edge")];
         """)
         task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+        url = self.showing(m)
         put = lambda on: m.execute_script("window.skinkPaneHost.setAside(arguments[0], arguments[1])", script_args=[task, on])
         with self.subTest("the window changes size"):
             let_go = self.page_edge(m, -100, -900, drop=False)
@@ -6439,6 +6480,20 @@ class UINext(unittest.TestCase):
             self.wait(lambda: state()[0], "the page to go", 5)
             m.execute_script("const host = window.skinkPaneHost; host.close(String(host.frontOf(arguments[0]).browserId), {failed: true})", script_args=[task])
             self.wait(lambda: not state()[0], "no way back to nothing", 5)
+        with self.subTest("a page that failed as it was pulled back"):
+            m.execute_script("window.skinkPaneHost.setAside(arguments[0], false)", script_args=[task])
+            self.run_item(m, "open " + url)
+            self.wait(lambda: self.showing(m) == url, "another page")
+            task = m.execute_script("return window.skinkPaneHost.selected().skinkTask")
+            put(True)
+            self.wait(lambda: state()[0], "the page to go", 5)
+            self.columns_settled(m)
+            let_go = self.page_edge(m, 60, 300, drop=False)
+            self.wait(lambda: not state()[0], "the page under the hand", 5)
+            m.execute_script("const host = window.skinkPaneHost; host.close(String(host.frontOf(arguments[0]).browserId), {failed: true})", script_args=[task])
+            self.wait(lambda: not state()[2], "the drag to be called off", 5)
+            let_go()
+            self.assertTrue(m.execute_script("return window.skinkPaneHost.keepsAside(arguments[0])", script_args=[task]))
 
     def test_page_aside_is_each_tasks_own(self):
         """Another task's page isn't put aside, and Skink opening a page
