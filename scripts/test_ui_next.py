@@ -21658,6 +21658,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.assertIn("Bread and cheese.", json.dumps(messages))
         m = self.restart(m)
         self.wait_agent_ready(m)
+        self.wait(lambda: len(self.rows(m)) == 1, "the saved task")
         self.open_row(m, task)
         self.assertEqual(dict(request=json.dumps(messages).count(question), live=live,
                               reopened=copies("reopened")), dict(request=1, live=1, reopened=1))
@@ -21821,6 +21822,10 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
+        if action == "credit":
+            # Try again asked for a retry, but the agent already opened the page.
+            # Without its confirmation the window must keep both attempts.
+            self.assertEqual(pane().count(question), 2)
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
         self.assertEqual(self.requests.count("/?view=rose"), int(change_query), "different query")
         if moved or root:
@@ -21835,6 +21840,13 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
         self.assertEqual(calls, expected + int(change_query), "open calls in the same task")
         self.screenshot(m, self._testMethodName)
+        if action == "credit":
+            m = self.restart(m)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 1, "the saved task")
+            self.open_row(m, question)
+            self.wait(lambda: "Another summary." in pane(), "the fresh answer on replay")
+            self.assertEqual(pane().count(question), 3, "both attempts and the fresh request")
 
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""
