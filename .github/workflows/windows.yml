@@ -231,8 +231,7 @@ jobs:
           name: skink-memory-windows
           path: dist
 
-      - &check-package-app
-        name: Check the app
+      - name: Check the app
         run: scripts/check.sh dist/skink
 
       - &check-memory-download
@@ -281,17 +280,19 @@ jobs:
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
           SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
           SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
-          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          SIGNING_PUBLISHER_SHA256: ${{ vars.SIGNING_PUBLISHER_SHA256 }}
         run: |
-          $required = 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE', 'SIGNING_PUBLISHER'
+          $required = 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'SIGNING_ENDPOINT', 'SIGNING_ACCOUNT', 'SIGNING_PROFILE', 'SIGNING_PUBLISHER_SHA256'
           $missing = @($required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
           if ($missing) { throw "Missing windows-signing variables: $($missing -join ', ')" }
           if ($env:SIGNING_ENDPOINT -notmatch '^https://[a-z0-9-]+\.codesigning\.azure\.net/?$') {
             throw 'Use a Microsoft Artifact Signing regional endpoint.'
+          }
+          if ($env:SIGNING_PUBLISHER_SHA256 -notmatch '^[a-f0-9]{64}$') {
+            throw 'SIGNING_PUBLISHER_SHA256 must be a SHA-256 hex digest.'
           }
       - *package-line-endings
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,7 +302,8 @@ jobs:
       - *download-app
       - *download-agent
       - *download-memory
-      - *check-package-app
+      # scripts/check.sh runs the agent binary. Leave that to Install and check,
+      # where neither the app nor the installer has access to the signing identity.
       - *check-memory-download
       - name: Log in to Azure through OIDC
         uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
@@ -310,7 +312,8 @@ jobs:
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          # Signer is scoped to one certificate profile and need not be able to list subscriptions.
+          allow-no-subscriptions: true
 
       - name: Select app files to sign
         id: app-files
@@ -329,7 +332,7 @@ jobs:
       - name: Verify app signatures
         shell: pwsh
         env:
-          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          SIGNING_PUBLISHER_SHA256: ${{ vars.SIGNING_PUBLISHER_SHA256 }}
           SIGNED_APP_FILES: ${{ steps.app-files.outputs.files }}
         run: scripts/windows-signatures.ps1 verify-app
       - name: Select the setup program
@@ -348,7 +351,7 @@ jobs:
       - name: Verify the setup signature
         shell: pwsh
         env: &publisher
-          SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+          SIGNING_PUBLISHER_SHA256: ${{ vars.SIGNING_PUBLISHER_SHA256 }}
         run: scripts/windows-signatures.ps1 verify-setup
       - *make-installer
       - name: Select the finished installer

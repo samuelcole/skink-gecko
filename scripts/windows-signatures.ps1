@@ -41,10 +41,11 @@ function Verify($Files, $NewSignatures = @()) {
     if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed ($LASTEXITCODE): $($file.Name)" }
     if ($file.FullName -in $NewSignatures) {
       $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
-      if (-not $signature.SignerCertificate -or [string]::IsNullOrWhiteSpace($env:SIGNING_PUBLISHER) -or
-          $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne $env:SIGNING_PUBLISHER) {
-        throw "Unexpected signing publisher: $($file.Name)"
-      }
+      if (-not $signature.SignerCertificate) { throw "Missing signer certificate: $($file.Name)" }
+      $name = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+      $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($name)))
+      # Compare the display name without printing it in the public workflow logs.
+      if ($digest -ne $env:SIGNING_PUBLISHER_SHA256) { throw "Unexpected signing publisher: $($file.Name)" }
     }
   }
 }

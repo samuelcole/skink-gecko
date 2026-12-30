@@ -331,16 +331,12 @@ The package and the memory archive aren't signed. The app checks the archive aga
 A Windows release also goes with a published Mac release, because the app downloads memory from the same `build-<N>`:
 
 1. Publish the Mac release with `scripts/release.sh --publish`, and note its number.
-2. Run **Build Skink Gecko for Windows** on that commit with **build** set to the number.
-3. Download `skink-gecko-windows` and add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
+2. Run **Build Skink Gecko for Windows** with **build** set to the number. For a signed release, select **sign**, dispatch on `main` at the intended release commit, and leave **source_run** empty. Verify the run's commit before using its artifacts.
+3. After the installed-app checks pass, download `skink-gecko-windows` and test those exact files on a clean Windows 11 machine. With release approval, add both files to the release: `gh release upload build-<N> skink-gecko-*-setup.exe Skink-Memory-windows-x86_64.tar.gz`.
 
-Nothing is signed yet. Until it is, SmartScreen warns about the installer, Windows shows an unknown publisher when it asks for permission, and users have only the release page to trust. Signing needs an Authenticode certificate in Skink's name, or a hosted signing service that issues one. Neither is set up for this repo. Once one is, sign and timestamp with `signtool sign /fd SHA256 /tr <timestamp server> /td SHA256`, in this order, because each file is packed inside the next:
+Signing requires a [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) Public Trust profile and the protected `windows-signing` GitHub environment. The signing job uses short-lived Azure credentials through GitHub OIDC, not a stored key. It signs and verifies the app's `.exe` and `.dll` files (keeping valid vendor signatures), the inner `setup.exe`, and finally the installer itself. A signing or verification failure stops the job before upload. The workflow records both asset hashes; the app checks the memory archive against the digest packed in the installer.
 
-1. in `dist/skink`: every `.exe` and `.dll` that isn't already signed, including `bin/skink-agent.exe` and `uninstall/helper.exe`;
-2. `dist/installer/setup.exe`;
-3. the finished `dist/skink-gecko-*-setup.exe`, after `scripts/package-windows.sh`.
-
-The memory archive needs no signature of its own: the app checks it against the digest packed in the installer.
+Leave **sign** off for an unsigned build. Windows may show an unknown publisher and SmartScreen may warn; don't disable Windows protections to install it. A signed installer shows the verified publisher but may still draw a SmartScreen warning.
 
 ## Test the packaged app
 
