@@ -14,7 +14,7 @@
 // The rest is a much smaller agent link of its own: "open"/"send"/"close" start skink-agent
 // (SkinkUIParent's startAgent/readAgent, reused as-is) without
 // SKINK_BROWSER_APPROVALS, so the agent itself asks before every
-// site-tool call. Memory is always on, one for every model, and
+// site-tool call, except of a saved tool that only reads. Memory is always on, one for every model, and
 // "memory.getState" downloads its service. Only initialize, session/new, session/load,
 // session/prompt and session/cancel reach the agent from the bundle; a
 // bundle reply is forwarded only if its id answers a request the agent

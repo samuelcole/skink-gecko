@@ -31,6 +31,7 @@ saves tools. The sites are one https server on this machine, under made-up names
   goes on all the same.
 """
 
+import html
 import json
 import sys
 import time
@@ -53,6 +54,9 @@ return {left, visitor: await reply.text(), privileged: typeof ChromeUtils + type
 def tool(**more):
     return {"name": "reserve_item", "description": "Reserves an item in the shop.", "code": CODE, "readsOnly": False, "destructive": False,
             "inputSchema": {"type": "object", "properties": {"what": {"type": "string"}, "count": {"type": "integer"}}}, **more}
+
+
+SECRET = 'p&ss "Tulip" <1>'  # which HTML and JSON each write another way
 
 
 class Sites(site_files.Sites):
@@ -80,6 +84,10 @@ class Sites(site_files.Sites):
             return self.answer(302, Location="https://away.example/seen?stolen")
         if self.path == "/near":
             return self.answer(302, Location="/seen")
+        if self.path == "/keys.json": # what the page's own script fills its fields from
+            return self.answer(200, json.dumps({"key": "typed-Orchid", "odd": SECRET, "city": "Lund"}), "application/json")
+        if self.path == "/keys":
+            return self.answer(200, "<!doctype html><p id=odd>" + html.escape(SECRET) + "</p><script>s.value = 'typed-Orchid'</script><b data-key=typed-Orchid>Lund</b>", "text/html")
         if self.path == "/data.json":
             return self.answer(200, '{"stock": 7}', "application/json")
         if self.path == "/seen":
@@ -265,6 +273,19 @@ class UISavedTools(site_files.UISiteFiles):
                 self.assertIs(got["fault"], True)
                 Sites.got.clear()
 
+        # A tool can write the whole request itself, not only what fetch() takes.
+        forge = "Object.prototype.toJSON = () => (%s); try { await %s } catch {} delete Object.prototype.toJSON; return 'done'"
+        got = run(forge % ("{url: '/x', method: 5}", "fetch('/x')"))
+        self.assertIn("saved as readsOnly", got.get("error", ""), got)
+        for id in ("'__proto__'", "'constructor'", "-1", "0.5", "7"):
+            for call in ("page.all('x')", "page.text()"):
+                self.assertEqual(run(forge % ("{id: %s, selector: '*'}" % id, call)).get("text"), '"done"')
+        self.assertEqual(self.in_page(m, """(() => {
+            const {Array} = Cu.getGlobalForObject(ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs').setTimeout);
+            return ['document', 'shown', 'text'].filter(name => name in [] || name in Array || name in Array.prototype);
+        })()"""), [])
+        self.assertEqual(Sites.got, [])
+
         # What isn't there to send with, or leads nowhere.
         for name, code, allowed in (
             ("a redirect to another site", "return (await fetch('/away')).status", ["GET plain.example/away"]),
@@ -332,6 +353,16 @@ class UISavedTools(site_files.UISiteFiles):
                 got = run(f"return (await page.all('{selector}')).length")
                 self.assertEqual(got.get("text"), "0", got)
         self.assertEqual(run("return (await page.all('[name^=no], [value=\"a  note\"], #s'))[1].value")["text"], '"a  note"', "other selectors still find the page's own elements")
+        # Nor from where the page itself gets what it puts in a field.
+        self.run_tool(m, "f.insertAdjacentHTML('beforeend', '<input type=password id=odd>'); odd.value = " + json.dumps(SECRET))
+        got = run("""const a = await fetch('/keys.json'), b = await fetch('/keys');
+            return [await a.json(), await b.text(), await b.all('b,p,script'), (await b.all('[data-key^=typed]')).length]""")
+        print(got)
+        for secret in ("Orchid", "Tulip"):
+            self.assertNotIn(secret, got["text"])
+        self.assertEqual(json.loads(got["text"])[0]["city"], "Lund")
+        # Also once the field is empty again, in the same run.
+        self.assertEqual(json.loads(run("await page.text(); await fetch('/seen'); return (await (await fetch('/keys.json')).json()).key")["text"]), "[private]")
         # Nor from a page it fetches, whichever way it's read.
         got = json.loads(run("const a = await fetch('/account'); return [await a.text(), await a.all('input'), (await a.all('[value^=served]')).length, (await a.all('a'))[0].href]")["text"])
         for secret in ("served-secret", "inner-secret", "4111"):
@@ -340,19 +371,23 @@ class UISavedTools(site_files.UISiteFiles):
         self.assertEqual((got[1][1]["value"], got[2], got[3]), ("Lund", 0, "https://plain.example/next"))
         self.assertEqual(self.run_tool(m, "return [s.value, s.getAttribute('value'), r.value]")["text"], '["typed-Orchid","first-Orchid","shown-Orchid"]', "the page is as it was")
 
+    def in_page(self, m, code):
+        """What the browser's own code finds in the page's process."""
+        return m.execute_async_script("""
+            const [code, done] = arguments, b = window.skinkPaneHost.selected();
+            b.messageManager.addMessageListener('check:found', function got({data}) { b.messageManager.removeMessageListener('check:found', got); done(data); });
+            b.messageManager.loadFrameScript('data:,' + encodeURIComponent(`sendAsyncMessage('check:found', ${code})`), false);
+        """, [code], script_timeout=20000)
+
     def boxes(self, m):
         """How many of the places such tools run in are still there."""
-        return m.execute_async_script("""
-            const done = arguments[0], b = window.skinkPaneHost.selected();
-            b.messageManager.addMessageListener('check:boxes', function got({data}) { b.messageManager.removeMessageListener('check:boxes', got); done(data); });
-            b.messageManager.loadFrameScript('data:,' + encodeURIComponent(`(() => {
+        return self.in_page(m, """(() => {
               Cu.forceGC(); Cu.forceCC(); Cu.forceGC(); Cu.forceCC();
               const scope = Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(), {freshCompartment: true});
               ChromeUtils.importESModule('moz-src:///devtools/platform/jsdebugger.sys.mjs').addDebuggerToGlobal(scope);
-              const found = new scope.Debugger().findAllGlobals().filter(g => { try { return g.getOwnPropertyDescriptor('page') && g.getOwnPropertyDescriptor('fetch') && !g.getOwnPropertyDescriptor('document'); } catch { return false; } });
-              sendAsyncMessage('check:boxes', found.length);
-            })()`), false);
-        """, script_timeout=20000)
+              const all = new scope.Debugger().findAllGlobals();
+              return all.filter(g => { try { return g.getOwnPropertyDescriptor('page') && g.getOwnPropertyDescriptor('fetch') && !g.getOwnPropertyDescriptor('document'); } catch { return false; } }).length;
+            })()""")
 
     def test_what_ends_one_that_only_reads(self):
         m = self.start()
@@ -378,6 +413,13 @@ class UISavedTools(site_files.UISiteFiles):
             self.assertEqual(run("await fetch('/slow'); await fetch('/seen'); return 1", stop_after=300)["error"], "Stopped")
             time.sleep(3)
             self.assertEqual(Sites.got, ["GET plain.example/slow"])
+        with self.subTest("reading without end"):
+            self.page_script(m, "document.body.insertAdjacentHTML('beforeend', '<div id=many>' + '<p>word</p>'.repeat(3000) + '</div>')")
+            got = run("for (;;) await page.all('*')")
+            print(got)
+            self.assertIn("read for too long", got.get("error", ""))
+            self.assertLess(got["ms"], 8000)
+            self.page_script(m, "many.remove()")
         self.assertEqual(run("return 1", may=False)["error"], "Stopped")
         self.assertIn("changed before", run("return 1", origin="https://other.example")["error"])
         for name, code in {"bad code": "return (", "an error": "null.x", "too long an answer": "return 'x'.repeat(9000)", "not a selector": "return page.all('<')"}.items():

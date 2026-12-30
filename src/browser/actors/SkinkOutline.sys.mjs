@@ -487,9 +487,11 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
 
 const MAX_FETCHES = 100;
 const MAX_FETCH_BYTES = 10 * 1024 * 1024;
+const MAX_FETCHED_BYTES = 50 * 1024 * 1024; // in one run
 const MAX_ELEMENTS = 1000;
 const MAX_TEXT = 5 * 1024 * 1024;
 const MAX_READ_MS = 1000;
+const MAX_READING_MS = 3000; // in one run
 
 // Runs in the sandbox, before the tool. `ask` answers with JSON.
 const PRELUDE = `(ask, url, title) => {
@@ -538,14 +540,19 @@ const holdsSecret = (value, hidden) => hidden.all.has(plain(value)) ||
   (hidden.values.size > 0 && conceal(value, hidden) !== plain(value));
 
 /** The elements a tool's selector names. A selector can ask how an attribute
- * begins, so on a page with a secret it's put to a copy without any. */
+ * begins, or whether a field is filled in, so when there's a secret it's put to
+ * a copy without any, in a document that loads nothing. */
 function matching(document, selector, hidden) {
-  let from = document;
-  if (hidden.all.size) {
-    from = document.cloneNode(true);
-    for (const el of from.querySelectorAll("*")) {
+  const real = hidden.all.size ? [...document.querySelectorAll("*")] : null;
+  let from = document, copies;
+  if (real?.length) {
+    from = document.implementation.createHTMLDocument("");
+    from.replaceChild(from.importNode(document.documentElement, true), from.documentElement);
+    copies = [...from.querySelectorAll("*")];
+    copies.forEach((el, i) => {
+      if (secretField(real[i]) || (FIELDS.has(el.localName) && holdsSecret(real[i].value ?? "", hidden))) el.value = "";
       for (const { name, value } of [...el.attributes]) if (holdsSecret(value, hidden)) el.removeAttribute(name);
-    }
+    });
   }
   let found;
   try {
@@ -554,29 +561,39 @@ function matching(document, selector, hidden) {
     throw new Error("That isn't a CSS selector.");
   }
   if (from === document) return found;
-  const real = [...document.querySelectorAll("*")];
-  const places = new Map([...from.querySelectorAll("*")].map((el, i) => [el, i]));
+  const places = new Map(copies.map((el, i) => [el, i]));
   return found.map(el => real[places.get(el)]);
 }
 
-/** A fetched page as text, without what its password and card fields came with,
- * or that same value elsewhere in it. A search skips what's in a template,
- * which is how a site sends the inside of its components. */
-function withoutSecrets(text, document) {
-  const hidden = { values: new Set(), all: new Set(), around: new Set() };
+/** Empties the password and card fields of a fetched page, and notes in `known`
+ * what they came with. A search skips what's in a template, which is how a site
+ * sends the inside of its components. */
+function emptied(document, known) {
+  let had = false;
   const trees = [document];
   for (const tree of trees) {
     for (const template of tree.querySelectorAll("template")) trees.push(template.content);
     for (const el of tree.querySelectorAll("input,textarea")) {
       const first = plain(el.defaultValue);
       if (!first || !(secretField(el) || cardNumber(first))) continue;
-      hidden.all.add(first);
-      if (first.length >= 6) hidden.values.add(first);
+      had = true;
+      known.add(first);
       if (el.localName === "input") el.removeAttribute("value");
       else el.textContent = "";
     }
   }
-  return hidden.all.size ? conceal(document.documentElement.outerHTML, hidden) : text;
+  return had;
+}
+
+/** A page as it was sent, without `hidden`, also as HTML or JSON writes it. */
+function concealSource(text, hidden) {
+  const forms = [...hidden.values].flatMap(value => {
+    const html = value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    return [value, html, html.replaceAll('"', "&quot;"), html.replaceAll('"', "&quot;").replaceAll("'", "&#39;"), JSON.stringify(value).slice(1, -1)];
+  });
+  // The longest first, or a part of one could hide the rest of another.
+  const values = new Set(forms.sort((a, b) => b.length - a.length));
+  return conceal(text, { values, all: values });
 }
 
 /**
@@ -591,9 +608,34 @@ export function giveReading(win, box, global, refuse) {
   const origin = document.nodePrincipal.originNoSuffix;
   const stop = new win.AbortController();
   const read = [{ document, live: true }]; // the page, then what it fetched
+  const known = new Set(); // what password and card fields held at any time in this run
   const { Promise: BoxPromise } = box; // before the tool can put another there
   const parse = text => new win.DOMParser().parseFromString(text, "text/html");
-  let fetches = 0;
+  let fetches = 0, fetched = 0, reading = 0;
+
+  // One for the whole run: a page that puts a password in its field by script
+  // has it in its source too, or gets it from an address of its own.
+  function secrets() {
+    const hidden = secretsOf(document);
+    for (const value of hidden.all) known.add(value);
+    for (const value of known) {
+      hidden.all.add(value);
+      if (value.length >= 6) hidden.values.add(value);
+    }
+    return hidden;
+  }
+
+  // The tool can write any request it likes: JSON.stringify asks its toJSON.
+  function wanted(id, parsed) {
+    if (!Number.isInteger(id) || id < 0 || id >= read.length) throw new Error("There's no such page.");
+    if (reading > MAX_READING_MS) throw new Error("This run has read for too long. Ask for less.");
+    const from = read[id];
+    if (!from.document && (parsed || /<(input|textarea)/i.test(from.text))) {
+      from.document = parse(from.text);
+      if (emptied(from.document, known)) from.text = from.document.documentElement.outerHTML;
+    }
+    return from;
+  }
 
   const short = value => {
     if (value.length > MAX_TEXT) throw new Error("That's over 5 MB. Ask for less.");
@@ -601,10 +643,9 @@ export function giveReading(win, box, global, refuse) {
   };
 
   function all({ id, selector }) {
-    const from = read[id];
-    from.document ??= parse(from.text);
+    const from = wanted(id, true);
     const until = ChromeUtils.now() + MAX_READ_MS;
-    const hidden = secretsOf(from.document);
+    const hidden = secrets();
     const found = [];
     let size = 0;
     for (const el of matching(from.document, String(selector), hidden)) {
@@ -628,10 +669,9 @@ export function giveReading(win, box, global, refuse) {
   }
 
   function text({ id }) {
-    const from = read[id];
-    if (from.live) return short(conceal(document.body?.innerText ?? "", secretsOf(document)));
-    from.shown ??= /<(input|textarea)/i.test(from.text) ? withoutSecrets(from.text, parse(from.text)) : from.text;
-    return short(from.shown);
+    const from = wanted(id);
+    const hidden = secrets();
+    return short(from.live ? conceal(document.body?.innerText ?? "", hidden) : concealSource(from.text, hidden));
   }
 
   // A page that starts to go elsewhere ends what it was getting, before it's
@@ -646,6 +686,7 @@ export function giveReading(win, box, global, refuse) {
   }
 
   async function get({ url, method, body }) {
+    method = String(method);
     const to = URL.parse(url, document.baseURI);
     if (!to) throw new Error("That isn't an address.");
     if (!["GET", "HEAD"].includes(method) || body || to.origin !== origin || to.protocol !== "https:" || to.username || to.password) {
@@ -670,6 +711,11 @@ export function giveReading(win, box, global, refuse) {
         reader.cancel();
         throw new Error("That page is over 10 MB.");
       }
+      fetched += part.value.length;
+      if (fetched > MAX_FETCHED_BYTES) {
+        reader.cancel();
+        throw new Error("A tool gets at most 50 MB in one run.");
+      }
       chunks.push(part.value);
     }
     const bytes = new Uint8Array(size);
@@ -682,7 +728,15 @@ export function giveReading(win, box, global, refuse) {
     return { id: read.length - 1, ok: reply.ok, status: reply.status, url: reply.url };
   }
 
-  const answers = { __proto__: null, all, text, fetch: get };
+  const timed = read => arg => {
+    const began = ChromeUtils.now();
+    try {
+      return read(arg);
+    } finally {
+      reading += ChromeUtils.now() - began;
+    }
+  };
+  const answers = { __proto__: null, all: timed(all), text: timed(text), fetch: get };
   const answer = async (op, arg) => {
     try {
       return JSON.stringify({ value: await answers[op](JSON.parse(arg)) });

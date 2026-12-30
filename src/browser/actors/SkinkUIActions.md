@@ -139,7 +139,9 @@ With `skink.ui.siteAuthoring` on as well, `tools/list` says `_meta.skink.savedTo
 it wrote for that site. Each comes with its code, in `_meta.skink.savedTool` on
 `session/request_permission` and again on `tools/call`. The host passes the
 question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
-if the last yes was for the same tool and input on the same document. The page
+if the last yes was for the same tool and input on the same document. One that
+is `readsOnly` and not `destructive` needs no yes: `runTool` gets `reads`, and
+runs it beside the page with only what `giveReading()` allows. The page
 actor's `runTool` does the running and needs no AI turn. A failure that was the
 tool's own is marked `structuredContent.skink: "saved_tool_failed"`.
 With `skink.tasks.several` on, each task reads guides and learns steps from
