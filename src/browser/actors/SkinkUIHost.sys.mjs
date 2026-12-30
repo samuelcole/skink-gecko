@@ -1727,8 +1727,12 @@ export function connect(window) {
   // have run alone all the way up to the page taking the code.
   const authorsSites = turn => learnsSites() && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) &&
     (!several || (turn && !turn.overlapped && turns.get(turn.session) === turn));
-  const runsSavedTools = session => authorsSites(turns.get(session)) && !isPrivate() &&
-    visibleDocument(panes.get(session)?.browser)?.uri.scheme === "https";
+  // With no page, the index can open its site. Don't advertise support for
+  // an HTTP page: the agent gets its host without the scheme.
+  const runsSavedTools = session => {
+    const shown = webDocument(panes.get(session)?.browser);
+    return authorsSites(turns.get(session)) && !isPrivate() && (!shown || shown.uri.scheme === "https");
+  };
 
   const savedCall = (saved, input) => JSON.stringify([saved, input ?? {}]);
 

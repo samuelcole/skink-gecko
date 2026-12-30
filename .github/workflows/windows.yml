@@ -1,4 +1,4 @@
-name: Build Skink Gecko for Windows
+name: Build Skink for Windows
 
 on:
   workflow_dispatch:
@@ -114,8 +114,10 @@ jobs:
       - name: Fetch Firefox
         run: scripts/fetch.sh
 
-      - name: Apply Skink
-        run: scripts/apply.sh
+      - name: Apply Skink and check the per-user install path
+        run: |
+          scripts/apply.sh
+          python scripts/check-windows-install-path.py firefox
 
       - name: Build and package
         run: |
@@ -277,6 +279,12 @@ jobs:
           path: dist
           github-token: ${{ github.token }}
           run-id: ${{ inputs.source_run || github.run_id }}
+      - name: Capture the installer welcome window
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force results | Out-Null
+          scripts/check-windows-setup-window.ps1 results/installer.png
+
       - name: Install
         id: install
         shell: pwsh
@@ -285,7 +293,6 @@ jobs:
       - name: Prepare the installed app checks
         run: |
           python -m pip install -q marionette_driver==3.8.0 psutil==5.9.8
-          mkdir results
           # The profile, chats and the rest of the app's data go in a folder with spaces and non-English letters.
           export TMPDIR="$RUNNER_TEMP\\Zoë Łuk 木 data"
           mkdir "$TMPDIR"
@@ -294,28 +301,33 @@ jobs:
 
       - name: Check first launch in the default window
         run: |
-          python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
+          python scripts/test_ui_next.py "C:/Program Files/Skink" --output "$PWD/results" \
             UINext.test_a_new_person_starts_in_the_new_window
 
       - name: Check conversations, pages and Settings with a stand-in AI
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python scripts/test_ui_next.py "C:/Program Files/Skink Gecko" --output "$PWD/results" \
+          python scripts/test_ui_next.py "C:/Program Files/Skink" --output "$PWD/results" \
             UINext.test_online_answer_survives_a_quit UINext.test_stop_an_online_task \
             UINext.test_an_online_model_uses_a_sites_own_tool UINext.test_settings_sign_out_of_otari
 
       - name: Check the installed package
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: scripts/check.sh "C:/Program Files/Skink Gecko"
+        run: scripts/check.sh "C:/Program Files/Skink"
 
       - name: Check the old window
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          python scripts/test_native.py "C:/Program Files/Skink Gecko" unused "$PWD/results" \
+          python scripts/test_native.py "C:/Program Files/Skink" unused "$PWD/results" \
             Native.test_gateway Native.test_gateway_environment Native.test_gateway_stop \
             Native.test_gateway_restore Native.test_gateway_history \
             Native.test_gateway_page_permissions Native.test_gateway_page_permissions_early Native.test_gateway_page_permissions_covered \
             Native.test_gateway_switch_failure Native.test_gateway_reset_provider
+
+      - name: Check that the browser profile chooser opens
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: scripts/check-windows-profile-chooser.ps1
 
       - name: Update, then remove
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

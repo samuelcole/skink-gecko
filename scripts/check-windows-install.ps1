@@ -3,9 +3,12 @@
 #   scripts/check-windows-install.ps1 install | update-remove
 param([Parameter(Mandatory)][ValidateSet('install', 'update-remove')][string]$Step)
 $ErrorActionPreference = 'Stop'
-$app = "$env:ProgramFiles\Skink Gecko"
+$app = "$env:ProgramFiles\Skink"
 $setup = @(Get-Item "$PSScriptRoot\..\dist\*-setup.exe")
 if ($setup.Count -ne 1) { throw "Want one installer in dist, found $($setup.Count)" }
+if ($setup[0].Name -notmatch '^skink-\d+(\.\d+)*\+\d+-setup\.exe$') {
+  throw "Unexpected installer filename: $($setup[0].Name)"
+}
 
 function Check($what, $ok) {
   if (-not $ok) { throw "FAIL $what" }
@@ -13,14 +16,14 @@ function Check($what, $ok) {
 }
 function Uninstallers {
   @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like 'Skink Gecko*' })
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like 'Skink *' })
 }
 # Browsers offered under Default apps whose program is this one.
 function Browsers {
   $registered = Get-ItemProperty 'HKLM:\SOFTWARE\RegisteredApplications'
   @($registered.PSObject.Properties | Where-Object { $_.Name -like 'Firefox-*' } |
     ForEach-Object { "HKLM:\$($_.Value)" } |
-    Where-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).ApplicationName -eq 'Skink Gecko' })
+    Where-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).ApplicationName -in 'Skink', 'Skink Gecko' })
 }
 # Every other program's entries, such as Mozilla Firefox's, which shares some registry folders with this one.
 function Others {
@@ -37,6 +40,10 @@ function Install {
   $p = Start-Process $setup[0].FullName -ArgumentList '/S' -Wait -PassThru
   Check 'the installer succeeds' ($p.ExitCode -eq 0)
   Check 'the app is installed' (Test-Path "$app\skink.exe")
+  Check 'there is no old program folder with a second copy' (-not (Test-Path "$env:ProgramFiles\Skink Gecko\skink.exe"))
+  $version = (Get-Item "$app\skink.exe").VersionInfo
+  Check 'the app executable is named Skink' ($version.FileDescription -eq 'Skink' -and $version.ProductName -eq 'Skink')
+  Check 'the uninstaller is named Skink' ((Get-Item "$app\uninstall\helper.exe").VersionInfo.FileDescription -eq 'Skink Helper')
   # Firefox uses these file versions to decide whether its children prefer System32.
   foreach ($dll in "$env:SystemRoot\System32\msvcp140.dll", "$app\msvcp140.dll") {
     $file = Get-Item -LiteralPath $dll -ErrorAction SilentlyContinue
@@ -45,17 +52,22 @@ function Install {
   }
   Check 'the agent runs' ((& "$app\bin\skink-agent.exe" --version) -eq 'skink-agent 0.2.0')
   $entries = @(Uninstallers)
-  Check 'Installed apps lists it once' ($entries.Count -eq 1)
+  Check 'Installed apps lists Skink once' ($entries.Count -eq 1 -and $entries[0].DisplayName -match '^Skink \(')
   Check 'the publisher is Skink' ($entries[0].Publisher -eq 'Skink')
   $browsers = @(Browsers)
-  Check 'Default apps lists it once' ($browsers.Count -eq 1)
+  Check 'Default apps lists Skink once' ($browsers.Count -eq 1 -and (Get-ItemProperty $browsers[0]).ApplicationName -eq 'Skink')
   $urls = Get-ItemProperty "$($browsers[0])\URLAssociations"
   $files = Get-ItemProperty "$($browsers[0])\FileAssociations"
   Check 'it opens http, https and .html' ($urls.http -and $urls.https -and $files.'.html')
-  Check 'the Start menu has it' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Skink Gecko.lnk")
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($folder in @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:PUBLIC\Desktop")) {
+    $shortcut = Join-Path $folder 'Skink.lnk'
+    Check "Skink shortcut in $folder" ((Test-Path $shortcut) -and $shell.CreateShortcut($shortcut).TargetPath -eq "$app\skink.exe")
+    Check "no preview shortcut in $folder" (-not (Test-Path (Join-Path $folder 'Skink Gecko.lnk')))
+  }
   # A PC with Mozilla's Firefox has its tasks too, so look for ones that name or run this one.
   $tasks = @(Get-ScheduledTask | Where-Object {
-    $_.TaskName -like '*Skink*' -or ($_.Actions.Execute -join ' ') -like '*Skink Gecko*' })
+    $_.TaskName -like '*Skink*' -or ($_.Actions.Execute -join ' ') -like '*\Skink\*' })
   Check "no scheduled task $($tasks.TaskName)" ($tasks.Count -eq 0)
   Check 'no Firefox launcher' (-not (Test-Path "$app\desktop-launcher"))
 }

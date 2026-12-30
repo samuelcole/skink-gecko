@@ -779,9 +779,9 @@ interface PaneHost {
   signingIn?(): boolean;
   keepsAside?(task: string): boolean;
   /** Puts a task's page aside, still loaded, or brings it back. */
-  setAside?(task: string, on: boolean, hold?: boolean): boolean;
+  setAside?(task: string, on: boolean, hold?: boolean, fromButton?: boolean): boolean;
   opens?(task: string | null): void;
-  columnsTravel?: () => () => void;
+  columnsTravel?: (pageButton?: boolean) => () => void;
   taskIdle?: (task: string) => boolean;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
@@ -2629,7 +2629,7 @@ function ListScreen({
       </main>
       <UnderPage />
       <PageEdges client={agent?.client ?? null} about={`${openId} ${question}`} active={pageShown || (pageAside && conversationShown)}
-        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold) => !!paneHost()?.setAside?.(viewed, on, hold) : null}
+        aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold, fromButton) => !!paneHost()?.setAside?.(viewed, on, hold, fromButton) : null}
         needsList={!!asking || !!state.error || !!trouble}
         required={question !== ""}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||

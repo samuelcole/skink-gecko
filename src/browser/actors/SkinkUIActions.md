@@ -134,9 +134,13 @@ words in that page's own menus, at most 8,000 characters
 (`_meta.skink.navigation`, beside the result and never in its text). Menus in
 the page's header are left out, and all of them in a private window. The agent
 only compares them with the words in an address.
-With `skink.ui.siteAuthoring` on as well, `tools/list` says `_meta.skink.savedTools: true` for an
-`https` page in a window that isn't private, and the agent then offers the tools
-it wrote for that site. Each comes with its code, in `_meta.skink.savedTool` on
+With `skink.ui.siteAuthoring` on as well, `tools/list` says `_meta.skink.savedTools: true`
+in a non-private window that can run saved tools, when the task has no web page
+or has an HTTPS page. With an HTTP page, Skink does not offer saved tools: the
+agent gets the page's host without the scheme. From an empty pane it can offer
+its index and open the chosen tool's site through normal navigation. The tool
+still runs only beside an HTTPS document at its exact
+origin. Each comes with its code, in `_meta.skink.savedTool` on
 `session/request_permission` and again on `tools/call`. The host passes the
 question on as `_meta.skink.saved` (`{site, does, code}`) and runs a tool only
 if the last yes was for the same tool and input on the same document. One that
