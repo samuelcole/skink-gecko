@@ -1958,52 +1958,111 @@ class UINext(unittest.TestCase):
         self.answer(m, False)
         self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'refused', 'location denied')
 
-    def test_video_stays_in_the_page(self):
-        # Run from the Firefox tree with mach python. Its eight-second test
-        # clip needs a shorter minimum than Firefox's usual 45 seconds.
+    def test_video_pops_out_and_stays_with_its_task(self):
         clip = Path('toolkit/components/pictureinpicture/tests/test-video-long.mp4')
-        if not clip.is_file():
-            self.skipTest('needs the Firefox test video; run with scripts/slot.sh tool -- ./mach python')
+        self.assertTrue(clip.is_file(), 'run from the Firefox tree with mach python')
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copyfile(clip, folder / 'clip.mp4')
         (folder / 'index.html').write_text('''<!doctype html>
-            <video controls muted autoplay loop width="480" src="clip.mp4"></video>
-            <script>
-              const video = document.querySelector('video');
-              video.dataset.media = typeof video.requestPictureInPicture;
-            </script>''')
+            <video controls muted autoplay loop width="320" src="clip.mp4"></video>''')
         url = self.pages_server(folder) + '/index.html'
-        m = self.run_app(True, extra_prefs={
-            'media.videocontrols.picture-in-picture.video-toggle.min-video-secs': 5,
-        })
-        self.wait(lambda: m.execute_script('return !!window.skinkPaneHost'), 'pane host')
-        m.execute_script('window.skinkPaneHost.open(arguments[0], {})', script_args=[url])
-        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'video page')
-        tab = str(m.execute_script(self.PAGE)['id'])
-        self.wait(lambda: self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            return v && !v.paused && v.currentTime > 0.5 && v.videoWidth > 0;
-        '''), 'video playing')
+        prefs = {'media.videocontrols.picture-in-picture.video-toggle.min-video-secs': 5}
+        # On the base build this reaches player setup behind the disabled button.
+        if os.environ.get('SKINK_TEST_ENABLE_VIDEO_POP_OUT') == '1':
+            prefs['media.videocontrols.picture-in-picture.enabled'] = True
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs=prefs)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+
+        def player(tab, code):
+            return m.execute_script('''
+                const { PictureInPicture: pip } = ChromeUtils.importESModule(
+                    'resource://gre/modules/PictureInPicture.sys.mjs');
+                const b = window.skinkPaneHost.find(arguments[0]);
+                const w = [...Services.wm.getEnumerator('Toolkit:PictureInPicture')]
+                    .find(w => !w.closed && pip.weakWinToBrowser.get(w) === b);
+                if (!w) return null;
+            ''' + code, script_args=[tab])
+
+        def windows():
+            return m.execute_script('''
+                return [...Services.wm.getEnumerator('Toolkit:PictureInPicture')]
+                    .filter(w => !w.closed).length;
+            ''')
+
+        def task(name):
+            at = f'{url}?{name}'
+            self.run_item(m, f'open {at}')
+            self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, name + ' video page')
+            return str(m.execute_script(self.PAGE)['id'])
+
+        def pop(tab):
+            self.ui_in_pane(m, tab, "document.querySelector('video')?.play().catch(() => {});")
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                const v = document.querySelector('video');
+                return v && !v.paused && v.currentTime > 0.5 && v.videoWidth > 0;
+            '''), 'source video playing')
+            self.assertEqual(self.ui_in_pane(m, tab, "return typeof document.querySelector('video').requestPictureInPicture"),
+                             'undefined', 'the site API is still off')
+            m.execute_script('''
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent('mousemove', r.x + 120, r.y + 80, {}, {});
+            ''')
+            def toggle():
+                return self.ui_in_pane(m, tab, '''
+                    const v = document.querySelector('video');
+                    const button = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
+                    const r = button.getBoundingClientRect();
+                    return v.matches(':hover') && !button.hidden && r.width && r.height
+                        ? [r.x + r.width / 2, r.y + r.height / 2] : null;
+                ''', sandbox='system')
+            self.wait(toggle, 'Firefox video pop-out control appears')
+            m.execute_script('''
+                const [x, y] = arguments;
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousemove', 'mousedown', 'mouseup']) {
+                    window.synthesizeMouseEvent(type, r.x + x, r.y + y, {button: 0, clickCount: 1}, {});
+                }
+            ''', script_args=toggle())
+            self.wait(lambda: player(tab, "return !!w.document.getElementById('browser').browsingContext;"),
+                      'player tracks the source pane')
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                return document.querySelector('video').isCloningElementVisually;
+            ''', sandbox='system'), 'video clones into the player')
+
+        a = task('first')
+        pop(a)
+        self.assertEqual(windows(), 1)
+        player(a, "w.document.getElementById('close').click();")
+        self.wait(lambda: windows() == 0, 'close button closes player')
+        self.wait(lambda: self.ui_in_pane(m, a, '''
+            return !document.querySelector('video').isCloningElementVisually;
+        ''', sandbox='system'), 'closing stops the video clone')
+        pop(a)
+        b = task('second')
+        pop(b)
+        self.assertEqual(windows(), 2)
+        self.assertTrue(m.execute_script('return window.skinkPaneHost.find(arguments[0]).docShellIsActive;',
+                                         script_args=[a]), 'the background video source is still active')
+
+        player(a, "w.document.getElementById('unpip').click();")
+        self.wait(lambda: windows() == 1 and str(m.execute_script(self.PAGE)['id']) == a,
+                  'back closes only this player and selects its source page')
+        self.wait(lambda: m.execute_script('''
+            return !!document.querySelector('[data-open] [data-testid=item-open]')?.textContent.includes('?first');
+        '''), 'the corresponding task is selected, not just its pane')
+        self.assertTrue(player(b, 'return true;'), 'the second player remains')
+
+        pop(a)
+        m.execute_script('window.skinkPaneHost.close(arguments[0]);', script_args=[a])
+        self.wait(lambda: windows() == 1, 'closing the first source page closes only its player')
+        self.assertTrue(player(b, 'return true;'), 'the second player still remains')
         m.execute_script('''
-            const rect = window.skinkPaneHost.selected().getBoundingClientRect();
-            window.synthesizeMouseEvent('mousemove', rect.x + 120, rect.y + 120, {}, {});
+            [...document.querySelectorAll('[data-testid=item]')]
+                .find(row => row.querySelector('[data-testid=item-open]')?.textContent.includes('?second'))
+                .querySelector('[data-testid=item-check]').click();
         ''')
-        self.wait(lambda: self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            return v.matches(':hover') && v.currentTime > 1;
-        '''), 'pointer over the playing video')
-        state = self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            const toggle = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
-            return [toggle.hidden, v.dataset.media];
-        ''', sandbox='system')  # Only chrome can inspect Firefox's closed video controls.
-        self.screenshot(m, 'video-in-page')
-        self.assertEqual(state, [True, 'undefined'])
-        # Skink has neither Firefox's video menu nor its key binding. Check
-        # the switch used by nsContextMenu and PictureInPicture.onCommand.
-        self.assertFalse(m.execute_script('''
-            return Services.prefs.getBoolPref('media.videocontrols.picture-in-picture.enabled');
-        '''))
+        self.wait(lambda: windows() == 0, 'completing the second task closes its player')
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
