@@ -1977,7 +1977,7 @@ class UINext(unittest.TestCase):
         def player(tab, code):
             return m.execute_script('''
                 const { PictureInPicture: pip } = ChromeUtils.importESModule(
-                    'resource://gre/modules/PictureInPicture.sys.mjs');
+                    'moz-src:///toolkit/components/pictureinpicture/PictureInPicture.sys.mjs');
                 const b = window.skinkPaneHost.find(arguments[0]);
                 const w = [...Services.wm.getEnumerator('Toolkit:PictureInPicture')]
                     .find(w => !w.closed && pip.weakWinToBrowser.get(w) === b);
