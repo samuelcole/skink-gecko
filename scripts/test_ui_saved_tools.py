@@ -327,7 +327,7 @@ class UISavedTools(site_files.UISiteFiles):
             const [saved, done] = arguments;
             window.lastRegistry("plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
               .then(done, e => done({threw: String(e)}));
-        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin=origin)], script_timeout=40000)
+        """, [dict(tool(**{"revision": "r1", "readsOnly": True, "code": "return page.title", **saved}), origin=origin)], script_timeout=40000)
 
     def capture_registry(self, m, latest=False):
         m.execute_script("""
