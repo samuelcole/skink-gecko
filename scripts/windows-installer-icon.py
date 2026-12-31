@@ -132,6 +132,15 @@ def align(size, alignment):
     return size + (-size % alignment)
 
 
+def check_header(before, after, fields):
+    # Every byte before .rsrc outside these six 32-bit fields must stay put.
+    start = 0
+    for offset in sorted(fields) + [len(before)]:
+        if before[start:offset] != after[start:offset]:
+            raise ValueError('rebranding changed unexpected PE header or section bytes')
+        start = offset + 4
+
+
 def replace(data, images):
     pe = Resources(data)
     last = pe.sections[-1]
@@ -160,14 +169,21 @@ def replace(data, images):
     kept[group_key] = (0, group)
 
     section = resource_section(kept, address)
-    header = bytearray(data[:raw])
+    before = data[:raw]
+    header = bytearray(before)
     size = align(len(section), file_align)
     initialized, = struct.unpack_from('<I', data, pe.optional + 8)
-    struct.pack_into('<I', header, pe.optional + 8, initialized - raw_size + size)
-    struct.pack_into('<I', header, pe.directories + 20, len(section))
-    struct.pack_into('<IIII', header, last + 8, len(section), address, size, raw)
-    # New SizeOfImage and an unset checksum (the final installer is signed later).
-    struct.pack_into('<I4xI', header, pe.optional + 56, align(address + len(section), section_align), 0)
+    fields = {
+        pe.optional + 8: initialized - raw_size + size,          # SizeOfInitializedData
+        pe.optional + 56: align(address + len(section), section_align),  # SizeOfImage
+        pe.optional + 64: 0,                                    # CheckSum (signing comes later)
+        pe.directories + 20: len(section),                       # Resource directory size
+        last + 8: len(section),                                  # .rsrc VirtualSize
+        last + 16: size,                                         # .rsrc SizeOfRawData
+    }
+    for offset, value in fields.items():
+        struct.pack_into('<I', header, offset, value)
+    check_header(before, header, list(fields))
     return header + section + bytes(size - len(section))
 
 

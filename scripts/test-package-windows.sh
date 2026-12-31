@@ -29,6 +29,23 @@ set -- dist/*-setup.exe
 test "$#" = 1
 test -f "$1"
 test ! -e "$LAUNCHED"
+# SizeOfHeaders is required by the Windows loader. Growing .rsrc must not clear it.
+python3 - dist/installer/7zSD.Win32.sfx "$1" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+
+def size_of_headers(path):
+    data = Path(path).read_bytes()
+    pe, = struct.unpack_from('<I', data, 0x3C)
+    return struct.unpack_from('<I', data, pe + 24 + 60)[0]
+
+
+before, after = map(size_of_headers, sys.argv[1:])
+if not before or before != after:
+    sys.exit(f'SizeOfHeaders changed from {before} to {after}')
+PY
 # The same check run by packaging must reject the unchanged Firefox stub.
 if python3 scripts/windows-installer-icon.py branding/firefox.ico dist/installer/7zSD.Win32.sfx; then
   echo 'Unbranded self-extractor passed the icon check' >&2
