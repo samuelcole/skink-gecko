@@ -2945,6 +2945,7 @@ function Shell({ version, wire, cwd, speech = null }: {
         settings={settings}
         memories={memories}
         sitesHost={wire.page}
+        speech={speech}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {

@@ -3,6 +3,8 @@ import { DICTATION_RATE, type CaptureDictation, type RecognizeDictation } from "
 export type LocalDictation = {
   open: (signal: AbortSignal) => Promise<RecognizeDictation>;
   preferredMic?: () => string | undefined;
+  setPreferredMic?: (id: string | null) => void;
+  microphoneStatus?: () => "allowed" | "ask" | "denied";
   microphoneAllowed?: () => boolean | Promise<boolean>;
 };
 

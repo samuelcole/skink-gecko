@@ -567,6 +567,8 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 On a Mac, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop and finish adding words. Hiding the conversation, switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
 
+In **Settings → Microphone**, choose an input or leave it on **System default**. **Test** shows the input level for five seconds and stops when you leave Settings. If you unplug your chosen microphone, Skink uses the system input until it comes back.
+
 Speech is recognized on this Mac. No recording is saved or sent to your AI. When you send the text, it goes to the AI you’ve chosen for the task, just like typed words.
 
 ### Mac speech files

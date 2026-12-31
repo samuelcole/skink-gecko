@@ -2849,6 +2849,62 @@
   color: var(--ink);
 }
 
+.skink-setting > .skink-mic-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(58%, 300px);
+}
+
+.skink-mic-actions select {
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px 4px;
+  border: 1px solid var(--tick);
+  border-radius: 6px;
+  color: var(--ink);
+  background-color: var(--mat);
+  font: inherit;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+
+.skink-mic-actions > button {
+  flex: none;
+  margin-inline-end: -12px;
+}
+
+.skink-mic-detail,
+.skink-mic-test {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-mic-error:empty { margin: 0; }
+.skink-mic-error { color: var(--ink); }
+.skink-mic-test meter {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  margin-block-start: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--press);
+}
+
+.skink-mic-test meter::-moz-meter-bar { background: var(--fill); }
+.skink-mic-test meter::-webkit-meter-bar { border: 0; background: var(--press); }
+.skink-mic-test meter::-webkit-meter-optimum-value { background: var(--fill); }
+
+@media (max-width: 599px) {
+  .skink-microphone .skink-setting { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .skink-setting > .skink-mic-actions { max-width: 100%; }
+  .skink-mic-actions select { min-height: 44px; }
+}
+
 @media (max-width: 899px) {
   .skink-settings {
     padding: 64px 20px 72px;

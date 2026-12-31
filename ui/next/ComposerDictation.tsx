@@ -1,20 +1,9 @@
-import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { DictationButton } from "./DictationButton.tsx";
 import { dictationEdit } from "./dictation.ts";
 import type { LocalDictation } from "./dictationMic.ts";
 
-// Gecko sets this attribute when a page takes over the chrome window. The
-// CSS hides both composer surfaces, independently of the conversation edge.
-const fullscreenAttr = "inDOMFullscreen";
-const pageFullscreen = () => document.documentElement.hasAttribute(fullscreenAttr);
-function followFullscreen(changed: () => void) {
-  const observer = new window.MutationObserver(changed);
-  observer.observe(document.documentElement, {
-    attributes: true, attributeFilter: [fullscreenAttr, fullscreenAttr.toLowerCase()],
-  });
-  return () => observer.disconnect();
-}
+import { pageFullscreen, usePageFullscreen } from "./dictationVisibility.ts";
 
 export function ComposerDictation({ source, visible, draft, replace, submit, input }: {
   source: LocalDictation;
@@ -24,7 +13,7 @@ export function ComposerDictation({ source, visible, draft, replace, submit, inp
   submit: () => void;
   input: () => HTMLTextAreaElement | null;
 }) {
-  const fullscreen = useSyncExternalStore(followFullscreen, pageFullscreen);
+  const fullscreen = usePageFullscreen();
   if (!visible || fullscreen) return null;
   return <DictationButton source={source} onWords={(words, canSubmit) => {
     // A helper result may already be queued when Gecko sets the attribute.

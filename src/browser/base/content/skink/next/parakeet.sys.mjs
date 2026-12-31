@@ -97,13 +97,34 @@ export function openPackagedParakeet(signal) {
   }), timers);
 }
 
-export async function allowMicrophone(permissions) {
+function microphoneStatus(permissions) {
   const mic = {};
   permissions.getMediaCapturePermissionState({}, mic);
-  if (mic.value === permissions.PERMISSION_STATE_NOTDETERMINED) {
-    return permissions.requestAudioCapturePermission();
-  }
-  return mic.value === permissions.PERMISSION_STATE_AUTHORIZED;
+  return mic.value === permissions.PERMISSION_STATE_AUTHORIZED ? "allowed" :
+    mic.value === permissions.PERMISSION_STATE_NOTDETERMINED ? "ask" : "denied";
+}
+
+export async function allowMicrophone(permissions) {
+  const status = microphoneStatus(permissions);
+  return status === "ask" ? permissions.requestAudioCapturePermission() : status === "allowed";
+}
+
+const micPref = "skink.voice.voice_dictation_preferred_mic";
+export function microphonePreference(prefs) {
+  return {
+    preferredMic() {
+      try {
+        const id = JSON.parse(prefs.getStringPref(micPref, "null"));
+        if (typeof id === "string" && id.length && id.length <= 512) return id;
+      } catch { /* Ignore an invalid or old value; use the system microphone. */ }
+      return undefined;
+    },
+    setPreferredMic(id) {
+      if (id === null) prefs.clearUserPref(micPref);
+      else if (typeof id === "string" && id.length && id.length <= 512) prefs.setStringPref(micPref, JSON.stringify(id));
+      else throw new Error("Invalid microphone choice");
+    },
+  };
 }
 
 export async function recoveringRecognizer(signal, open) {
@@ -124,9 +145,12 @@ export async function recoveringRecognizer(signal, open) {
 
 export async function localDictation() {
   if (Services.appinfo.OS !== "Darwin" || !await IOUtils.exists(PathUtils.join(parakeetDir(), "recognize"))) return null;
+  const service = () => Cc["@mozilla.org/ospermissionrequest;1"].getService(Ci.nsIOSPermissionRequest);
+  const fake = () => Services.prefs.getBoolPref("media.navigator.streams.fake", false);
   return {
     open: signal => recoveringRecognizer(signal, openPackagedParakeet),
-    microphoneAllowed: () => Services.prefs.getBoolPref("media.navigator.streams.fake", false) ||
-      allowMicrophone(Cc["@mozilla.org/ospermissionrequest;1"].getService(Ci.nsIOSPermissionRequest)),
+    microphoneAllowed: () => fake() || allowMicrophone(service()),
+    microphoneStatus: () => fake() ? "allowed" : microphoneStatus(service()),
+    ...microphonePreference(Services.prefs),
   };
 }

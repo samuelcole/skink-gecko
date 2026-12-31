@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowMicrophone, openParakeet, recoveringRecognizer } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
+import { allowMicrophone, microphonePreference, openParakeet, recoveringRecognizer } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
 
 function fake(replies) {
   const writes = [];
@@ -75,6 +75,24 @@ test("a stalled decode times out, kills its helper once and lets the next phrase
   abort.abort();
   assert.equal(first.kills(), 1);
   assert.equal(second.kills(), 1);
+});
+
+test("the chooser uses the existing browser microphone preference and reads bad data as default", () => {
+  const values = new Map();
+  const mic = microphonePreference({
+    getStringPref: (key, fallback) => values.get(key) ?? fallback,
+    setStringPref: (key, value) => values.set(key, value),
+    clearUserPref: key => values.delete(key),
+  });
+  assert.equal(mic.preferredMic(), undefined);
+  mic.setPreferredMic("usb-key");
+  assert.deepEqual([...values], [["skink.voice.voice_dictation_preferred_mic", '"usb-key"']]);
+  assert.equal(mic.preferredMic(), "usb-key");
+  assert.throws(() => mic.setPreferredMic("x".repeat(513)));
+  values.set("skink.voice.voice_dictation_preferred_mic", "bad JSON");
+  assert.equal(mic.preferredMic(), undefined);
+  mic.setPreferredMic(null);
+  assert.equal(values.size, 0);
 });
 
 test("Microphone permission asks only if not determined; denial never opens a device", async () => {
