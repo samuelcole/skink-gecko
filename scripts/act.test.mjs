@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { alikeAs, beside, completePressContext, describe, emptyBeside, holds, pressPage, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -221,6 +221,47 @@ test("one of several buttons with the same name is told apart by its row", () =>
   assert.deepEqual(alikeAs(only, hidden), { alike: 1, nth: 1, near: "" });
   const [long] = page(row("x ".repeat(200), { press: "Remove" }), row({ press: "Remove" }));
   assert.ok(alikeAs(long, hidden).near.length <= 80);
+});
+
+test("a unique button needs uncut, nonprivate context around it", () => {
+  const hidden = { values: new Set(), all: new Set(["secret detail"]), around: new Set() };
+  const context = (...kids) => {
+    const root = tree({ body: true, kids: [...kids, { press: "Approve" }] });
+    const [el] = root.querySelectorAll();
+    return completePressContext(el, "Approve", hidden, new Map());
+  };
+  assert.equal(context("Review", "Blue tent"), "Review Blue tent Approve");
+  assert.notEqual(context("Review", "Blue tent"), context("Review", "Red tent"));
+  assert.equal(context(), "");
+  assert.equal(context("x".repeat(400)), "");
+  assert.equal(context("secret detail"), "");
+  assert.equal(context("x".repeat(392)), ""); // 400 with the separating space and button
+  // The packaged retry fixture puts its heading and button directly in body.
+  const bell = tree({ body: true, kids: ["Bell", { press: "Ring the bell" }] });
+  assert.equal(completePressContext(bell.querySelectorAll()[0], "Ring the bell", hidden, new Map()), "Bell Ring the bell");
+});
+
+test("a repeat page key follows only the same address in the same task pane", () => {
+  const shown = (spec, global = { documentPrincipal: { origin: "https://example.test" } }) => ({
+    global, uri: { spec, equals: other => spec === other.spec },
+  });
+  let keys = 0;
+  const mint = () => String(++keys);
+  const home = "https://example.test/review";
+  const first = shown(home + "?next=1#item");
+  const pane = new Map();
+  const key = pressPage(pane, first, first, mint);
+  const lookup = next => pressPage(pane, next, next, mint);
+  assert.ok(key);
+  const reloaded = shown(first.uri.spec);
+  assert.equal(lookup(reloaded), key);
+  const query = shown(home + "?next=2#item", first.global);
+  const fragment = shown(home + "?next=1#other", first.global);
+  assert.notEqual(lookup(query), key);
+  assert.notEqual(lookup(fragment), key);
+  assert.equal(pressPage(pane, first, query, mint), undefined);
+  assert.equal(pressPage(pane, first, reloaded, mint), undefined);
+  assert.notEqual(pressPage(new Map(), first, first, mint), key);
 });
 
 test("the count is right, however many there are", () => {

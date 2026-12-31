@@ -50,7 +50,7 @@ import { GATEWAY_PREF, LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatR
   MAY_STORE, mayKeep, newestPick, onlineRoute, otariStop, otariStops, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
+import { pressKey, pressPage, questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
 import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
@@ -910,6 +910,7 @@ export function connect(window) {
     const pane = {
       task,
       pressPages: new Map(),
+      pressContexts: new Map(),
       // shell.mjs replaces the browser after a crash, so watch whichever is current.
       get browser() {
         return paneBrowser;
@@ -1144,19 +1145,10 @@ export function connect(window) {
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
 
-  // For repeat wording only. The exact address (including query and fragment)
-  // stays here, scoped to this task's pane, and never travels with the key.
-  // A new document at the same address can get the same key after reload.
-  function pressPage(pane, { uri, global }) {
-    if (!pane || uri.spec.length > 2048) return undefined;
-    const address = `${global.documentPrincipal.origin}\n${uri.spec}`;
-    const pages = pane.pressPages;
-    const key = pages.get(address) ?? Services.uuid.generateUUID().toString().slice(1, -1);
-    pages.delete(address);
-    if (pages.size >= 32) pages.delete(pages.keys().next().value);
-    pages.set(address, key);
-    return key;
-  }
+  // Separate, bounded tables per pane. Address and text stay in the browser.
+  const mintPressKey = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  const pressContextKey = (pane, text) => pane && typeof text === "string" && text.length > 0 && text.length < 400
+    ? pressKey(pane.pressContexts, text, mintPressKey) : undefined;
 
   // A popup can belong to the same task without owning its references.
   // Never substitute the selected browser for the one the task read.
@@ -1191,14 +1183,17 @@ export function connect(window) {
     if (!found || now?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    const key = now.uri.equals(shown.uri) ? pressPage(panes.get(session), shown) : undefined;
-    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    const pane = panes.get(session);
+    const key = pressPage(pane?.pressPages, shown, now, mintPressKey);
+    const pressContexts = key && Array.isArray(found.pressContexts)
+      ? found.pressContexts.slice(0, refs.length).map(text => pressContextKey(pane, text)) : undefined;
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, pressContexts, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
   }
 
   // One step, already decided by the agent for the document and the target it
   // names in `order`. Anything else about either, and nothing is done.
   async function actOnPage(session, { actions }, order, signal) {
-    const result = (ok, reason, key) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok, pressPage: key } : { ok, reason } });
+    const result = (ok, reason, key, context) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok, pressPage: key, pressContext: context } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
     const turn = turns.get(session);
@@ -1224,7 +1219,8 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
-    const key = actions[0]?.do === "click" && expect?.role === "button" ? pressPage(pane, shown) : undefined;
+    const key = actions[0]?.do === "click" && expect?.role === "button"
+      ? pressPage(pane.pressPages, shown, webDocument(browser), mintPressKey) : undefined;
     pane.actingAside = !!aside;
     let done;
     try {
@@ -1237,7 +1233,11 @@ export function connect(window) {
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
-    return result(done.ok === true, done.reason, key);
+    // The actor checks the address at the click, after waiting to show the
+    // target. A click can itself navigate, so don't compare the address now.
+    const completedKey = done.pressAddress === shown.uri.spec ? key : undefined;
+    return result(done.ok === true, done.reason, completedKey,
+      completedKey && done.ok === true ? pressContextKey(pane, done.pressContext) : undefined);
   }
 
   // A cue belongs to one document, not to whatever happens to have the same

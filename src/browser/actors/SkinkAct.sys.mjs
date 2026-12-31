@@ -218,12 +218,43 @@ export function beside(el, hidden) {
   return words;
 }
 
+// A unique name isn't enough when a page swaps in the next item without
+// changing the heading. Use the whole main section or body, or nothing.
+// Separate from beside(), whose short excerpt is for the model.
+export function completePressContext(el, name, hidden, cache) {
+  let section = el;
+  while (section && !section.matches("body,main,[role=main]")) section = section.parentElement;
+  if (!section) return "";
+  if (!cache.has(section)) {
+    const words = clean(section.innerText);
+    cache.set(section, words.length < 400 && !conceal(words, hidden, hidden.all).includes("[private]") ? words : "");
+  }
+  const words = cache.get(section);
+  return sameWords(words, name) ? "" : words;
+}
+
+// Only the opaque keys leave browser chrome, not the address or context.
+export function pressKey(keys, identity, mint) {
+  const key = keys.get(identity) ?? mint();
+  keys.delete(identity);
+  if (keys.size >= 32) keys.delete(keys.keys().next().value);
+  keys.set(identity, key);
+  return key;
+}
+
+export function pressPage(keys, shown, now, mint) {
+  if (!keys || !now || shown.global !== now.global || shown.uri.spec.length > 2048 || !now.uri.equals(shown.uri)) return undefined;
+  return pressKey(keys, `${shown.global.documentPrincipal.origin}\n${shown.uri.spec}`, mint);
+}
+
 /** What each of these is now. null for any that can't be used. Changes nothing. */
 export async function targets(document, els) {
   const service = await tree(els);
   const hidden = privateFields(document);
-  const now = els.map(el => describe(el, service, hidden));
-  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
+  const now = els.map(el => describe(el, service, hidden)), cache = new Map();
+  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)),
+    pressContexts: els.map((el, i) => now[i]?.role === "button" && now[i]?.alike === 1 && now[i]?.name
+      ? completePressContext(el, now[i].name, hidden, cache) : "") };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */
@@ -371,11 +402,9 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
   if (stopped()) return no("failed");
   if (hidden()) return no("hidden");
   if (taken()) return no("page_in_use");
-  const check = () => {
-    const now = describe(el, service);
-    return same(now, expect) ? refusal(step, now, approved) : "changed";
-  };
-  const refused = check();
+  const hiddenFields = privateFields(doc);
+  const now = describe(el, service, hiddenFields);
+  const refused = same(now, expect) ? refusal(step, now, approved) : "changed";
   if (refused) return no(refused);
   const target = used(el);
   if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
@@ -395,8 +424,11 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
   acting(true);
   try {
     if (step.do === "click") {
+      const pressAddress = doc.documentURI;
+      const pressContext = now.role === "button" && now.alike === 1 && now.name
+        ? completePressContext(el, now.name, hiddenFields, new Map()) : "";
       for (const type of ["mousemove", "mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
-      return { ok: true };
+      return { ok: true, pressAddress, pressContext };
     }
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.
