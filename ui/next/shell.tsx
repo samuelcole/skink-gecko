@@ -13,6 +13,9 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { DictationButton } from "./DictationButton.tsx";
+import { dictationEdit } from "./dictation.ts";
+import type { LocalDictation } from "./dictationMic.ts";
 import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
@@ -74,6 +77,7 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries
 
 /** What's wrong when there's no agent and there won't be one, or "". */
 const Trouble = createContext("");
+const Dictation = createContext<LocalDictation | null>(null);
 
 const WAITS_FOR_LOCAL = `Waiting for ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI`;
 
@@ -917,7 +921,10 @@ function Composer({
   bar = null,
   onClose,
   foot,
+  canDictate = false,
 }: {
+  /** Only the current reply or the new-task box, never the address field. */
+  canDictate?: boolean;
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
   bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
@@ -1027,6 +1034,7 @@ function Composer({
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
+  const dictation = useContext(Dictation);
   // The bar's hint can wrap at large text sizes. Size the field for it just like a draft,
   // but not under a question: its buttons need the room.
   const barHint = bar ? "Reply to Skink" : "";
@@ -1098,6 +1106,29 @@ function Composer({
     // The conversation shows it already, so it gives way to anything newer.
     if (taken === false) setDraft(current => (current === "" ? text : current));
   }
+
+  function dictated(words: string) {
+    if (disabled || away || !canDictate) return;
+    const edit = dictationEdit(draft, words);
+    if (!edit) return;
+    if ("submit" in edit) {
+      if (!composingRef.current) void submit();
+      return;
+    }
+    // This is an edit like typing, not a URL or the words already in flight.
+    // Commit before focusing or handling another completed phrase.
+    flushSync(() => {
+      setSent(null);
+      setDraft(edit.append);
+    });
+    const input = inputRef.current;
+    input?.focus();
+    cursorAtEnd(input);
+  }
+
+  const mic = dictation && canDictate && !disabled && !away && (
+    <DictationButton key={at ?? testId} source={dictation} onWords={dictated} />
+  );
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // New Task over a page: Escape puts it back as the address, whatever's
@@ -1236,7 +1267,8 @@ function Composer({
             }}
           />
         </div>
-        {foot && <div className="skink-box-foot">{foot}</div>}
+        {(foot || (!onStop && mic)) && <div className="skink-box-foot">{foot}{!onStop && mic}</div>}
+        {onStop && mic}
       </div>
       <BeforeChange when={over} before={() => (sizeRef.current = formRef.current?.getBoundingClientRect() ?? null)} />
       {address && draft === "" && (
@@ -2133,6 +2165,7 @@ function Conversation({
         bar={bar ? { up, site: page.before + page.site || page.path, doing: working ? underWay(view) : "", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
         label="Reply"
         action="Send"
+        canDictate={item.state !== "archived"}
         disabled={disabled || unstarted}
         busy={busy}
         working={working}
@@ -2584,6 +2617,7 @@ function ListScreen({
           testId="add"
           label="What’s next?"
           action="Go"
+          canDictate={nothingOpen && !signingIn}
           disabled={false}
           draft={draft}
           setDraft={setDraftTracked}
@@ -2816,7 +2850,11 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   );
 }
 
-function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
+// The release does not supply a local recognizer yet. Without one no mic
+// control is mounted and nothing can start capturing.
+function Shell({ version, wire, cwd, speech = null }: {
+  version: string; wire: SkinkWireClient; cwd: string; speech?: LocalDictation | null;
+}) {
   const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, storageWarning, link, permissionRequests, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
@@ -2835,6 +2873,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
     retried.current = nowhere ? retried.current && phase === "connecting" : now === retryRef.current;
   });
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
+  const showingSettings = useSyncExternalStore(settings.subscribe, settings.getSnapshot).open;
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
@@ -2891,6 +2930,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       <ModelName value={choosing.working ? "" : model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
+          <Dictation value={showingSettings || choosing.asking ? null : speech}>
           <ListScreen
             agent={agent}
             choice={choice}
@@ -2908,6 +2948,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             model={model}
             storageWarning={storageWarning}
           />
+          </Dictation>
         </Trouble>
       </NotStartedNote>
       </ModelName>

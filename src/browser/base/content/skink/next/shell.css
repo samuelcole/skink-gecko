@@ -2296,6 +2296,45 @@
   padding: 0 10px 10px;
 }
 
+/* The microphone is secondary to Send and keeps its own touch target. */
+.skink-dictation {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--quiet);
+  font: 12px / 18px var(--sans);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.skink-pane-root .skink-dictate {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  color: var(--quiet);
+}
+
+.skink-pane-root .skink-dictate:is(:hover, [aria-pressed="true"]) {
+  background: var(--press);
+  color: var(--ink);
+}
+
+[data-testid="composer"] .skink-dictation {
+  margin-inline: 10px;
+}
+
+@media (width < 900px) {
+  [data-bar="up"] [data-testid="composer"] .skink-dictation {
+    /* The Send/Stop button stays in the same corner as in the folded bar. */
+    margin-inline-end: var(--button);
+    min-height: 44px;
+  }
+}
+
 /* Outside the box, on its own: it's about the task, not the reply. Its word
    starts where yours do. */
 .skink-pane-root .skink-under-reply {
