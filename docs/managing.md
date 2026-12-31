@@ -31,7 +31,7 @@ Workers send their questions for the maintainer to the manager, with a recommend
 In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. Quote only the part that answers it, and leave out anything private or said in confidence. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
 
 - It covers only the question it quotes. If the question has changed since, or the reply doesn't clearly answer it, ask again.
-- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. It doesn't start [pre-close](../.agents/skills/pre-close/SKILL.md) either.
+- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. It can ask a ticket session to run [pre-close](../.agents/skills/pre-close/SKILL.md), and can pass on the maintainer's decision to park work by quoting their words. It never makes that decision itself.
 - The manager's own decisions go in ordinary mail, marked as the manager's.
 
 ## Opening a session
