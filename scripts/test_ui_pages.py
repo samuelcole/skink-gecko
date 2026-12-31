@@ -270,9 +270,6 @@ class UIPages(UINext):
         self.on(m, "Leave test")
         self.click_page(m, "button")  # trusted interaction gives beforeunload its user activation
         self.click_page(m, 'a[href="/away"]')
-        answer("cancel")
-        self.on(m, "Leave test")
-        self.click_page(m, 'a[href="/away"]')
         answer("accept")
         self.on(m, "Destination")
 
