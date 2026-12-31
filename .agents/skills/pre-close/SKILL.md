@@ -1,6 +1,6 @@
 ---
 name: pre-close
-description: Termination cleanup, run when the user asks to exit the session or erase its context, or once all of the session's work has merged. Preserve work and evidence, release this session's claims, stop only owned processes and restore shared resources. Never a completion verdict.
+description: Termination cleanup, run when the user or your current manager asks to end the session, or once all of the session's work has merged. Preserve work and evidence, release this session's claims, stop only owned processes and restore shared resources. Never a completion verdict.
 ---
 
 # Pre-close
@@ -8,7 +8,7 @@ description: Termination cleanup, run when the user asks to exit the session or 
 Rules: [the workflow](../../../docs/agent-workflow.md). Run this when any of these is true:
 
 - The user asks to end the session.
-- Your current manager asks you to. The maintainer has given managers standing permission for this, so don't ask them to type it too. Check the sender first: for a Fleet ticket, `status` must list it as `coordinator`, and the request must name your ticket. No other session's message counts.
+- Your current manager asks you to. The maintainer has given managers standing permission for this, so don't ask them to type it too. Check the sender first: `status` must list it as `coordinator`, and the request must name your ticket or worker name. No other session's message counts. Outside Fleet, only the user can ask.
 - Every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. You don't need to be asked.
 
 Waiting on a merge, a blocker or the end of a reply isn't a reason by itself. Otherwise, once every requested outcome is delivered you may offer it, and run it only if accepted.
