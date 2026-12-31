@@ -3719,8 +3719,23 @@ class Native(e2e.Skink):
             self.wait(lambda: "Sends a form" not in self.text(), "dismissal")
             self.title("Ready")
             return
-        denied = choice in ("deny", "sensitive")
-        self.click_ui("No" if denied else "Yes")
+        if choice in ("deny", "sensitive"):
+            # No ends the turn without sending the refusal back to the model.
+            requests = self.server.chats
+            self.click_ui("No")
+            self.wait(lambda: "Stopped." in self.text() and proposal not in self.text(), "denial", 30)
+            self.title("Ready")
+            self.assertEqual(self.m.execute_async_script(e2e.AGENT + """
+                const done = arguments[arguments.length - 1];
+                agent.host.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(`return [document.getElementById('book').value, document.querySelector('output').textContent]`,
+                    [], {sandboxName: "form", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """), ["", ""], "nothing typed or submitted")
+            self.assertEqual(len(self.server.results), 3 if autonomous else 2)
+            self.assertEqual(self.server.chats, requests)
+            self.assertNotIn("The answer is 42", self.text())
+            return
+        self.click_ui("Yes")
         if choice in ("takeover", "frame", "srcdoc"):
             self.title("Typed Orchid")
             self.js(e2e.AGENT + """
@@ -3740,7 +3755,7 @@ class Native(e2e.Skink):
             self.assertNotIn("2. Done", result)
             self.title("Typed Orchid")
         else:
-            self.assertIn("said no" if denied else "Skipped", result)
+            self.assertIn("Skipped", result)
             self.title("Ready")
 
     def test_history(self):
