@@ -9,7 +9,10 @@ made up and served from this computer.
 - test_a_site_that_moved: only the site that was asked about gets the words.
 - test_the_rule_ends_with_the_search: after it, pages go where they like again.
 - test_a_link_in_results_still_loading: the person goes on from them undisturbed.
-- test_off: as it ships, nothing of this is there.
+- test_off: switched off, nothing of this is there.
+- test_as_it_ships: with no setting changed, it's on, and suggesting a site is off.
+- test_as_it_ships_with_the_real_agent: the packaged agent and the real local model
+  search a site the person names, without a question. Needs --model.
 - test_left_alone: anything else is opened as it is, and gets no words.
 - test_nothing_is_typed: the page's own scripts see no typing, click or submit.
 - test_a_false_mark: a form that only says it's a search gets the words as an
@@ -126,7 +129,7 @@ PAGES = {"leaves": LEAVES, "drifts": form(attrs="action=/drifts"), "slow": form(
 
 
 class UISiteSearch(UINext):
-    def open_sites(self, on=True, **prefs):
+    def open_sites(self, on=True, *, model=False, **prefs):
         self.asked = asked = []
         self.fronts = fronts = []
         self.held = held = threading.Event()
@@ -193,7 +196,8 @@ class UISiteSearch(UINext):
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Sites))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
+        app = {"model": True} if model else {"agent": SCRIPTED_AGENT}
+        m = self.run_app(ui_next=True, **app, extra_prefs={
             "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": server.server_port,
             "dom.security.https_first": False, **({} if on is None else {"skink.ui.siteSearch": on}), **prefs})
         self.addCleanup(self.screenshot, m, self._testMethodName)
@@ -401,8 +405,8 @@ class UISiteSearch(UINext):
         self.assertIn("the user is using the page themselves", json.loads((self.data_root / "used").read_text())["text"])
 
     def test_off(self):
-        """As it ships: no words are offered to the model, or used if it gives some."""
-        m = self.open_sites(on=None)
+        """No words are offered to the model, or used if it gives some."""
+        m = self.open_sites(on=False)
         opened = self.ask(m, self.look("plain"))[0]
         self.assertEqual([self.asked, list(json.loads(opened["text"]))], [[], ["url", "title"]], opened)
         offered = """
@@ -412,6 +416,31 @@ class UISiteSearch(UINext):
         self.assertEqual(m.execute_script(offered), [["url"], False])
         m.execute_script("Services.prefs.setBoolPref('skink.ui.siteSearch', true)")
         self.assertEqual(m.execute_script(offered), [["url", "search"], True])
+
+    def test_as_it_ships(self):
+        m = self.open_sites(on=None)
+        self.assertEqual(m.execute_script("""
+            const {baseTools} = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
+            return ["search" in baseTools().find(tool => tool.name === "webpane_open").inputSchema.properties,
+              Services.prefs.prefHasUserValue("skink.ui.siteSearch"), Services.prefs.getBoolPref("skink.ui.siteSuggestions", false)];"""),
+            [True, False, False])
+        opened = self.ask(m, self.look("plain"))[0]
+        self.assertEqual(self.asked, [["GET", "plain", "/search", [["q", WORDS]]]], opened)
+
+    def test_as_it_ships_with_the_real_agent(self):
+        if not self.model:
+            self.skipTest("needs --model")
+        m = self.open_sites(on=None, model=True)
+        self.run_item(m, "Search http://plain.example.com for a yellow lamp.")
+        status = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status")
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-allow]')")
+        self.wait(lambda: self.asked or asks(), "the site's own search", timeout=240)
+        self.assertFalse(asks(), "a named site is searched without a question")
+        method, site, path, sent = self.asked[0]
+        self.assertEqual([method, site, path, sent[0][0]], ["GET", "plain", "/search", "q"], self.asked)
+        self.assertIn("yellow lamp", sent[0][1].lower())
+        self.wait(lambda: status() == "idle", "the answer", timeout=240)
+        self.assertIn("/search?q=", self.showing(m))
 
     def test_nothing_is_typed(self):
         m = self.open_sites()

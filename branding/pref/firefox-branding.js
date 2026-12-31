@@ -37,6 +37,8 @@ pref("skink.app.enabled", true);
 pref("skink.ui.next", true);
 // Search notes are off outside the rendered checks.
 pref("skink.ui.siteGuides", false);
+// Skink can use a site's own search when the person names the site.
+pref("skink.ui.siteSearch", true);
 // Skink's updater (browser/actors/SkinkUpdate.sys.mjs). Every install follows
 // the newest published build. The feed only says where to look: an update must
 // carry Skink's own signature.

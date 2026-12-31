@@ -404,7 +404,32 @@ class UISiteFiles(UIPages):
         self.wait(lambda: server.notes, "an idle question", timeout=20)
         self.assertEqual(len(server.notes), 1)
         self.assertIn("alone visit harbour", server.notes[0])
-        self.assertNotIn("visit orchard", server.notes[0])
+        # The writer continues the same conversation. Earlier task titles may
+        # occur in recall already sent for the answer, but nowhere else.
+        answer = json.loads(server.seen["harbour"][-1])
+        writer = json.loads(server.notes[0])
+        self.assertEqual(writer["model"], answer["model"])
+        messages = writer["messages"]
+        self.assertEqual(messages[:-2], answer["messages"])
+        self.assertEqual(messages[-2], {"role": "assistant", "content": "Finished harbour."})
+        self.assertEqual(messages[-1]["role"], "user")
+        self.assertIn("second time these steps worked", messages[-1]["content"])
+        (question,) = [msg for msg in messages[:-2] if msg["role"] == "user"]
+        recall, _, task = question["content"].rpartition("\n\n")
+        self.assertEqual(task, "alone visit harbour")
+        if recall:
+            header, *lines = recall.splitlines()
+            self.assertTrue(header.startswith("Recalled memories from earlier chats,"))
+            for i, line in enumerate(lines):
+                if "orchard" in line.lower():
+                    fact = json.loads(line)
+                    self.assertIn(fact.pop("content"), ("visit orchard", "again visit orchard"))
+                    self.assertEqual(fact["provenance"]["source"], "user_turn")
+                    lines[i] = json.dumps(fact)
+            question["content"] = "\n".join([header, *lines, "", task])
+        self.assertNotIn("orchard", json.dumps(writer).lower())
+        saved = next(self.root.rglob("https-harbour.example.json"))
+        self.assertNotIn("orchard", saved.read_text().lower())
         self.clear(m, "history")
         self.wait(lambda: not self.learned(), "history clearing both sites")
 
