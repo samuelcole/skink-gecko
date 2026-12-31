@@ -238,7 +238,7 @@ scripts/check.sh "$check_dir/app"
 rm -rf "$check_dir"
 ```
 
-The agent is built apart from Firefox because Visual Studio's environment changes what Firefox's configure finds. The installer is Firefox's own NSIS installer with Skink's branding. It copies the agent's Visual C++ runtime DLLs needed by the browser beside the browser executable, so both use the same runtime version even when Windows doesn't have it. `scripts/check-dlls.py` checks the browser and agent folders separately for missing libraries.
+The agent is built apart from Firefox because Visual Studio's environment changes what Firefox's configure finds. The installer wraps Firefox's NSIS setup program in a self-extracting archive. Before signing, packaging replaces the self-extractor's Firefox icon with every size in Skink's `branding/firefox.ico` and checks the assembled installer for missing or extra icons. It copies the agent's Visual C++ runtime DLLs needed by the browser beside the browser executable, so both use the same runtime version even when Windows doesn't have it. `scripts/check-dlls.py` checks the browser and agent folders separately for missing libraries.
 
 ## Make a release
 
