@@ -220,9 +220,12 @@ class UIPages(UINext):
         second = task("Second task", 2)
         self.assertEqual(ping(*second), 200)
         self.assertEqual(ping(*first), 200 if several else 401)
+        opened = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=item-open][aria-current=true]')?.textContent")
         if not several:
             # A reply to the first task loads its session again.
             self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+            self.wait(lambda: opened() == "say First task", "the first task to open again")
             self.real_type(m, "[data-testid=composer-input]", "say Follow-up" + Keys.ENTER)
             self.wait(lambda: m.execute_script("return window.testBindings.length") == 3,
                       "the reloaded task's page server")
@@ -241,8 +244,6 @@ class UIPages(UINext):
         self.real_type(m, "[data-testid=add-input]", "say First task")
         found = lambda: [row["name"] for row in m.execute_script(self.FOUND)]
         self.wait(lambda: found() == ["say First task"], "the completed task in search")
-        opened = lambda: m.execute_script(
-            "return document.querySelector('[data-testid=item-open][aria-current=true]')?.textContent")
         self.real_click(m, "[data-testid=found] [data-testid=item-open]")
         self.wait(lambda: opened() == "say First task", "the completed task to open")
         m.execute_script("""
