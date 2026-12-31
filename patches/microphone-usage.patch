@@ -6,7 +6,7 @@ diff --git a/browser/app/macbuild/Contents/Info.plist.in b/browser/app/macbuild/
 
    <key>NSMicrophoneUsageDescription</key>
 -  <string>Only sites you allow within @MAC_APP_NAME@ will be able to use the microphone.</string>
-+  <string>@MAC_APP_NAME@ uses the microphone for dictation when you turn it on. Sites can use it only if you allow them.</string>
++  <string>Skink uses the microphone for dictation when you turn it on. Sites can use it only if you allow them.</string>
 
    <key>NSCameraReactionEffectGesturesEnabledDefault</key>
    <false/>
