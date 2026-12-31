@@ -16566,7 +16566,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         try:
             import psutil
         except ImportError:
-            self.skipTest("needs psutil to inspect the launched agent")
+            self.fail("install psutil in the test runner to inspect the packaged agent")
         m = self.run_app(ui_next=True, extra_env={"SKINK_UNRELATED_FIXTURE": "must not pass"})
         self.wait_agent_ready(m)
         agents = [p for p in psutil.Process(self.proc.pid).children(recursive=True)
@@ -20367,8 +20367,7 @@ sys.exit(proc.wait())
         self.assertIsNone(m.execute_async_script("""
             const done = arguments[0];
             const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
-            token.changePassword("", "fixture primary password").then(() => {
-              token.logout();
+            token.changePassword("", "fixture primary password").then(() => token.logout()).then(() => {
               done(token.hasPassword && !token.isLoggedIn ? null : "the fixture did not lock");
             }).catch(error => done(String(error)));
         """))
@@ -20380,11 +20379,9 @@ sys.exit(proc.wait())
         self.wait(lambda: m.execute_script("""
             const prompt = [...Services.wm.getEnumerator(null)]
               .map(w => w.document.getElementById('commonDialog')).find(d => d?._buttons?.cancel);
-            if (prompt) { prompt.cancelDialog(); return true; }
-            return document.querySelector('[data-testid=settings-otari]')?.textContent.includes('saved sign-ins are locked');
-        """), "the primary password prompt or the locked notice")
-        self.wait(lambda: "Your saved sign-ins are locked" in self.setting(m, "otari")[1],
-                  "Settings to explain why sign-out didn’t work")
+            if (prompt) { prompt.cancelDialog(); return false; }
+            return document.querySelector('[data-testid=settings-otari]')?.textContent.includes('Your saved sign-ins are locked');
+        """), "Settings to explain why sign-out didn’t work after cancelling any unlock prompts")
         self.assertIn("still signed in", self.setting(m, "otari")[1])
         self.assertEqual(self.setting(m, "otari")[2], "Sign out")
         self.assertTrue(saved() == before, "the sign-in stays until its key can be revoked")

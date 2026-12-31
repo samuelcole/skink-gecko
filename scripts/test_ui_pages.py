@@ -48,12 +48,16 @@ class UIPages(UINext):
               .map(r => r.querySelector("autocomplete-row-item")?.label || r.getAttribute("ac-label") || r.textContent.trim());
         """)
 
-    def click_page(self, m: Marionette, selector: str) -> None:
-        """A real click on something in the page on show."""
+    def click_page(self, m: Marionette, selector: str, frame: str | None = None) -> None:
+        """A real click on something in the page on show, or in its inline frame."""
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         x, y = self.ui_in_pane(m, tab, """
-            const r = document.querySelector(arguments[0]).getBoundingClientRect();
-            return [r.x + r.width / 2, r.y + r.height / 2];""", selector)
+            const [selector, frame] = arguments;
+            const child = frame ? document.querySelector(frame) : null;
+            const outer = child?.getBoundingClientRect();
+            const r = (child?.contentDocument ?? document).querySelector(selector).getBoundingClientRect();
+            return [r.x + r.width / 2 + (outer ? outer.x + child.clientLeft : 0),
+                    r.y + r.height / 2 + (outer ? outer.y + child.clientTop : 0)];""", selector, frame)
         m.execute_script("""
             const {x, y} = window.skinkPaneHost.selected().getBoundingClientRect();
             for (const type of ["mousemove", "mousedown", "mouseup"])
@@ -166,7 +170,8 @@ class UIPages(UINext):
     def test_page_keys_do_not_answer_a_pending_question(self):
         url = self.serve(keys=b'''<!doctype html><title>keys</title><input id="top">
             <iframe title="Inline" srcdoc="<input id='inside'>"></iframe>''') + "/keys"
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
+                         files={"search.json": {"query": "fixture query"}})
         self.wait_agent_ready(m)
         self.run_item(m, f"open {url}")
         self.on(m, "keys")
@@ -178,14 +183,17 @@ class UIPages(UINext):
                                            script_args=[allow]), "the question and its enabled Allow button")
         reply = self.data_root / "reply"
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
-        for frame in (False, True):
-            with self.subTest(inline_frame=frame):
+        self.wait(lambda: self.ui_in_pane(m, tab, """
+            return !!document.querySelector('iframe')?.contentDocument?.querySelector('#inside');
+        """), "the inline input to load")
+        for frame in (None, "iframe"):
+            with self.subTest(inline_frame=bool(frame)):
                 self.ui_in_pane(m, tab, """
-                    const d = arguments[0] ? document.querySelector('iframe').contentDocument : document;
+                    const d = arguments[0] ? document.querySelector(arguments[0]).contentDocument : document;
                     const field = d.querySelector('input');
                     field.onkeydown = event => field.dataset.lastKey = event.key;
-                    field.focus();
                 """, frame)
+                self.click_page(m, "input", frame)
                 for key in ("Enter", " "):
                     self.press(m, key)
                     self.wait(lambda: self.ui_in_pane(m, tab, """
@@ -209,8 +217,7 @@ class UIPages(UINext):
             const pid = b.browsingContext.currentWindowGlobal.osPid;
             return b.isRemoteBrowser && pid > 0 && pid !== Services.appinfo.processID;
         """)
-        if not remote:
-            self.skipTest("needs a separate content process to terminate safely")
+        self.assertTrue(remote, "the packaged page must be in a separate content process before the test can terminate it")
         self.kill_page(m)
         self.wait(lambda: "127.0.0.1 stopped working, so Skink reloaded it." in self.notices(m),
                   "the visible reload notice")
