@@ -229,6 +229,7 @@ test("a unique button needs uncut, nonprivate context around it", () => {
     const root = tree({ body: true, kids: [...kids, { press: "Approve" }] });
     const [el] = root.querySelectorAll();
     root.querySelectorAll = () => []; // no media or form fields
+    root.ownerDocument = { defaultView: { getComputedStyle: () => ({}) } };
     return completePressContext(el, "Approve", hidden, new Map());
   };
   assert.deepEqual(JSON.parse(context("Review", "Blue tent")), ["Review Blue tent Approve", []]);
@@ -241,14 +242,17 @@ test("a unique button needs uncut, nonprivate context around it", () => {
   const bell = tree({ body: true, kids: ["Bell", { press: "Ring the bell" }] });
   const [ring] = bell.querySelectorAll();
   bell.querySelectorAll = () => [];
+  bell.ownerDocument = { defaultView: { getComputedStyle: () => ({}) } };
   assert.deepEqual(JSON.parse(completePressContext(ring, "Ring the bell", hidden, new Map())), ["Bell Ring the bell", []]);
 });
 
-function reviewContext(elements, { shadow = false } = {}) {
+function reviewContext(elements, { shadow = false, getComputedStyle = (el, pseudo) => el.styles?.[pseudo ?? "self"] ?? {}, icon = null } = {}) {
   const root = tree({ body: true, kids: ["Review", { press: "Approve" }] });
   const [el] = root.querySelectorAll();
-  root.querySelectorAll = () => elements;
-  root.ownerDocument = { getConnectedShadowRoots: () => shadow ? [{ host: root }] : [] };
+  const owns = el.contains;
+  el.contains = other => other === icon || owns(other);
+  root.querySelectorAll = selector => selector === "*" ? elements : elements.filter(node => selector.split(",").includes(node.localName));
+  root.ownerDocument = { defaultView: { getComputedStyle }, getConnectedShadowRoots: () => shadow ? [{ host: root }] : [] };
   return completePressContext(el, "Approve", { values: new Set(), all: new Set() }, new Map());
 }
 
@@ -279,13 +283,47 @@ for (const [kind, element] of [
   ["password", contextElement("input", { type: "password", get value() { throw Error("read a password"); } })],
   ["card field", contextElement("input", { type: "text", getAttribute: () => "cc-number", get value() { throw Error("read a card field"); } })],
   ["unmarked card number", contextElement("input", { type: "text", value: "4111 1111 1111 1111" })],
-  ...["canvas", "video", "frame", "iframe"].map(tag => [tag, contextElement(tag)]),
+  ...["canvas", "video", "frame", "iframe", "svg", "object", "embed", "audio", "math"].map(tag => [tag, contextElement(tag)]),
 ]) {
   test(`a context with ${kind} can't identify a repeat`, () => assert.equal(reviewContext([element]), ""));
 }
 
 test("a context with a shadow root can't identify a repeat", () => {
   assert.equal(reviewContext([], { shadow: true }), "");
+});
+
+test("a CSS picture in a visible element or its generated content leaves the ordinary question", () => {
+  for (const where of ["self", "::before", "::after"]) {
+    for (const property of ["backgroundImage", "maskImage", "borderImageSource", "listStyleImage", "content"]) {
+      const picture = contextElement("div", { styles: { [where]: { [property]: 'url("picture.png")' } } });
+      assert.equal(reviewContext([picture]), "", `${property} of ${where}`);
+    }
+  }
+  const hidden = contextElement("div", { checkVisibility: () => false, styles: { self: { backgroundImage: 'url("picture.png")' } } });
+  assert.equal(reviewContext([hidden]), reviewContext([]));
+});
+
+test("a large section gives up before reading styles", () => {
+  const elements = Array.from({ length: 500 }, () => contextElement("div"));
+  assert.equal(reviewContext(elements, { getComputedStyle() { throw Error("read styles of a large section"); } }), "");
+});
+
+test("a plain section or an SVG icon in the pressed button can still identify a repeat", () => {
+  const plainContext = reviewContext([]);
+  assert.ok(plainContext);
+  assert.equal(plainContext, reviewContext([]));
+  const icon = contextElement("svg");
+  assert.equal(reviewContext([icon], { icon }), plainContext);
+  assert.equal(reviewContext([icon]), "", "the exception is only for the pressed button's own icon");
+
+  const root = tree({ body: true, kids: ["Review", { press: "Approve" }, { press: "Next" }] });
+  const [approve, next] = root.querySelectorAll();
+  approve.contains = other => other === icon;
+  root.querySelectorAll = () => [approve, next, icon];
+  root.ownerDocument = { defaultView: { getComputedStyle: () => ({}) } };
+  const hidden = { values: new Set(), all: new Set() }, cache = new Map();
+  assert.ok(completePressContext(approve, "Approve", hidden, cache));
+  assert.equal(completePressContext(next, "Next", hidden, cache), "", "a shared cache must not share the exception");
 });
 
 test("a repeat page key follows only the same address in the same task pane", () => {

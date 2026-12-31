@@ -227,17 +227,31 @@ export function completePressContext(el, name, hidden, cache) {
   if (!section) return "";
   const read = () => {
     const limit = 400;
+    const elements = section.querySelectorAll("*");
+    if (elements.length >= 500) return null; // including the section itself
+    const view = section.ownerDocument?.defaultView;
+    if (!view) return null;
     const words = clean(section.innerText);
     const usable = text => typeof text === "string" && text.length < limit && !conceal(text, hidden, hidden.all).includes("[private]");
     if (!usable(words)) return null;
     // Chrome's list includes closed roots, not just what .shadowRoot finds.
     const roots = section.ownerDocument?.getConnectedShadowRoots?.() ?? [];
     if (section.getRootNode?.()?.host || roots.some(root => section.contains(root.host))) return null;
-    const parts = [];
+    const parts = [], svgs = [];
+    const unsupported = new Set(["canvas", "video", "frame", "iframe", "object", "embed", "audio", "math"]);
+    const field = new Set(["input", "select", "textarea"]);
+    const hasPicture = (node, pseudo) => {
+      const style = view.getComputedStyle(node, pseudo);
+      return [style.backgroundImage, style.maskImage, style.borderImageSource, style.listStyleImage]
+        .some(image => image && image !== "none") || /\burl\s*\(/i.test(style.content);
+    };
     let size = words.length;
-    for (const node of section.querySelectorAll("img,input,select,textarea,canvas,video,iframe,frame")) {
+    for (const node of [section, ...elements]) {
       const { localName: tag, type } = node;
-      if (tag === "canvas" || tag === "video" || tag === "frame" || tag === "iframe" || secretField(node)) return null;
+      if (unsupported.has(tag) || secretField(node)) return null;
+      if (tag === "svg") svgs.push(node);
+      if (inView(node) && [null, "::before", "::after"].some(pseudo => hasPicture(node, pseudo))) return null;
+      if (tag !== "img" && !field.has(tag)) continue;
       let part;
       if (tag === "img" || (tag === "input" && type === "image")) {
         if (!inView(node)) continue;
@@ -258,11 +272,14 @@ export function completePressContext(el, name, hidden, cache) {
       parts.push(part);
     }
     const key = JSON.stringify([words, parts]);
-    return key.length < limit ? { words, extra: parts.length > 0, key } : null;
+    return key.length < limit ? { words, extra: parts.length > 0, svgs, key } : null;
   };
   if (!cache.has(section)) cache.set(section, read());
   const result = cache.get(section);
-  if (!result || (!result.extra && (!result.words || sameWords(result.words, name)))) return "";
+  // The cache belongs to the section; the icon exception belongs only to the
+  // button being checked, not to any other button in that section.
+  if (!result || result.svgs.some(svg => !el.contains(svg)) ||
+      (!result.extra && (!result.words || sameWords(result.words, name)))) return "";
   return result.key;
 }
 
