@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDictation, dictationEdit, type DictationState } from "./dictation.ts";
-import { openDictationMic } from "./dictationMic.ts";
+import { captureDictationMic, openDictationMic } from "./dictationMic.ts";
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const block = (value: number, ms: number) => new Float32Array(ms * 16).fill(value);
 
 function fixture({ waitForMic = false } = {}) {
   let feed = (_pcm: Float32Array) => {};
+  let noSignal = (_waiting: boolean) => {};
   let release = () => {};
   let closes = 0;
   const states: DictationState[] = [];
@@ -15,8 +16,9 @@ function fixture({ waitForMic = false } = {}) {
   const heard: string[] = [];
   const canSubmit: boolean[] = [];
   const recorder = createDictation({
-    async capture(samples) {
+    async capture(samples, _signal, _failed, waiting) {
       feed = samples;
+      noSignal = waiting;
       if (waitForMic) await new Promise<void>(resolve => { release = resolve; });
       return () => { closes++; };
     },
@@ -25,7 +27,7 @@ function fixture({ waitForMic = false } = {}) {
     onWords: (text, submit) => { heard.push(text); canSubmit.push(submit); },
   });
   return { recorder, states, jobs, heard, canSubmit, feed: (value: number, ms: number) => feed(block(value, ms)),
-    release: () => release(), closes: () => closes };
+    noSignal: (waiting: boolean) => noSignal(waiting), release: () => release(), closes: () => closes };
 }
 
 test("dictation appends to the live draft, with a separate exact submit command", () => {
@@ -129,6 +131,29 @@ test("a missing preferred mic falls back to the default, but denied permission d
   }
 });
 
+test("OS denial and cancellation during an OS prompt both prevent capture", async () => {
+  const a = new AbortController();
+  let answer: (allowed: boolean) => void = () => assert.fail("didn't ask");
+  const capture = captureDictationMic({ open: async () => async () => "", microphoneAllowed: () => new Promise(resolve => { answer = resolve; }) });
+  const pending = capture(() => {}, a.signal, () => {}, () => {});
+  answer(false);
+  await assert.rejects(pending, { name: "NotAllowedError" });
+  const leaving = capture(() => {}, a.signal, () => {}, () => {});
+  a.abort();
+  answer(true);
+  await assert.rejects(leaving, { name: "AbortError" });
+});
+
+test("the microphone signal warning clears when audio arrives", async () => {
+  const f = fixture();
+  await f.recorder.start();
+  f.noSignal(true);
+  assert.deepEqual(f.states.at(-1), { status: "listening", warning: "no-signal" });
+  f.noSignal(false);
+  assert.equal(f.states.at(-1)?.warning, undefined);
+  f.recorder.cancel();
+});
+
 test("long dictation sends consecutive chunks without dropping samples or treating the tail as submit", async () => {
   const f = fixture();
   await f.recorder.start();
@@ -154,17 +179,88 @@ test("long dictation sends consecutive chunks without dropping samples or treati
   f.recorder.cancel();
 });
 
-test("recognition failure is visible and releases the microphone", async () => {
+test("a short yes is sent after silence even with less than 200 ms of voiced samples", async () => {
+  const f = fixture();
+  await f.recorder.start();
+  f.feed(0.1, 125);
+  f.feed(0, 800);
+  await tick();
+  assert.equal(f.jobs.length, 1);
+  f.jobs[0].done("Yes.");
+  await tick();
+  assert.deepEqual(f.heard, ["Yes."]);
+  f.recorder.cancel();
+});
+
+test("long speech splits at a quiet recent block and keeps the exact remainder", async () => {
+  const f = fixture();
+  await f.recorder.start();
+  f.feed(0.1, 17700);
+  f.feed(0, 20);
+  f.feed(0.2, 280);
+  await tick();
+  assert.equal(f.jobs[0].pcm.length, 17720 * 16);
+  f.recorder.stop();
+  f.jobs[0].done("before");
+  await tick();
+  assert.deepEqual(f.jobs[1].pcm, block(0.2, 280));
+  f.jobs[1].done("after");
+  await tick();
+  assert.deepEqual(f.heard, ["before", "after"]);
+});
+
+test("a fifth waiting phrase does not erase earlier phrases", async () => {
+  const f = fixture();
+  await f.recorder.start();
+  for (let i = 0; i < 6; i++) {
+    f.feed(0.1, 240);
+    f.feed(0, 800);
+  }
+  for (let i = 0; i < 6; i++) {
+    await tick();
+    assert.ok(f.jobs[i]);
+    f.jobs[i].done(`phrase ${i}`);
+  }
+  await tick();
+  assert.deepEqual(f.heard, Array.from({ length: 6 }, (_, i) => `phrase ${i}`));
+  assert.equal(f.states.at(-1)?.warning, undefined);
+  assert.equal(f.closes(), 0);
+  f.recorder.cancel();
+});
+
+test("a full queue stops capture visibly and drains every accepted phrase", async () => {
+  const f = fixture();
+  await f.recorder.start();
+  for (let i = 0; i < 8; i++) {
+    f.feed(0.1, 240);
+    f.feed(0, 800);
+  }
+  assert.equal(f.closes(), 1);
+  assert.deepEqual(f.states.at(-1), { status: "transcribing", listening: false, warning: "queue" });
+  for (let i = 0; i < 8; i++) {
+    await tick();
+    f.jobs[i].done(`phrase ${i}`);
+  }
+  await tick();
+  assert.deepEqual(f.heard, Array.from({ length: 8 }, (_, i) => `phrase ${i}`));
+  assert.deepEqual(f.states.at(-1), { status: "idle", warning: "queue" });
+});
+
+test("one failed phrase does not discard later speech or release the microphone", async () => {
   const f = fixture();
   await f.recorder.start();
   f.feed(0.1, 240);
   f.feed(0, 800);
   await tick();
+  f.feed(0.1, 240);
+  f.feed(0, 800);
   f.jobs[0].fail();
   await tick();
-  assert.equal(f.closes(), 1);
-  assert.equal(f.states.at(-1)?.status, "failed");
-  await f.recorder.start();
-  assert.equal(f.states.at(-1)?.status, "listening");
+  assert.equal(f.closes(), 0);
+  assert.ok(f.jobs[1]);
+  f.jobs[1].done("second phrase");
+  await tick();
+  assert.deepEqual(f.heard, ["second phrase"]);
+  assert.deepEqual(f.states.at(-1), { status: "listening", warning: "recognition" });
   f.recorder.cancel();
 });

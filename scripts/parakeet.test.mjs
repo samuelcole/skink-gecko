@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openParakeet } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
+import { allowMicrophone, openParakeet, recoveringRecognizer } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
 
 function fake(replies) {
   const writes = [];
@@ -59,4 +59,40 @@ test("an abort during decode withholds even a successful late line", async () =>
   };
   await assert.rejects(recognize(new Float32Array(2)), { name: "AbortError" });
   assert.equal(f.kills(), 1);
+});
+
+test("a stalled decode times out, kills its helper once and lets the next phrase use a fresh pipe", async () => {
+  const first = fake(["ready\n", "\n"]);
+  const second = fake(["ready\n", "\n", "next phrase\n"]);
+  const abort = new AbortController();
+  const launched = [first.proc, second.proc];
+  const recognize = await recoveringRecognizer(abort.signal, signal =>
+    openParakeet(signal, async () => launched.shift(), globalThis, 15));
+  first.proc.stdout.readString = () => new Promise(() => {});
+  await assert.rejects(recognize(new Float32Array(4)), { name: "TimeoutError" });
+  assert.equal(first.kills(), 1);
+  assert.equal(await recognize(new Float32Array(4)), "next phrase");
+  abort.abort();
+  assert.equal(first.kills(), 1);
+  assert.equal(second.kills(), 1);
+});
+
+test("Microphone permission asks only if not determined; denial never opens a device", async () => {
+  let requests = 0;
+  const permissions = {
+    PERMISSION_STATE_NOTDETERMINED: 0,
+    PERMISSION_STATE_AUTHORIZED: 3,
+    getMediaCapturePermissionState(_cam, mic) { mic.value = status; },
+    async requestAudioCapturePermission() { requests++; return false; },
+  };
+  let status = 3;
+  assert.equal(await allowMicrophone(permissions), true);
+  status = 1;
+  assert.equal(await allowMicrophone(permissions), false);
+  status = 2;
+  assert.equal(await allowMicrophone(permissions), false);
+  assert.equal(requests, 0);
+  status = 0;
+  assert.equal(await allowMicrophone(permissions), false);
+  assert.equal(requests, 1);
 });

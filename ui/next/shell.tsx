@@ -13,8 +13,7 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { DictationButton } from "./DictationButton.tsx";
-import { dictationEdit } from "./dictation.ts";
+import { ComposerDictation } from "./ComposerDictation.tsx";
 import type { LocalDictation } from "./dictationMic.ts";
 import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
@@ -78,6 +77,7 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries
 /** What's wrong when there's no agent and there won't be one, or "". */
 const Trouble = createContext("");
 const Dictation = createContext<LocalDictation | null>(null);
+const DictationVisible = createContext(true);
 
 const WAITS_FOR_LOCAL = `Waiting for ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI`;
 
@@ -1035,6 +1035,7 @@ function Composer({
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
   const dictation = useContext(Dictation);
+  const dictationVisible = useContext(DictationVisible);
   // The bar's hint can wrap at large text sizes. Size the field for it just like a draft,
   // but not under a question: its buttons need the room.
   const barHint = bar ? "Reply to Skink" : "";
@@ -1107,27 +1108,11 @@ function Composer({
     if (taken === false) setDraft(current => (current === "" ? text : current));
   }
 
-  function dictated(words: string, canSubmit: boolean) {
-    if (disabled || away || !canDictate) return;
-    const edit = dictationEdit(draft, words, canSubmit);
-    if (!edit) return;
-    if ("submit" in edit) {
-      if (!composingRef.current) void submit();
-      return;
-    }
-    // This is an edit like typing, not a URL or the words already in flight.
-    // Commit before focusing or handling another completed phrase.
-    flushSync(() => {
-      setSent(null);
-      setDraft(edit.append);
-    });
-    const input = inputRef.current;
-    input?.focus();
-    cursorAtEnd(input);
-  }
-
   const mic = dictation && canDictate && !disabled && !away && (
-    <DictationButton key={at ?? testId} source={dictation} onWords={dictated} />
+    <ComposerDictation key={at ?? testId} source={dictation} visible={dictationVisible} draft={draft}
+      input={() => inputRef.current}
+      replace={text => { setSent(null); setDraft(text); }}
+      submit={() => { if (!composingRef.current) void submit(); }} />
   );
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -2478,6 +2463,7 @@ function ListScreen({
   // Replies and edits are by item; the main composer's own draft is lifted
   // to Shell, so it survives the agent not existing yet.
   const [replies, setReplies] = useState<Record<string, string>>({});
+  const [conversationHidden, setConversationHidden] = useState(false);
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   // Before anything newer in the box, unless the conversation has them already.
   useEffect(() => {
@@ -2665,7 +2651,7 @@ function ListScreen({
       <PageEdges client={agent?.client ?? null} about={`${openId} ${question}`} active={pageShown || (pageAside && conversationShown)}
         aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold, fromButton) => !!paneHost()?.setAside?.(viewed, on, hold, fromButton) : null}
         needsList={!!asking || !!state.error || !!trouble}
-        required={question !== ""}
+        required={question !== ""} onConversationHidden={setConversationHidden}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
           state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : null} />
       {
@@ -2683,6 +2669,7 @@ function ListScreen({
         list &&
         createPortal(
           <div className="skink-pane-root">
+            <DictationVisible value={!conversationHidden}>
             <Conversation
               key={open.identifier}
               reading={reading}
@@ -2701,6 +2688,7 @@ function ListScreen({
               permissionRequests={permissionRequests}
               shareAsked={shareAsked}
             />
+            </DictationVisible>
           </div>,
           CONVERSATION_ROOT,
         )}

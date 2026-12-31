@@ -2,19 +2,24 @@
 // agent or provider connection. The caller supplies the local recognizer.
 export const DICTATION_RATE = 16_000;
 const QUIET = DICTATION_RATE * 0.8;
-const MIN_VOICE = DICTATION_RATE * 0.2;
+const MIN_PHRASE = DICTATION_RATE * 0.2;
 const MAX_PHRASE = DICTATION_RATE * 18;
-const MAX_PENDING = 4;
+const SPLIT_WINDOW = DICTATION_RATE * 0.5;
+const MAX_PENDING = 8; // under 10 MiB of PCM even if every phrase hits the cap
+const VOICED = 0.015 ** 2;
 
-export type DictationState =
+export type DictationWarning = "recognition" | "timeout" | "queue" | "no-signal";
+export type DictationState = (
   | { status: "idle" | "starting" | "listening" }
   | { status: "transcribing"; listening: boolean }
-  | { status: "failed"; reason: "microphone" | "recognition" | "queue" };
+  | { status: "failed"; reason: "microphone" | "recognition" | "timeout" }
+) & { warning?: DictationWarning };
 export type RecognizeDictation = (mono16k: Float32Array, signal: AbortSignal) => Promise<string>;
 export type CaptureDictation = (
   samples: (mono16k: Float32Array) => void,
   signal: AbortSignal,
   failed: () => void,
+  noSignal: (waiting: boolean) => void,
 ) => Promise<() => void>;
 
 export function dictationEdit(draft: string, heard: string, canSubmit = true): { append: string } | { submit: true } | null {
@@ -24,11 +29,14 @@ export function dictationEdit(draft: string, heard: string, canSubmit = true): {
   return { append: text ? `${text} ${words}` : words };
 }
 
-function loud(block: Float32Array): boolean {
-  let power = 0;
-  for (const sample of block) power += sample * sample;
-  return power > block.length * 0.015 ** 2;
+function power(block: Float32Array): number {
+  let sum = 0;
+  for (const sample of block) sum += sample * sample;
+  return sum / block.length;
 }
+const timedOut = (error: unknown) => error instanceof Error && error.name === "TimeoutError";
+
+type Frame = { pcm: Float32Array; power: number };
 
 export function createDictation({ capture, open, onState, onWords }: {
   capture: CaptureDictation;
@@ -38,9 +46,9 @@ export function createDictation({ capture, open, onState, onWords }: {
 }) {
   type Take = {
     abort: AbortController; close?: () => void; listening: boolean;
-    blocks: Float32Array[]; count: number; voiced: number; quiet: number;
+    blocks: Frame[]; count: number; voiced: number; quiet: number;
     continued: boolean; pending: number; queue: Promise<void>;
-    recognize?: RecognizeDictation;
+    recognize?: RecognizeDictation; warning?: DictationWarning;
   };
   let active: Take | null = null;
 
@@ -53,45 +61,78 @@ export function createDictation({ capture, open, onState, onWords }: {
     onState(state);
   }
 
+  function report(take: Take) {
+    if (take.pending) onState({ status: "transcribing", listening: take.listening, warning: take.warning });
+    else if (take.listening) onState({ status: "listening", warning: take.warning });
+    else end(take.warning ? { status: "idle", warning: take.warning } : { status: "idle" });
+  }
+
+  function release(take: Take) {
+    take.listening = false;
+    take.close?.();
+    take.close = undefined;
+  }
+
   function flush(take: Take, mode: "pause" | "stop" | "limit") {
     const { blocks, count, voiced, continued, recognize } = take;
-    // “Submit” is special only as a whole utterance, not the final word in
-    // a long utterance the decoder needed to take in pieces.
+    // A fragment is never a command. Keep the tail on our side of the pipe.
     const canSubmit = mode !== "limit" && !continued;
     take.continued = mode === "limit";
-    take.blocks = [];
-    take.count = take.voiced = 0;
-    if (mode !== "limit") take.quiet = 0;
-    if (!recognize || !voiced || (mode === "pause" && !continued && voiced < MIN_VOICE)) return;
-    if (take.pending >= MAX_PENDING) return end({ status: "failed", reason: "queue" });
-    const pcm = new Float32Array(count);
+    let split = blocks.length, length = count;
+    if (mode === "limit") {
+      // Prefer the end of the quietest recent block. If nothing is quieter,
+      // use the limit. The worklet sends short, fixed-size blocks.
+      let quietest = blocks.at(-1)?.power ?? Infinity;
+      let at = count - (blocks.at(-1)?.pcm.length ?? 0);
+      for (let i = blocks.length - 2; i >= 0 && at >= count - SPLIT_WINDOW; i--) {
+        if (blocks[i].power < quietest) {
+          split = i + 1;
+          length = at;
+          quietest = blocks[i].power;
+        }
+        at -= blocks[i].pcm.length;
+      }
+    }
+    take.blocks = blocks.slice(split);
+    take.count = count - length;
+    take.voiced = take.blocks.reduce((sum, block) => sum + (block.power > VOICED ? block.pcm.length : 0), 0);
+    take.quiet = mode === "limit" ? Math.min(take.quiet, take.count) : 0;
+    // As in Goose, minimum duration includes the quiet that ends the phrase.
+    if (!recognize || voiced === take.voiced || (mode === "pause" && !continued && length < MIN_PHRASE)) return;
+    const pcm = new Float32Array(length);
     let offset = 0;
-    for (const block of blocks) { pcm.set(block, offset); offset += block.length; }
+    for (let i = 0; i < split; i++) { pcm.set(blocks[i].pcm, offset); offset += blocks[i].pcm.length; }
     take.pending++;
-    onState({ status: "transcribing", listening: take.listening });
     take.queue = take.queue.then(async () => {
       if (active !== take) return;
-      const words = await recognize(pcm, take.abort.signal);
+      try {
+        const words = await recognize(pcm, take.abort.signal);
+        if (active === take && words.trim()) onWords(words, canSubmit);
+      } catch (error) {
+        if (active === take) take.warning = timedOut(error) ? "timeout" : "recognition";
+      }
       if (active !== take) return;
-      if (words.trim()) onWords(words, canSubmit);
-      if (active !== take || --take.pending) return;
-      if (take.listening) onState({ status: "listening" });
-      else end({ status: "idle" });
-    }).catch(() => {
-      if (active === take) end({ status: "failed", reason: "recognition" });
+      take.pending--;
+      report(take);
     });
+    // Don't evict any completed phrase. Stop visibly and drain what we have;
+    // only the current capped phrase can have a short extra tail to keep.
+    if (take.pending >= MAX_PENDING && take.listening) {
+      release(take);
+      take.warning = "queue";
+      if (take.voiced) flush(take, "stop");
+    }
+    report(take);
   }
 
   function receive(take: Take, block: Float32Array) {
     if (active !== take || !take.listening || !block.length) return;
-    const speech = loud(block);
+    const level = power(block), speech = level > VOICED;
     if (!speech && !take.count && !take.continued) return;
-    // A block may straddle the recognizer limit. Send the prefix, then keep
-    // the rest as part of the same utterance, with no gap or repeated PCM.
     let offset = 0;
-    while (offset < block.length && active === take) {
+    while (offset < block.length && active === take && take.listening) {
       const size = Math.min(block.length - offset, MAX_PHRASE - take.count);
-      take.blocks.push(block.slice(offset, offset + size));
+      take.blocks.push({ pcm: block.slice(offset, offset + size), power: level });
       take.count += size;
       offset += size;
       if (speech) {
@@ -119,26 +160,28 @@ export function createDictation({ capture, open, onState, onWords }: {
         if (active !== take) return;
         const close = await capture(block => receive(take, block), take.abort.signal, () => {
           if (active === take) end({ status: "failed", reason: "microphone" });
+        }, waiting => {
+          if (active !== take || !take.listening || (take.warning && take.warning !== "no-signal")) return;
+          take.warning = waiting ? "no-signal" : undefined;
+          report(take);
         });
         if (active !== take) return close();
         take.close = close;
         take.listening = true;
         onState({ status: "listening" });
-      } catch {
-        if (active === take) end({ status: "failed", reason: take.recognize ? "microphone" : "recognition" });
+      } catch (error) {
+        if (active === take) end({ status: "failed", reason: take.recognize ? "microphone" : timedOut(error) ? "timeout" : "recognition" });
       }
     },
     stop() {
       const take = active;
       if (!take) return;
       if (!take.listening) return end({ status: "idle" });
-      take.listening = false;
-      take.close?.();
-      take.close = undefined;
+      release(take);
+      if (take.warning === "no-signal") take.warning = undefined;
+      const pending = take.pending;
       flush(take, "stop");
-      if (active !== take) return;
-      if (take.pending) onState({ status: "transcribing", listening: false });
-      else end({ status: "idle" });
+      if (active === take && pending === take.pending) report(take);
     },
     cancel() { end({ status: "idle" }); },
   };

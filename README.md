@@ -565,7 +565,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ### Dictation in the new window on macOS
 
-In a Mac build that includes the local speech files, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop. Switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
+In a Mac build that includes the local speech files, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop and finish adding words. Hiding the conversation, switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
 
 Speech is recognized on this Mac. No recording is saved or sent to your AI. When you send the text, it goes to the AI you’ve chosen for the task, just like typed words.
 

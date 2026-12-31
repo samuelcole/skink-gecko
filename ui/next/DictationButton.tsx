@@ -3,15 +3,20 @@ import { createDictation, type DictationState } from "./dictation.ts";
 import { captureDictationMic, type LocalDictation } from "./dictationMic.ts";
 
 function notice(state: DictationState): string {
+  const timeout = "Dictation took too long. Some words couldn’t be added.";
+  const warning = state.warning === "queue" ? "Dictation stopped because it couldn’t keep up." :
+    state.warning === "timeout" ? timeout :
+    state.warning === "recognition" ? "Couldn’t add some of those words." :
+    state.warning === "no-signal" ? "Waiting for microphone signal. Check your input device." : "";
   switch (state.status) {
-    case "idle": return "";
+    case "idle": return warning;
     case "starting": return "Preparing dictation…";
-    case "listening": return "Listening";
-    case "transcribing": return state.listening ? "Listening · Adding words…" : "Adding words…";
+    case "listening": return warning ? `Listening · ${warning}` : "Listening";
+    case "transcribing": return [state.listening ? "Listening" : "", "Adding words…", warning].filter(Boolean).join(" · ");
     case "failed":
       if (state.reason === "microphone") return "Couldn’t use the microphone. Check access and try again.";
-      if (state.reason === "queue") return "Couldn’t keep up. Try again.";
-      return "Couldn’t add those words. Try again.";
+      if (state.reason === "timeout") return "Dictation took too long to start. Try again.";
+      return "Couldn’t start dictation. Try again.";
   }
 }
 
@@ -22,7 +27,7 @@ export function DictationButton({ source, onWords }: { source: LocalDictation; o
   useLayoutEffect(() => { latest.current = onWords; }, [onWords]);
   useLayoutEffect(() => {
     const take = createDictation({
-      capture: captureDictationMic(source.preferredMic),
+      capture: captureDictationMic(source),
       open: source.open,
       onWords: (text, canSubmit) => latest.current(text, canSubmit),
       onState: state => { if (recorder.current === take) setState(state); },
