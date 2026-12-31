@@ -51,7 +51,7 @@ import { GATEWAY_PREF, LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatR
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
-import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply, savedToolShow, savedToolShowReply } from "resource:///actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply, savedToolAlreadyShown, savedToolShow, savedToolShowReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
@@ -1806,14 +1806,15 @@ export function connect(window) {
       const page = viewing === session && visibleDocument(browser);
       return page && { global: page.global, url: Services.io.createExposableURI(page.uri).spec };
     };
-    if (!mayShow()) return savedToolShowReply(show.value, null, null, true);
     const before = onShow();
-    if (browser.currentURI.spec === show.url.href) {
-      // The page is already there. In particular, keep what the person typed.
+    if (!signal.aborted && before?.global === global && now() === global &&
+        !browser.webProgress.isLoadingDocument && savedToolAlreadyShown(before.url, show.url)) {
+      // Reporting what is already there doesn't need control of the pane.
       const status = await askPage(global, "Skink:ResponseStatus", {}, signal);
-      const page = { url: show.url.href, title: browser.contentTitle || "", ...(typeof status === "number" && { status }) };
+      const page = { url: before.url, title: browser.contentTitle || "", ...(typeof status === "number" && { status }) };
       return savedToolShowReply(show.value, { source: global, page }, signal.aborted ? null : onShow());
     }
+    if (!mayShow()) return savedToolShowReply(show.value, null, null, true);
     if (pane.stopSavedShow) return savedToolShowReply(show.value);
     pane.stopSavedShow = stop;
     signal.addEventListener("abort", stop, { once: true });

@@ -63,6 +63,7 @@ SECRET = 'p&ss/"Tülip" <1>'  # which HTML and JSON each write another way
 
 class Sites(site_files.Sites):
     got = []
+    release_show_image = threading.Event()
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
@@ -88,6 +89,13 @@ class Sites(site_files.Sites):
                       "port": "https://plain.example:444/show-forbidden", "http": "http://plain.example/show-forbidden",
                       "away": "https://away.example/show-forbidden"}[kind]
             return self.answer(302, Location=target)
+        if self.path == "/show-commit":
+            return self.answer(200, "<!doctype html><title>New page</title><img src=/show-held-image>"
+                               "<input id=words><button style='position:fixed;inset:0' "
+                               "onclick=\"document.title='Clicked new page'\">Use this page</button>", "text/html")
+        if self.path == "/show-held-image":
+            self.release_show_image.wait(timeout=14)
+            return self.answer(204)
         if self.path in ("/show-target", "/show-slow", "/show-403", "/show-check", "/show-forbidden"):
             if self.path == "/show-slow":
                 time.sleep(3)
@@ -385,37 +393,61 @@ class UISavedTools(site_files.UISiteFiles):
         self.assertEqual(result["shownInPane"]["status"], 403)
         self.assertEqual(Sites.got.count("GET plain.example/show-403"), before, "no reload")
         self.assertEqual(json.loads(self.run_tool(m, "return document.querySelector('input').value")["text"]), "keep these words")
-        # Input on the destination as it settles does not mean the opening
-        # failed. Pause only the covering animation, not the navigation.
-        m.execute_script("""
-            const host = window.skinkPaneHost, hold = host.hold;
-            host.hold = function (browser, options) {
-              host.hold = hold;
-              const settle = hold.call(this, browser, options);
-              return async good => {
-                window.showSettling = browser;
-                await new Promise(resolve => window.finishShow = resolve);
-                await settle(good);
-              };
-            };
-            const [saved] = arguments;
-            window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, new AbortController().signal)
-              .then(r => window.showReply = r);
-        """, script_args=[dict(tool(revision="r1", readsOnly=True, code="return {show: '/show-target'}"), origin="https://plain.example")])
-        self.wait(lambda: m.execute_script("return !!window.finishShow"), "the destination to start settling")
-        m.execute_script("""
-            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
-            SkinkAgent.userInput(window.showSettling, 'keydown');
-            window.finishShow();
-        """)
+
+    def test_saved_show_keeps_a_new_page_clicked_while_still_loading(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.ready_show(m)
+        Sites.release_show_image.clear()
+        try:
+            m.execute_script("""
+                const [saved] = arguments;
+                window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, new AbortController().signal)
+                  .then(r => window.showReply = r);
+            """, script_args=[dict(tool(revision="r1", readsOnly=True, code="return {show: '/show-commit'}"), origin="https://plain.example")])
+            self.wait(lambda: m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                return b?.contentTitle === 'New page' && b.webProgress.isLoadingDocument && !window.showReply;
+            """), "the destination to commit and paint before its held image finishes")
+            m.execute_script("""
+                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup'])
+                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});
+            """)
+            self.wait(lambda: m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                return b?.contentTitle === 'Clicked new page' && b.webProgress.isLoadingDocument && !window.showReply;
+            """), "the click to reach the new page while the load is still pending")
+        finally:
+            Sites.release_show_image.set()
         self.wait(lambda: m.execute_script("return !!window.showReply"), "the result after input on the destination")
         result = json.loads(m.execute_script("return window.showReply.text"))
-        self.assertEqual(result["shownInPane"]["url"], "https://plain.example/show-target")
+        self.assertEqual(result["shownInPane"], dict(url="https://plain.example/show-commit", title="Clicked new page", status=200))
+
+        self.page_script(m, "history.replaceState(null, '', '#kept'); document.getElementById('words').value = 'leave this here'")
+        before = Sites.got.count("GET plain.example/show-commit")
+        result = json.loads(self.direct(m, dict(code="return {show: '/show-commit'}"))["text"])
+        self.assertEqual(result["shownInPane"]["url"], "https://plain.example/show-commit#kept",
+                         "already there even after the person took the pane")
+        self.assertEqual(Sites.got.count("GET plain.example/show-commit"), before, "no reload")
+        self.assertEqual(json.loads(self.run_tool(m, "return document.getElementById('words').value")["text"]), "leave this here")
 
     def test_saved_show_stops_cross_origin_requests(self):
         m = self.start()
         self.capture_registry(m, latest=True)
         m.execute_script("""
+            const [mutate] = arguments;
+            const dns = 'network.dns.localDomains';
+            Services.prefs.setStringPref(dns, Services.prefs.getStringPref(dns) + ',sub.plain.example');
+            if (mutate) {
+              const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+              const guard = SkinkAgent.localAddresses;
+              const keepTo = guard.keepTo;
+              guard.keepTo = function (browser, site, open, options) {
+                return options?.exactOrigin ? open(() => false).then(result => ({result}))
+                  : keepTo.call(this, browser, site, open, options);
+              };
+            }
             window.redirectAttempts = [];
             const observer = channel => {
               if (!(channel instanceof Ci.nsIHttpChannel) || channel.URI.filePath !== '/show-forbidden') return;
@@ -424,7 +456,7 @@ class UISavedTools(site_files.UISiteFiles):
             };
             Services.obs.addObserver(observer, 'http-on-modify-request');
             window.addEventListener('unload', () => Services.obs.removeObserver(observer, 'http-on-modify-request'), {once:true});
-        """)
+        """, script_args=[os.environ.get("SKINK_TEST_SAVED_SHOW_NO_GUARD") == "1"])
         before = self.ready_show(m)
         for kind in ("subdomain", "port", "http", "away"):
             with self.subTest(kind):

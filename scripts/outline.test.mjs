@@ -38,6 +38,18 @@ test("a saved tool can show only a normal address on its exact origin", () => {
   assert.equal(outline.savedToolShow("not JSON", origin), null);
 });
 
+test("a saved show with no fragment keeps the current fragment and document", () => {
+  const origin = "https://library.example";
+  const here = `${origin}/book?edition=1#chapter`;
+  const already = target => outline.savedToolAlreadyShown(here, new URL(target, origin));
+  assert.equal(already("/book?edition=1"), true);
+  assert.equal(already("/book?edition=1#chapter"), true);
+  assert.equal(already("/book?edition=1#notes"), false);
+  assert.equal(already("/book?edition=1#"), false);
+  assert.equal(already("/book?edition=2"), false);
+  assert.equal(already("https://elsewhere.example/book?edition=1"), false);
+});
+
 test("a saved-tool reply distinguishes the actual page on show from the tool's own data", () => {
   const result = { show: "/redirect", shownInPane: { url: "https://untrusted.example/", title: "Captcha" } };
   const page = { url: "https://library.example/real", title: "Member access", status: 403 };
