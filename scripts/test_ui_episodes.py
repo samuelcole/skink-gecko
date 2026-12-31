@@ -108,7 +108,8 @@ class Episodes(UISearches):
         self.enterContext(mock.patch.dict(SITES, books=(form, None)))
         m = self.run_app(True, scripted_model=True, memory='stand-in', extra_prefs={
             **self.shop_prefs(), 'skink.ui.siteEpisodes': True, 'skink.ui.siteGuides': True,
-            'skink.ui.siteLearning': True, 'skink.test.episodeIdleMs': 300,
+            # Learning steps by hand requires single-task mode.
+            'skink.tasks.several': False, 'skink.ui.siteLearning': True, 'skink.test.episodeIdleMs': 300,
         })
         self.public_shop(m)
         self.wait_agent_ready(m)

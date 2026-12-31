@@ -22,7 +22,7 @@ test("a conversation can stay while its idle page goes, but not an offer or a qu
 
 test("the open task, work and unanswered questions keep the page", () => {
   for (const change of [{ open: "i" }, { running: ["other", "i"] }, { queued: ["i"] }, { modelWaiting: ["i"] },
-    { asking: { i: { text: "why", turns: 1 } } }]) {
+    { asking: { i: { text: "why", before: undefined } } }]) {
     assert.ok(!discardable({ ...state, ...change }, "s", () => idle));
   }
   assert.ok(!discardable(state, "s", () => ({ ...idle, status: "waiting" })));

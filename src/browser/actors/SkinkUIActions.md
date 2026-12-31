@@ -99,8 +99,13 @@ record before opening a page again. On retries only, the host adds
 `_meta.skinkHasPage`: whether this task has a page, even a hidden one, not
 its address or contents. Neither flag grants sharing or page permission.
 
-With `skink.tasks.several` on, the window asks for `_meta.skink.severalTasks`
-at `initialize`. The list runs a line per task only when the agent confirms it.
+Only when the agent confirms a retry of an unanswered attempt with no action
+can it mark the echoed `user_message_chunk` with `_meta.skink.retry: true`,
+live and on replay. The conversation replaces the previous attempt, including
+any replayed failure note. Without the mark, even identical words are separate.
+
+With `skink.tasks.several` on (the default), the window asks for
+`_meta.skink.severalTasks` at `initialize`. The list runs a line per task only when the agent confirms it.
 A reply closing a question sets `_meta.skinkReply` so it goes ahead of waiting
 turns. The agent marks a page step the person said yes to with
 `_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
@@ -357,7 +362,7 @@ returns `null`/throws if no pane is attached.
 
 #### `webpane_open` with `search`
 
-Only with `skink.ui.siteSearch` on. It ships off, and then the model isn't offered `search`. Switched during a task, the offer changes at once.
+Only with `skink.ui.siteSearch` on, as it ships. Off, the model isn't offered `search`. Switched during a task, the offer changes at once.
 A results page that fails but stays on show comes back as any failed page does, with its address, title and status, so the
 agent can leave a bot check to the person.
 
