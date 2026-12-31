@@ -735,12 +735,20 @@
   place-items: center;
   width: 32px;
   height: 32px;
+  /* Leave room for the address box's inset outline, even when focused. */
+  border: 3px solid transparent;
   border-radius: 8px;
+  background-clip: padding-box;
   color: var(--ink);
 }
 
 .skink-page-back:enabled:hover {
-  background: var(--press);
+  background-color: var(--press);
+}
+
+.skink-pane-root .skink-page-back:focus-visible {
+  /* The 2px ring draws outside its offset, so its outer edge is 3px in. */
+  outline-offset: -5px;
 }
 
 :root[pages] [data-testid="add"]:has(.skink-page-back) {
