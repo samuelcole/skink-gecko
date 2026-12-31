@@ -19,6 +19,7 @@ Same app, helpers and arguments as test_ui_next.py; needs no model:
 - test_a_download_whose_page_closed: its notice still goes to the task it's from.
 """
 
+import json
 import sys
 import threading
 import time
@@ -28,6 +29,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
 from test_ui_next import SCRIPTED_AGENT, UINext, executable, take_option
@@ -164,8 +166,11 @@ class UIPages(UINext):
         self.check_pages_server_auth(several=True)
 
     def check_pages_server_auth(self, *, several):
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
-                         extra_prefs={"skink.tasks.several": several})
+        agent = SCRIPTED_AGENT
+        if several:
+            agent = agent.replace('"agentCapabilities": {}}',
+                                  '"agentCapabilities": {}, "_meta": {"skink": {"severalTasks": True}}}')
+        m = self.run_app(ui_next=True, agent=agent, extra_prefs={"skink.tasks.several": several})
         self.wait_agent_ready(m)
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
@@ -216,10 +221,19 @@ class UIPages(UINext):
         self.assertEqual(ping(*second), 200)
         self.assertEqual(ping(*first), 200 if several else 401)
         if not several:
+            # A reply to the first task loads its session again.
+            self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+            self.real_type(m, "[data-testid=composer-input]", "say Follow-up" + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.testBindings.length") == 3,
+                      "the reloaded task's page server")
+            reloaded = m.execute_script("return window.testBindings.at(-1)")
+            self.assertEqual(ping(*reloaded), 200)
+            self.assertEqual(ping(*first), 401)
+            self.assertEqual(ping(*second), 401)
             return
 
-        # Delete the earlier task without reopening it. Completing and
-        # finding it must not replace or revoke either task's binding.
+        # Open the completed task, then switch away with the search still on
+        # screen. Closing the pane must not revoke the key; deleting must.
         self.assertEqual(self.rows(m)[0]["name"], "say First task")
         self.complete_item(m)
         self.wait(lambda: all(row["name"] != "say First task" for row in self.rows(m)),
@@ -227,6 +241,26 @@ class UIPages(UINext):
         self.real_type(m, "[data-testid=add-input]", "say First task")
         found = lambda: [row["name"] for row in m.execute_script(self.FOUND)]
         self.wait(lambda: found() == ["say First task"], "the completed task in search")
+        opened = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=item-open][aria-current=true]')?.textContent")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say First task", "the completed task to open")
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            const close = host.closeTask;
+            window.closedTasks = [];
+            host.closeTask = function (task) {
+              window.closedTasks.push(task);
+              return close.call(this, task);
+            };
+        """)
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say Second task", "the other task to open")
+        items = json.loads((self.data_root / "items.json").read_text())
+        first_session = next(item["sessionId"] for item in items if item["text"] == "say First task")
+        self.wait(lambda: first_session in m.execute_script("return window.closedTasks"),
+                  "the completed task's pane to close")
+        self.assertEqual(found(), ["say First task"])
         self.assertEqual(ping(*first), 200)
         self.remove_item(m)
         self.wait(lambda: not found(), "the deleted task to leave search")
