@@ -139,11 +139,16 @@ if [ "$(uname)" = Linux ]; then
   if [ -z "$missing" ]; then echo "ok   agent libraries"; else echo "FAIL agent libraries: $missing"; fail=1; fi
 fi
 if [ -n "$windows" ]; then
-  if missing=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check-dlls.py" "$res/bin" 2>&1); then
-    echo "ok   agent libraries"
-  else
-    echo "FAIL agent libraries: $missing"; fail=1
-  fi
+  check_dlls() {
+    if missing=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check-dlls.py" "$2" 2>&1); then
+      echo "ok   $1 libraries"
+    else
+      echo "FAIL $1 libraries: $missing"; fail=1
+    fi
+  }
+  # The executable's directory is searched, not its sibling program's directory.
+  check_dlls app "$res"
+  check_dlls agent "$res/bin"
 fi
 if unzip -p "$res/browser/omni.ja" chrome/browser/content/browser/skink/ui/index.html | grep 'id="root"' >/dev/null; then echo "ok   React renderer"; else echo "FAIL missing React renderer"; fail=1; fi
 for asset in actors/SkinkMenus.sys.mjs actors/SkinkObserve.sys.mjs actors/SkinkProviders.sys.mjs actors/SkinkServices.sys.mjs actors/SkinkUpdate.sys.mjs chrome/browser/content/browser/skink/ui/audio-capture-worklet.js; do

@@ -2,7 +2,7 @@ diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
 +++ b/browser/actors/moz.build
-@@ -135,6 +135,22 @@ FINAL_TARGET_FILES.actors += [
+@@ -135,6 +135,23 @@ FINAL_TARGET_FILES.actors += [
      "ScreenshotsComponentChild.sys.mjs",
      "SearchSERPTelemetryChild.sys.mjs",
      "SearchSERPTelemetryParent.sys.mjs",
@@ -18,6 +18,7 @@ index 04f4e98640..4e04228047 100644
 +    "SkinkSearchChild.sys.mjs",
 +    "SkinkSearchParent.sys.mjs",
 +    "SkinkServices.sys.mjs",
++    "SkinkSubprocess.sys.mjs",
 +    "SkinkUIChild.sys.mjs",
 +    "SkinkUIHost.sys.mjs",
 +    "SkinkUIParent.sys.mjs",
@@ -160,14 +161,25 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1859,21 @@
+@@ -1803,6 +1859,32 @@
        }
      }
 
 +    const skink = skinkCommands.get(cmdLine);
 +    if (skink && !skink.closed) {
 +      const links = skinkLinks(skink);
-+      urls = urls.filter(({ uri }) => {
++      urls = urls.filter(({ uri, principal }) => {
++        // Keep Firefox's command-line load separate from ordinary link strings.
++        // Only the new window has a receiver for local files.
++        if (
++          uri.schemeIs("file") &&
++          Services.prefs.getBoolPref("skink.ui.next", false) &&
++          /^(?:html?|xhtml|xht|shtml)$/i.test(uri.QueryInterface(Ci.nsIURL).fileExtension)
++        ) {
++          links.pending.push({ fileURI: uri, principal });
++          return false;
++        }
++
 +        if (!uri.schemeIs("http") && !uri.schemeIs("https")) {
 +          return true;
 +        }

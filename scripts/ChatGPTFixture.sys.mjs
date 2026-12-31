@@ -72,6 +72,8 @@ ChatGPT.fetch = async (url, options) => {
   }
   if (url === api + "/models" && /^Bearer access[12](-second)?$/.test(options.headers.Authorization)) {
     fixture.models++;
+    if (fixture.levels) return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list",
+      supported_reasoning_levels:fixture.levels.map(effort => ({effort}))}]});
     if (fixture.mode === "new-model") return response({models:[{slug:"second", display_name:"GPT Second", visibility:"list"}]});
     return response({models:[{slug:"fixture", display_name:"GPT Test", visibility:"list"},
       {slug:"second", display_name:"GPT Second", visibility:"list"},

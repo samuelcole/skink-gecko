@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { MAX_ONLINE_BYTES, cardNumber, conceal, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, plain, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
@@ -292,6 +292,31 @@ test("a short private value isn't blanked in the name of a group around it", () 
   const hidden = privateFields({ querySelectorAll: selector => selector.includes("iframe") ? [] : [secret] });
   assert.equal(readAll(acc("group", "Order 123", { DOMNode: group }), { hidden }), '- group "Order 123"');
   assert.equal(readAll(acc("button", "Use 123", { DOMNode: group }), { hidden }), '- button "Use [private]"');
+});
+
+test("a copy of a private value is found however it's written", () => {
+  const hides = (value, text, left = "[private]", json) => assert.equal(plain(conceal(text, { values: new Set([value]), all: new Set([value]) }, undefined, json)), left, text);
+  const card = "4111 1111 1111 1111";
+  for (const between of ["\u200b", " \u200b", "\u2066", "\u0001", "\ufeff-", "\n"]) hides(card, card.replaceAll(" ", between));
+  for (const space of ["\n ", " \u200b ", "\u0001", "&nbsp;", "\\n"]) hides("my secret pass", "my secret pass".replaceAll(" ", space));
+  for (const and of ["&", "&amp;", "&#38;", "&#x26;", "\\u0026", "\\\\u0026", "\\u{26}", "\\x26", "%26", "\\u0026amp;"]) hides("hunter&Tulip9", `hunter${and}Tulip9`);
+  hides("hünter😀9", "h\\u00FCnter\\ud83d\\ude009");
+  hides("CORP\\nuser", "CORP\\\\nuser");
+  hides("a\\bcde", "a\\\\bcde");
+  hides("hunter2", "say \\u0026 a,b hunter2 &amp;", "say \\u0026 a,b [private] &amp;");
+  hides("123456", "Order: 123456, sent", "Order: [private], sent");
+  hides("123456", '{"n":123456}', '{"n":"[private]"}', true);
+  const both = new Set(["hunter2", "hunter2-Tulip"]);
+  assert.equal(conceal("a\n hunter2-Tulip\n", { values: both, all: both }), "a\n [private]\n");
+});
+
+test("a page can't make looking for one slow", () => {
+  const values = new Set(["\\a".repeat(20) + "!", "4111 1111 1111 1111", "&amp;".repeat(20) + "!"]);
+  for (const text of [("\\".repeat(9) + "a").repeat(100_000), "\\n".repeat(500_000), "&" + "amp;".repeat(250_000), "4 ".repeat(500_000)]) {
+    const start = performance.now();
+    conceal(text, { values, all: values });
+    assert.ok(performance.now() - start < 5000, text.slice(0, 20));
+  }
 });
 
 test("every kind of field, as Firefox really describes it", () => {

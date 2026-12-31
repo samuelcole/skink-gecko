@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part } from "./pageAsk.ts";
+import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part, siteSearch } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -78,6 +78,23 @@ test("only the biggest warning shows, and always the one about a password or car
   assert.deepEqual(warned("none", "lineBreak"), ["Typing this may send it."]);
   assert.deepEqual(warned("pays", "sensitive"), ["This pays for something.", "This is next to a password or card field."]);
   assert.deepEqual(warned("none", "sensitive"), ["This is next to a password or card field."]);
+});
+
+test("opening a verified link still asks alone and keeps the browser's warnings", () => {
+  const link = (effect: string, ...asks: string[]) => step({}, { role: "link", name: "Coat", under: "Patterns" }, { effect }, asks);
+  const ask = read(link("open_link"));
+  assert.equal(text(sentence(ask)), "Skink wants to open “Coat” under “Patterns” on fellside.example.");
+  assert.equal(allowLabel(ask), "Allow once");
+  assert.equal(readAsk(call([link("open_link"), step()])), null);
+  assert.deepEqual(warnings(ask.steps[0]), []);
+  assert.deepEqual(warnings(read(link("open_link", "form", "sensitive")).steps[0]), ["This sends a form.", "This is next to a password or card field."]);
+  assert.deepEqual(warnings(read(link("open_link", "unchecked")).steps[0]), ["Skink couldn't check what this does."]);
+  for (const effect of ["unsure", "unknown_effect"]) {
+    const other = read(link(effect));
+    assert.match(text(sentence(other)), /wants to press/);
+    assert.deepEqual(warnings(other.steps[0]), ["Skink can't tell what this does."]);
+  }
+  assert.deepEqual(warned("open_link"), ["Skink can't tell what this does."]); // button, not link
 });
 
 test("not sure, and couldn't check, are said apart", () => {
@@ -171,4 +188,20 @@ test("quote marks in what's typed can't end it", () => {
 test("a field without a name is told by what it holds", () => {
   const ask = readAsk({ _meta: { skink: { ask: { kind: "actions", browser: { origin: "https://fellside.example" }, steps: [{ do: "type", text: "10:00 AM", browser: { alwaysAsks: [] }, page: { role: "textbox", name: "", holds: "9:41 AM" }, agent: { why: "", effect: "none" } }] } } } })!;
   assert.equal(sentence(ask).map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join(""), "Skink wants to type “10:00 AM” in the field that says “9:41 AM” on fellside.example.");
+});
+
+test("a search on a site is asked about in words, and says exactly what goes where", () => {
+  const ask = (rawInput: unknown, title = "pages__webpane_open") => siteSearch({ title, rawInput });
+  const says = (rawInput: unknown) => ask(rawInput)?.map(part => (typeof part === "string" ? part : `“${part.quote}”`)).join("");
+  assert.equal(says({ url: "https://shop.example/", search: "oak shelves" }), "Skink wants to search shop.example for “oak shelves”.");
+  assert.equal(says({ url: "http://shop.example:8080", search: "oak" }), "Skink wants to search http://shop.example:8080 for “oak”.");
+  // The rest of the address is sent too, so it isn't left out.
+  for (const more of ["books", "?q=Petra", "books?x=1", "#Petra"]) assert.equal(ask({ url: "https://shop.example/" + more, search: "oak" }), null, more);
+  // The words can't pass for the window's own: they're set apart, and whole.
+  const trick = "x”. Nothing is sent. “";
+  assert.deepEqual(ask({ url: "https://shop.example/", search: trick })?.[3], { quote: trick, own: true });
+  // Anything else is shown as it came.
+  for (const raw of [{ url: "https://shop.example/" }, { url: "https://shop.example/", search: " " }, { url: "https://shop.example/", search: 4 }, { url: "shop.example", search: "oak" },
+    { url: "javascript:alert(1)", search: "oak" }, { url: "https://me@shop.example/", search: "oak" }, { url: "https://shop.example/", search: "oak", show: "more" }, null, "x"]) assert.equal(ask(raw), null, JSON.stringify(raw));
+  assert.equal(ask({ url: "https://shop.example/", search: "oak" }, "pages__web_search"), null);
 });

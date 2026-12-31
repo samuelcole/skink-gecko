@@ -4,10 +4,25 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { choiceNote } from "./choice.ts";
 import { Settings, accountLine, signOutNote, type SettingsHost, type SignedInAccount } from "./settings.ts";
 
 const OTARI: SignedInAccount = { provider: "Otari", id: "https://otari.example/api/v1", name: "otari.example", inUse: true, search: false };
 const CHATGPT: SignedInAccount = { provider: "ChatGPT", id: "abc", name: "ChatGPT", inUse: false, search: false };
+
+test("the AI chooser marks the default, not just the first signed-in server", () => {
+  const other = { ...OTARI, id: "other", inUse: false, search: true };
+  const accounts = [other, OTARI, CHATGPT];
+  assert.equal(choiceNote("otari", accounts, "Otari"), "Using now");
+  assert.equal(choiceNote("chatgpt", accounts, "Otari"), "Signed in");
+  assert.equal(choiceNote("otari", [other], ""), "Signed in");
+  assert.equal(choiceNote("chatgpt", [], "ChatGPT"), "");
+  assert.equal(choiceNote("otari", null, "Otari"), "");
+  assert.equal(choiceNote("local", [], ""), "");
+  for (const model of ["On this Mac", "On this device"]) {
+    assert.equal(choiceNote("local", [], model), "Using now");
+  }
+});
 
 function setup(change: Partial<SettingsHost> = {}) {
   const seen = { accounts: [OTARI, CHATGPT], lost: 0, asked: 0, out: [] as string[] };

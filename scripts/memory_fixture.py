@@ -36,9 +36,23 @@ for line in lines():
                   "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": name, "inputSchema": {"type": "object"}}
-                            for name in ("retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", *(MAP_TOOLS if maps is not None else ()))]}
+                            for name in ("retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", "memory_forget", *(MAP_TOOLS if maps is not None else ()))]}
     elif method == "tools/call" and params["name"] == "memory_edit":
-        raise AssertionError("The Settings list must only read memories")
+        raise AssertionError("The Settings list must not edit memories")
+    elif method == "tools/call" and params["name"] == "memory_forget":
+        args = params["arguments"]
+        if args["id"] == "online":
+            # A local agent switched to an online AI must check as online.
+            assert args == {"id": "online", "reason": "Moved away", "checked_only": True}, args
+        else:
+            assert set(args) == {"id"} or args == {"id": "chosen", "reason": "Moved away"}, args
+        target = next((m for i, m in enumerate(memories) if m.get("id", str(i)) == args["id"] and not m.get("forgotten")), None)
+        if target is not None:
+            target["forgotten"] = True
+            store.write_text(json.dumps(memories))
+        result = {"content": [], "structuredContent": {"forgotten": target is not None}}
+        if "reason" in args:
+            result["structuredContent"]["reason_kept"] = False
     elif method == "tools/call" and params["name"] == "memory_list":
         if Path(__file__).with_name("refuse-list").exists():
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": []}}), flush=True)

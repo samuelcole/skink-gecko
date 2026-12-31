@@ -1,4 +1,4 @@
 ;!@Install@!UTF-8!
-Title="Skink Gecko"
+Title="Skink"
 RunProgram="setup.exe"
 ;!@InstallEnd@!

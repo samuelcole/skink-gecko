@@ -2,9 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-# NSIS branding defines for Skink Gecko's installer. The layout and font values are Firefox's own.
-!define BrandFullNameInternal "Skink Gecko"
-!define BrandFullName         "Skink Gecko"
+# NSIS branding for Skink's installer. The layout and font values are Firefox's own.
+!define BrandFullNameInternal "Skink"
+!define BrandFullName         "Skink"
 !define CompanyName           "Skink"
 !define URLInfoAbout          "https://github.com/samuelcole/skink-gecko"
 !define HelpLink              "https://github.com/samuelcole/skink-gecko/issues"
