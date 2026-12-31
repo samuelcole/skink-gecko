@@ -486,8 +486,8 @@ const host = {
   },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
-  canGoBack: () => canNavigate(false),
-  goBack: () => navigateHistory(false),
+  canGoBack: () => !signInOf(shown) && canNavigate(false),
+  goBack: () => { if (!signInOf(shown)) navigateHistory(false); },
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),
@@ -778,7 +778,7 @@ function rememberPopup(opener, popup) {
 // These controls are for the page on show. A stale context menu must not
 // navigate a hidden page or one from another task.
 function canNavigate(forward, browser = shown) {
-  return !!browser && browser === shown && !browser.skinkCovered && !signInOf(browser)
+  return !!browser && browser === shown && !browser.skinkCovered
     && (nativeHistory(browser, forward) || !!popupStep(browser, forward));
 }
 
@@ -813,7 +813,7 @@ for (const bracket of ["[", "]"]) {
   key.setAttribute("modifiers", "accel");
   key.setAttribute("reserved", "false");
   key.addEventListener("command", () => {
-    if (document.querySelector("dialog:modal")) return;
+    if (document.querySelector("dialog:modal") || signInOf(shown)) return;
     if (document.querySelector(".skink-page-back")) navigateHistory(bracket === "]");
   });
   historyKeys.append(key);

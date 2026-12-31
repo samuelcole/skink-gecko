@@ -3899,7 +3899,7 @@ class UINext(unittest.TestCase):
             <audio loop src="tone.wav"></audio>
             <button onclick="document.querySelector('audio').play()">Play</button>
             <a href="b.html" target="_blank">Open second page</a>
-            <button id="popup" onclick="window.open('b.html?popup', 'checkout')">Checkout</button>
+            <button id="popup" onclick="window.open('b.html?popup', 'checkout')">Checkout</button><br>
             <a href="c.html" id="same" target="_top">Open in this pane</a>''')
         (folder / "b.html").write_text('''<!doctype html><title>Second</title><h1>Second</h1>
             <audio loop src="tone.wav"></audio>
@@ -3973,13 +3973,16 @@ class UINext(unittest.TestCase):
                     .find(item => item.getAttribute('label') === arguments[0]);
             ''', [name])
 
+        def play_destination(tab):
+            click_at(*self.ui_in_pane(m, tab, """
+                const b = document.querySelector('button').getBoundingClientRect();
+                return [b.x + b.width / 2, b.y + b.height / 2];
+            """))
+            self.wait(lambda: self.ui_in_pane(m, tab, "return document.querySelector('audio').currentTime > 0"), "sound on the destination page")
+
         shortcut("]")
         self.wait(lambda: selected() == second, "Forward restores the same second pane")
-        click_at(*self.ui_in_pane(m, second, """
-            const b = document.querySelector('button').getBoundingClientRect();
-            return [b.x + b.width / 2, b.y + b.height / 2];
-        """))
-        self.wait(lambda: self.ui_in_pane(m, second, "return document.querySelector('audio').currentTime > 0"), "sound on the second page")
+        play_destination(second)
         item = context_item("Back")
         self.assertFalse(m.execute_script("return arguments[0].disabled", [item]), "menu offers Back across panes")
         m.execute_script("arguments[0].doCommand()", [item])
@@ -3994,6 +3997,8 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "First", "native Back")
         shortcut("]")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Third", "native Forward instead of the old popup")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.find(arguments[0]).style.visibility", [second]), "hidden")
+        self.assertTrue(self.ui_in_pane(m, second, "return document.querySelector('audio').paused"), "abandoned popup stays paused")
         shortcut("[")
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "First", "native Back again")
 
@@ -4012,7 +4017,8 @@ class UINext(unittest.TestCase):
 
         # Completing the task closes its visible page and any hidden panes.
         click_player('a[target="_blank"]')
-        self.wait(lambda: selected() != first, "second page open at task completion")
+        self.wait(lambda: selected() != first and m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second", "second page open at task completion")
+        play_destination(selected())
         self.real_click(m, "[data-testid=composer-done]")
         self.wait(lambda: m.execute_script("return !window.skinkPaneHost.list().length"), "task and all its pages closed")
 
