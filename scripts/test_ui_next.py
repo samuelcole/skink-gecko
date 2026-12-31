@@ -23603,6 +23603,52 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.assertIn("What do I sit on?", json.dumps(sent()[-1][-1]))
         self.assertNotIn("private-billing-detail", (self.output / f"{self._testMethodName}.log").read_text(errors="replace"))
 
+    def question_copies(self, m, question):
+        return m.execute_script("""
+            return [...document.querySelectorAll('[data-testid=conversation] [data-testid=turn-question]')]
+              .filter(q => q.innerText === arguments[0]).length;
+        """, script_args=[question])
+
+    def test_retry_after_credit_refusal_shows_one_question(self):
+        server = self.stand_in(Scripted)
+        server.issues = "chat-key"
+        server.script = ["Bread and cheese.", {"billing": "insufficient_funds"}, "A blanket."]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, server, "chat-key")
+        self.choose_in_old_ui(m, server)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        task = "What should I pack for a picnic?"
+        question = "What do I sit on?"
+        pane = lambda: m.execute_script(self.CONVERSATION)
+        self.run_item(m, task)
+        self.wait(lambda: "Bread and cheese." in pane(), "the first answer")
+        self.real_type(m, "[data-testid=composer-input]", question + Keys.ENTER)
+        self.wait(lambda: "isn't enough credit" in pane(), "the refusal")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-choose-ai]")
+        self.pick_otari(m, server)
+        self.wait(lambda: "Try again" in pane(), "the retry button")
+        self.real_click(m, "[data-testid=conversation] [data-testid=item-run]")
+
+        def copies(stage):
+            self.wait(lambda: "A blanket." in pane(), "the follow-up answered")
+            self.columns_settled(m)
+            self.screenshot(m, self._testMethodName + "-" + stage)
+            return self.question_copies(m, question)
+
+        live = copies("live")
+        requests = self.chats(server)
+        self.assertEqual(len(requests), 3)
+        messages = json.loads(requests[-1]["body"])["messages"]
+        self.assertIn(question, json.dumps(messages[-1]))
+        self.assertIn("Bread and cheese.", json.dumps(messages))
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.wait(lambda: len(self.rows(m)) == 1, "the saved task")
+        self.open_row(m, task)
+        self.assertEqual(dict(request=json.dumps(messages).count(question), live=live,
+                              reopened=copies("reopened")), dict(request=1, live=1, reopened=1))
+
     def test_credit_refusal_names_the_service_that_took_the_turn(self):
         server = self.stand_in(Scripted)
         release = threading.Event()
@@ -23762,6 +23808,10 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
+        if action == "credit":
+            # Try again asked for a retry, but the agent already opened the page.
+            # Without its confirmation the window must keep both attempts.
+            self.assertEqual(self.question_copies(m, question), 2)
         calls = m.execute_script("return document.querySelectorAll('[data-testid=conversation] [data-tool=pages__webpane_open]').length")
         self.assertEqual(self.requests.count("/?view=rose"), int(change_query), "different query")
         if moved or root:
@@ -23776,6 +23826,13 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
         self.assertEqual(counts, [1, 1, 1] if switch else [1, expected], "retry reopened the page")
         self.assertEqual(calls, expected + int(change_query), "open calls in the same task")
         self.screenshot(m, self._testMethodName)
+        if action == "credit":
+            m = self.restart(m)
+            self.wait_agent_ready(m)
+            self.wait(lambda: len(self.rows(m)) == 1, "the saved task")
+            self.open_row(m, question)
+            self.wait(lambda: "Another summary." in pane(), "the fresh answer on replay")
+            self.assertEqual(self.question_copies(m, question), 3, "both attempts and the fresh request")
 
     def test_trying_again_sends_the_last_message(self):
         """Not the task's first words, which would start it over. After a restart too."""

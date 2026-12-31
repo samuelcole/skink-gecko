@@ -115,7 +115,7 @@ function withLastTurnStopReason(turns: TurnView[], stopReason: string): TurnView
 function applyUpdate(view: TaskView, update: SessionUpdate): TaskView {
   switch (update.sessionUpdate) {
     case "user_message_chunk":
-      return applyChunk(view, update.content, (turns, text) => appendUserChunk(turns, text, update._meta?.skink?.typed === true));
+      return applyChunk(view, update.content, (turns, text) => appendUserChunk(turns, text, update._meta?.skink));
     case "agent_message_chunk":
       return applyChunk(view, update.content, (turns, text) => appendAgentChunk(turns, text, update._meta?.skink));
     case "tool_call":
@@ -163,9 +163,15 @@ function turnIsOpenForQuestion(turn: TurnView): boolean {
   return turn.text.length === 0 && turn.toolCalls.length === 0 && turn.stopReason === undefined;
 }
 
-function appendUserChunk(turns: TurnView[], text: string, typed: boolean): TurnView[] {
+function appendUserChunk(turns: TurnView[], text: string, meta?: { typed?: boolean; retry?: boolean }): TurnView[] {
+  const typed = meta?.typed === true;
   const last = turns[turns.length - 1];
-  if (!last || !turnIsOpenForQuestion(last)) return [...turns, { ...emptyTurn(), question: text, ...(typed ? { typed } : {}) }];
+  // Only the agent knows that the previous attempt had no answer or action.
+  // On replay its failure note arrives as ordinary text. Replace that too.
+  if (meta?.retry === true || !last || !turnIsOpenForQuestion(last)) {
+    const prior = meta?.retry && last?.question && !last.toolCalls.length ? turns.slice(0, -1) : turns;
+    return [...prior, { ...emptyTurn(), question: text, ...(typed ? { typed } : {}) }];
+  }
   const copy = turns.slice();
   const { typed: before, ...rest } = last;
   // All of it was typed, or it counts as not typed.

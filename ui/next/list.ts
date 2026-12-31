@@ -9,6 +9,7 @@
 
 import { AcpError, type AcpClient, type Item, type ItemChange, type ModelState, type Suggestion, type Unsubscribe } from "../src/agent/connection.ts";
 import { createTaskStore, type TaskStore } from "../src/agent/store.ts";
+import type { TurnView } from "../src/agent/task.ts";
 import type { Place } from "./choice.ts";
 import { putBack } from "./unsent.ts";
 
@@ -53,9 +54,9 @@ export interface ListState {
    * help, but another AI or signing in again may. */
   refusals: Record<string, Refusal>;
   /** What was written that the browser asked about before it goes anywhere, by
-   * item id, until that run is over. The agent didn't have it then, with `turns` in the
-   * conversation; once there are more, the conversation shows it itself. */
-  asking: Record<string, { text: string; turns: number }>;
+   * item id, until that run is over. The echo replaces the last turn on a
+   * retry, so the turn count alone can't tell us when the agent has it. */
+  asking: Record<string, { text: string; before: TurnView | undefined }>;
 }
 
 /** What the service wouldn't take: the request, the key it came with, or the
@@ -544,7 +545,7 @@ export class TaskList {
       const sessionId = this.#item(id)?.sessionId;
       const text = this.#words.get(id);
       if (!sessionId || text === undefined || before.has(sessionId) || !this.#asks.has(sessionId)) continue;
-      asking[id] = { text, turns: this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0 };
+      asking[id] = { text, before: this.#stores.get(sessionId)?.getSnapshot().turns.at(-1) };
     }
     this.#set({ asking });
     if (!items) return;
@@ -1072,7 +1073,7 @@ export class TaskList {
         // The browser kept it from the agent, so no conversation has it.
         // The same when Skink's AI stopped while the browser still asked.
         const asking = this.#state.asking[id];
-        const kept = asking !== undefined && (this.#stores.get(sessionId)?.getSnapshot().turns.length ?? 0) <= asking.turns;
+        const kept = asking !== undefined && this.#stores.get(sessionId)?.getSnapshot().turns.at(-1) === asking.before;
         if (kept || (error as { reason?: string }).reason === "not_sent") prompted = false;
         throw error;
       }

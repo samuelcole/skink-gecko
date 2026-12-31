@@ -96,13 +96,42 @@ function agent(texts: string[]) {
     onClose: () => () => {},
     close() {},
   };
-  const list = new TaskList(new AcpClient(transport), "/work", "ready");
+  const client = new AcpClient(transport);
+  const list = new TaskList(client, "/work", "ready");
   // Set from what the agent says at `initialize`.
   list.severalTasks = true;
-  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, words: () => prompts.map(params => params.prompt[0].text) };
+  return { list, items, turns, prompts, slow, cancelled, loads, tell, end, out, client, words: () => prompts.map(params => params.prompt[0].text) };
 }
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+
+test("a retry echoed after sharing reached the agent even though the turn count didn't grow", async () => {
+  const { list, turns, tell, out, client } = agent(["Where?"]);
+  const echo = (retry: boolean) => out({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "user_message_chunk", content: { type: "text", text: "Where?" }, _meta: { skink: { retry } },
+  } } });
+  await list.start();
+  const first = list.run("i1");
+  await settle();
+  echo(false);
+  tell("s1", "failed", { stopReason: "model_refused" });
+  out({ id: turns.get("s1"), error: { code: -32603, message: "No", data: { reason: "model_refused" } } });
+  turns.delete("s1");
+  assert.equal(await first, false);
+
+  const retry = list.again("i1");
+  await settle();
+  list.asks(["s1"]);
+  const conversation = () => list.conversation("i1")!.getSnapshot().turns;
+  const asking = list.getSnapshot().asking.i1!;
+  assert.equal(asking.before, conversation().at(-1));
+  list.asks([]);
+  echo(true);
+  assert.equal(conversation().length, 1);
+  assert.notEqual(asking.before, conversation().at(-1));
+  client.dispose();
+  assert.equal(await retry, false, "failed after sending, not unsent");
+});
 
 test("choosing another AI stops nothing that was sent, and the next message uses it", async () => {
   for (const place of ["local", "otari"] as const) {
