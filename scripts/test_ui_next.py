@@ -14186,7 +14186,7 @@ class UINext(unittest.TestCase):
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_trying_again_after_a_restart_is_remembered(self):
-        self.trying_again_after_a_restart({})
+        self.trying_again_after_a_restart({"skink.tasks.several": False})
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_trying_again_after_a_restart_is_remembered_with_several_tasks(self):
@@ -14400,7 +14400,8 @@ class UINext(unittest.TestCase):
     def wait_memory_without_the_account(self, m) -> None:
         """Memory works. With several tasks, what an account that was left hadn't
         been asked about is lost by then, and the line says so."""
-        self.wait_memory(m, "saveFailed" if os.environ.get("SKINK_TEST_SEVERAL") else "installed", 60)
+        several = m.execute_script("return Services.prefs.getBoolPref('skink.tasks.several', false)")
+        self.wait_memory(m, "saveFailed" if several else "installed", 60)
 
     def typed_turns(self) -> list:
         chats = self.data_root / "service/native/chats.json"
@@ -17942,10 +17943,12 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_remembering_leaves_a_chatgpt_answer_alone(self):
+        self.public_prefs = {"skink.tasks.several": False}
         self.check_chatgpt_memory_overlap()
 
     @unittest.skipUnless(MAC, "needs a Mac")
     def test_chatgpt_says_what_to_remember_between_messages(self):
+        self.public_prefs = {"skink.tasks.several": False}
         self.check_chatgpt_memory_between_messages()
 
     @unittest.skipUnless(MAC, "needs a Mac")
@@ -18340,7 +18343,7 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_message_still_at_chatgpt_says_nothing_for_the_one_before(self):
-        self.check_chatgpt_says_nothing_for_another({})
+        self.check_chatgpt_says_nothing_for_another({"skink.tasks.several": False})
 
     def check_chatgpt_says_nothing_for_another(self, prefs) -> None:
         """One task is done, and another still has ChatGPT's answer coming, when
@@ -18436,7 +18439,7 @@ sys.exit(proc.wait())
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_later_message_does_not_ask_chatgpt_about_the_one_before(self):
-        self.check_chatgpt_is_not_asked_through_another({})
+        self.check_chatgpt_is_not_asked_through_another({"skink.tasks.several": False})
 
     @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_a_later_task_does_not_ask_chatgpt_about_the_one_before(self):

@@ -35,6 +35,8 @@ pref("skink.app.enabled", true);
 // (browser/components/BrowserContentHandler.sys.mjs, patches/skink.patch)
 // reads this to choose skink.xhtml (the old UI) or next/shell.xhtml.
 pref("skink.ui.next", true);
+// Let tasks run side by side. The local AI still takes one at a time.
+pref("skink.tasks.several", true);
 // Search notes are off outside the rendered checks.
 pref("skink.ui.siteGuides", false);
 // Skink can use a site's own search when the person names the site.

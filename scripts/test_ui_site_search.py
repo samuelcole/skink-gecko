@@ -487,7 +487,7 @@ class UISiteSearch(UINext):
         self.assertIn("without search", told["note"])
 
     def test_switched_during_a_task(self):
-        self.switch_it(self.open_sites(), 1)
+        self.switch_it(self.open_sites(**{"skink.tasks.several": False}), 1)
 
     def test_switched_with_several_tasks(self):
         self.switch_it(self.open_sites(**{"skink.tasks.several": True}), 2)

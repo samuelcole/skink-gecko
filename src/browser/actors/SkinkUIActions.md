@@ -104,8 +104,8 @@ can it mark the echoed `user_message_chunk` with `_meta.skink.retry: true`,
 live and on replay. The conversation replaces the previous attempt, including
 any replayed failure note. Without the mark, even identical words are separate.
 
-With `skink.tasks.several` on, the window asks for `_meta.skink.severalTasks`
-at `initialize`. The list runs a line per task only when the agent confirms it.
+With `skink.tasks.several` on (the default), the window asks for
+`_meta.skink.severalTasks` at `initialize`. The list runs a line per task only when the agent confirms it.
 A reply closing a question sets `_meta.skinkReply` so it goes ahead of waiting
 turns. The agent marks a page step the person said yes to with
 `_meta.skink.finishAfterSwitch`. Only that step can finish after switching tasks,
