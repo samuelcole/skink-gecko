@@ -735,7 +735,9 @@ export function giveReading(win, box, global, refuse) {
   const read = [{ document, live: true }]; // the page, then what it fetched
   const known = new Set(); // what password and card fields held at any time in this run
   const { Promise: BoxPromise } = box; // before the tool can put another there
-  const parse = text => new win.DOMParser().parseFromString(text, "text/html");
+  // Parse as data in this module, without invoking the page's Trusted Types
+  // policy on the fetched HTML or giving the sandbox a DOM object.
+  const parse = text => new DOMParser().parseFromString(text, "text/html");
   let fetches = 0, fetched = 0, reading = 0;
 
   // One for the whole run: a page that puts a password in its field by script

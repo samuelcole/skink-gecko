@@ -8,7 +8,7 @@ import { giveReading } from "../src/browser/actors/SkinkOutline.sys.mjs";
 test("a fetched HTML reader shares the detached parse and leaves raw text intact", async t => {
   const box = createContext({});
   box.Promise = runInContext("Promise", box);
-  const saved = { Cu: globalThis.Cu, ChromeUtils: globalThis.ChromeUtils };
+  const saved = { Cu: globalThis.Cu, ChromeUtils: globalThis.ChromeUtils, DOMParser: globalThis.DOMParser };
   t.after(() => Object.assign(globalThis, saved));
   globalThis.Cu = { exportFunction: fn => fn };
   globalThis.ChromeUtils = { now: () => performance.now() };
@@ -22,23 +22,33 @@ test("a fetched HTML reader shares the detached parse and leaves raw text intact
     title: "Open page", body: { innerText: "Open page" }, querySelectorAll: () => [],
   };
   const source = '<main><a href="next">An answer</a></main>';
+  const privateText = "a-fake-password";
+  const field = { localName: "input", type: "password", defaultValue: privateText,
+    getAttribute: () => null, removeAttribute(name) { assert.equal(name, "value"); this.defaultValue = ""; } };
+  const privateSource = `<input type=password value=${privateText}><p>${privateText}</p>`;
   const link = { localName: "a", textContent: "An answer", attributes: [{ name: "href", value: "next" }] };
   let parses = 0, requests = 0;
+  globalThis.DOMParser = class {
+    parseFromString(text, type) {
+      parses++;
+      assert.equal(type, "text/html");
+      if (text === privateSource) return {
+        body: { textContent: privateText },
+        documentElement: { get outerHTML() { return `<p>${privateText}</p>`; } },
+        querySelectorAll: sel => sel === "input,textarea,select" ? [field] : [],
+      };
+      assert.equal(text, source);
+      return { body: { textContent: "An answer" }, querySelectorAll: sel => sel === "main a" ? [link] : [] };
+    }
+  };
   const end = giveReading({ document, AbortController,
-    DOMParser: class {
-      parseFromString(text, type) {
-        assert.equal(text, source);
-        assert.equal(type, "text/html");
-        parses++;
-        return { body: { textContent: "An answer" }, querySelectorAll: sel => sel === "main a" ? [link] : [] };
-      }
-    },
+    DOMParser: class { constructor() { throw new Error("page parser was used"); } },
     async fetch(url, options) {
-      assert.equal(url, origin + "/article");
+      assert.ok([origin + "/article", origin + "/private"].includes(url));
       assert.equal(options.mode, "same-origin");
       assert.equal(options.credentials, "same-origin");
       requests++;
-      const response = new Response(source);
+      const response = new Response(url.endsWith("/private") ? privateSource : source);
       Object.defineProperty(response, "url", { value: origin + "/books/article" });
       return response;
     },
@@ -57,6 +67,12 @@ test("a fetched HTML reader shares the detached parse and leaves raw text intact
     origin + "/books/next", "An answer", true, ["all", "text"], "undefined", "undefined"]);
   assert.equal(parses, 1);
   assert.equal(requests, 1);
+  const hidden = await runInContext(`(async () => {
+    const reply = await fetch('/private');
+    return JSON.stringify([await reply.html().text(), await reply.text()]);
+  })()`, box);
+  assert.deepEqual(JSON.parse(hidden), ["[private]", "<p>[private]</p>"]);
+  assert.equal(field.defaultValue, "", "remove the value from the detached DOM, not just the reply");
   await assert.rejects(runInContext(`(async () => {
     const raw = await fetch('/article');
     const html = await raw.html();
