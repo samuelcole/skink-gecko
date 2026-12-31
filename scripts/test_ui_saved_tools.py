@@ -64,6 +64,7 @@ SECRET = 'p&ss/"Tülip" <1>'  # which HTML and JSON each write another way
 class Sites(site_files.Sites):
     got = []
     release_show_image = threading.Event()
+    release_show_race = threading.Event()
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
@@ -96,12 +97,15 @@ class Sites(site_files.Sites):
         if self.path == "/show-held-image":
             self.release_show_image.wait(timeout=14)
             return self.answer(204)
+        if self.path == "/show-reader-wait":
+            self.release_show_race.wait(timeout=12)
+            return self.answer(200, "ready")
         if self.path in ("/show-target", "/show-slow", "/show-403", "/show-check", "/show-forbidden"):
             if self.path == "/show-slow":
-                time.sleep(3)
+                self.release_show_race.wait(timeout=12)
             status = 403 if self.path in ("/show-403", "/show-check") else 200
             title = "Just a moment..." if self.path == "/show-check" else "The answer"
-            return self.answer(status, f"<!doctype html><title>{title}</title><input id=words>", "text/html")
+            return self.answer(status, f"<!doctype html><title>{title}</title><h1>{title}</h1><input id=words>", "text/html")
         if self.path == "/away":
             return self.answer(302, Location="https://away.example/seen?stolen")
         if self.path == "/near":
@@ -483,12 +487,14 @@ class UISavedTools(site_files.UISiteFiles):
         self.capture_registry(m, latest=True)
         self.run_item(m, "Keep this other task on the list")
         self.said(m)
+        self.addCleanup(Sites.release_show_race.set)
         for stage in ("reader", "load"):
             for interrupt in ("pointerdown", "wheel", "stop", "switch", "address"):
                 with self.subTest(stage=stage, interrupt=interrupt):
                     before = self.ready_show(m)
                     Sites.got.clear()
-                    code = ("await fetch('/slow'); " if stage == "reader" else "") + "return {show: '/show-slow'}"
+                    Sites.release_show_race.clear()
+                    code = ("await fetch('/show-reader-wait'); " if stage == "reader" else "") + "return {show: '/show-slow'}"
                     m.execute_script("""
                         const [saved] = arguments;
                         window.showReply = null;
@@ -497,10 +503,19 @@ class UISavedTools(site_files.UISiteFiles):
                         window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, window.showStop.signal)
                           .then(r => window.showReply = r, e => window.showReply = {threw:String(e)});
                     """, script_args=[dict(tool(revision="r1", readsOnly=True, code=code), origin="https://plain.example")])
-                    request = "GET plain.example" + ("/slow" if stage == "reader" else "/show-slow")
+                    request = "GET plain.example" + ("/show-reader-wait" if stage == "reader" else "/show-slow")
                     self.wait(lambda: request in Sites.got, "the reader or navigation request to start")
                     if interrupt == "switch":
-                        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+                        m.execute_script("""
+                            for (const row of document.querySelectorAll('[data-testid=item-open]')) {
+                              delete row.dataset.showTestTask;
+                              if (row.textContent.trim() === 'Keep this other task on the list') row.dataset.showTestTask = 'other';
+                              if (row.getAttribute('aria-current') === 'true') row.dataset.showTestTask = 'reader';
+                            }
+                        """)
+                        m.execute_script("document.querySelector('[data-show-test-task=other]').click()")
+                        self.wait(lambda: m.execute_script("return document.querySelector('[data-show-test-task=other]')?.getAttribute('aria-current') === 'true'"),
+                                  "the other task to be on show")
                     else:
                         m.execute_script("""
                             const [kind] = arguments;
@@ -512,6 +527,7 @@ class UISavedTools(site_files.UISiteFiles):
                               triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
                             });
                         """, script_args=[interrupt])
+                    Sites.release_show_race.set()
                     self.wait(lambda: m.execute_script("return window.showReply !== null"), "the interrupted tool reply", timeout=35)
                     reply = m.execute_script("return {text: window.showReply.text, isError: window.showReply.isError, threw: window.showReply.threw}")
                     self.assertNotIn("shownInPane", reply.get("text") or "", reply)
@@ -521,7 +537,9 @@ class UISavedTools(site_files.UISiteFiles):
                     wanted = "https://plain.example/shelf" if interrupt == "address" else before
                     self.wait(lambda: m.execute_script("return window.showBrowser.currentURI.spec") == wanted, "the person's page to stay")
                     if interrupt == "switch":
-                        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+                        m.execute_script("document.querySelector('[data-show-test-task=reader]').click()")
+                        self.wait(lambda: m.execute_script("return document.querySelector('[data-show-test-task=reader]')?.getAttribute('aria-current') === 'true'"),
+                                  "the reader task to be on show again")
                     if self.asks(m):
                         self.answer(m, False)
                     self.said(m)
@@ -531,7 +549,10 @@ class UISavedTools(site_files.UISiteFiles):
         self.plant(readsOnly=True, code="return {show: '/show-check'}")
         self.ask(m)
         self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Just a moment...", "the bot check to open")
-        self.assertIn("prove they're one", self.said(m))
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=conversation]')?.innerText.includes("wants to check that you're a person");
+        """), "the browser's bot-check handoff to the person", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-handoff")
         self.assertFalse(self.asks(m))
         self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.pathQueryRef"), "/show-check")
 
