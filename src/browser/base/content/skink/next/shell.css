@@ -2870,10 +2870,7 @@
   text-overflow: ellipsis;
 }
 
-.skink-mic-actions > button {
-  flex: none;
-  margin-inline-end: -12px;
-}
+.skink-mic-actions > button { flex: none; }
 
 .skink-mic-detail,
 .skink-mic-test {
