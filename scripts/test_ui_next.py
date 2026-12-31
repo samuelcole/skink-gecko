@@ -2033,6 +2033,12 @@ class UINext(unittest.TestCase):
         a = task('first')
         pop(a)
         self.assertEqual(windows(), 1)
+        self.screenshot(m, 'video-source-with-pop-out')
+        self.assertTrue(player(a, '''
+            const flags = w.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor)
+                .getInterface(Ci.nsIAppWindow).chromeFlags;
+            return !!(flags & Ci.nsIWebBrowserChrome.CHROME_ALWAYS_ON_TOP);
+        '''), 'Firefox opened an always-on-top window')
         player(a, "w.document.getElementById('close').click();")
         self.wait(lambda: windows() == 0, 'close button closes player')
         self.wait(lambda: self.ui_in_pane(m, a, '''
@@ -2048,9 +2054,9 @@ class UINext(unittest.TestCase):
         player(a, "w.document.getElementById('unpip').click();")
         self.wait(lambda: windows() == 1 and str(m.execute_script(self.PAGE)['id']) == a,
                   'back closes only this player and selects its source page')
-        self.wait(lambda: m.execute_script('''
-            return !!document.querySelector('[data-open] [data-testid=item-open]')?.textContent.includes('?first');
-        '''), 'the corresponding task is selected, not just its pane')
+        self.wait(lambda: any(row['open'] and row['name'].endswith('?first') for row in self.rows(m)),
+                  'the corresponding task is selected, not just its pane')
+        self.screenshot(m, 'video-returned-to-source-task')
         self.assertTrue(player(b, 'return true;'), 'the second player remains')
 
         pop(a)

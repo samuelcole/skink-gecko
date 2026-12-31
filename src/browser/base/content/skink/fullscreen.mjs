@@ -2,10 +2,17 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  PictureInPicture: "resource://gre/modules/PictureInPicture.sys.mjs",
+});
+
+export const hasVideoPopOut = browser => lazy.PictureInPicture.isOriginatingBrowser(browser);
+
 // Installing FullScreen also exposes gBrowser to Firefox's other page
 // actors. Both windows need tabs for their icons and sharing indicators,
 // even though neither has Firefox's tab strip.
-export function paneTabs(window, { panes, tabContainer, selected, anchor, sharingChanged }) {
+export function paneTabs(window, { panes, tabContainer, selected, anchor, sharingChanged, isShown, returnToVideo }) {
   const { document } = window;
   // AboutReaderParent updates these on navigation once gBrowser exists.
   // It unhides the button on articles, so keep its parent hidden, as in skink.xhtml.
@@ -23,6 +30,20 @@ export function paneTabs(window, { panes, tabContainer, selected, anchor, sharin
     }
     document.documentElement.append(controls);
   }
+  // Firefox's right-click menu on the video's own pop-out control.
+  const menu = document.createXULElement("menupopup");
+  menu.id = "pictureInPictureToggleContextMenu";
+  for (const [name, label, run] of [
+    ["Hide", "hide-toggle", () => lazy.PictureInPicture.hideToggle()],
+    ["Move", "move-toggle-left", () => lazy.PictureInPicture.moveToggle()],
+  ]) {
+    const item = document.createXULElement("menuitem");
+    item.id = `context_${name}PictureInPictureToggle`;
+    item.setAttribute("data-l10n-id", `picture-in-picture-${label}`);
+    item.addEventListener("command", run);
+    menu.append(item);
+  }
+  document.getElementById("mainPopupSet").append(menu);
   const tabs = new WeakMap();
   return {
     documentGlobal: window,
@@ -56,6 +77,9 @@ export function paneTabs(window, { panes, tabContainer, selected, anchor, sharin
       return tab;
     },
     getBrowserForTab: tab => tab.linkedBrowser,
+    // PiP has an explicit return button, unlike the sharing indicator.
+    selectPictureInPictureTab: tab => returnToVideo(tab.linkedBrowser),
+    shouldActivateDocShell: b => isShown(b) || hasVideoPopOut(b),
     updateBrowserSharing(b, state) {
       b.sharingState = Object.assign(b.sharingState ?? {}, state);
       sharingChanged?.();

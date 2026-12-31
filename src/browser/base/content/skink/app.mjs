@@ -7,7 +7,7 @@ import { installVoice } from "./voice.mjs";
 import { installMeeting } from "./meeting.mjs";
 import { installDictation } from "./dictation.mjs";
 import { installContextMenu } from "chrome://browser/content/skink/contextmenu.mjs";
-import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
+import { hasVideoPopOut, installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 const { startUpdates } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
@@ -25,8 +25,8 @@ function show(browser) {
   for (const b of panes.children) {
     const on = b === browser;
     b.style.visibility = on ? "visible" : "hidden";
-    // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
-    b.docShellIsActive = on;
+    // Don't paint background panes here, but keep a popped-out video's source active.
+    b.docShellIsActive = on || hasVideoPopOut(b);
     b.renderLayers = on;
   }
   if (shown !== browser) {
@@ -321,6 +321,8 @@ window.addEventListener("oop-browser-crashed", e => {
 tabContainer = new EventTarget();
 const skinkTabs = paneTabs(window, {
   panes, tabContainer, anchor: strip, sharingChanged: render,
+  isShown: b => b === shown || b === document.getElementById("chat"),
+  returnToVideo: show,
   selected() {
     const chat = document.getElementById("chat");
     return document.activeElement === chat ? chat : shown || chat;

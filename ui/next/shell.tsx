@@ -783,6 +783,7 @@ interface PaneHost {
   opens?(task: string | null): void;
   columnsTravel?: (pageButton?: boolean) => () => void;
   taskIdle?: (task: string) => boolean;
+  showTaskForVideo?: (task: string | null) => boolean;
 }
 const paneHost = () => (window as { skinkPaneHost?: PaneHost }).skinkPaneHost;
 
@@ -2361,6 +2362,19 @@ function ListScreen({
   useEffect(() => () => {
     if (wire && viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
   }, [wire, openId]);
+  useEffect(() => {
+    const host = paneHost();
+    if (!host || !list) return;
+    host.showTaskForVideo = task => {
+      const { items, visiting } = list.getSnapshot();
+      const item = task === null ? null : items?.find(item => pagesOf(item) === task)
+        ?? (visiting && pagesOf(visiting) === task ? visiting : null);
+      if (task !== null && !item) return false;
+      void list.show(item?.identifier ?? null);
+      return true;
+    };
+    return () => { delete host.showTaskForVideo; };
+  }, [list]);
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
