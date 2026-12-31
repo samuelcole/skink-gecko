@@ -539,7 +539,8 @@ class Skink(unittest.TestCase):
             "skink.goose.dataRoot": str(data),
             "skink.ui.next": False,  # these checks are for the old UI
             "skink.voice.legacy": self._testMethodName in (
-                "test_voice_preview", "test_quiet_start", "test_named_engine",
+                "test_voice_preview", "test_overlap", "test_quiet_start", "test_stop_queue",
+                "test_named_engine",
                 "test_zoom_after_empty_pane", "test_meeting", "test_browser_approvals",
                 "test_voice_click_approval", "test_voice_controls", "test_memory_meeting_refusal",
             ),

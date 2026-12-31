@@ -577,7 +577,7 @@ Mac builds include the English Parakeet model and runtime. There is no first-use
 
 ### Local voice commands in the old window on macOS
 
-Use Voice commands in a local GGUF chat.
+Voice commands are off by default in the old window. To test them, set `skink.voice.legacy` to `true` in a test profile before opening the old window, then use a local GGUF chat. The packaged checks below set the preference for their test profiles.
 
 Start listening to submit completed utterances in order to an idle chat with an empty composer. If the microphone sends only silence at startup, check the selected input device and wait for “Listening on this Mac”. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
 
@@ -593,7 +593,7 @@ For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute p
 
 ### Meeting notes on macOS
 
-The old Mac window shows Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
+With `skink.voice.legacy` set to `true` in a test profile and a local GGUF selected, the old Mac window shows Meeting beside Voice commands. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
 
 Parakeet transcribes short chunks separately for each source. The local model summarizes the text without browser tools. Check the notes against the transcript, especially around overlapping speech and chunk boundaries. Skink keeps the meeting in the window only. Clear meeting, starting again, switching providers or closing the window discards it. No Electron settings are imported.
 
