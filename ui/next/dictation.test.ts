@@ -13,17 +13,18 @@ function fixture({ waitForMic = false } = {}) {
   const states: DictationState[] = [];
   const jobs: { pcm: Float32Array; signal: AbortSignal; done: (text: string) => void; fail: () => void }[] = [];
   const heard: string[] = [];
+  const canSubmit: boolean[] = [];
   const recorder = createDictation({
     async capture(samples) {
       feed = samples;
       if (waitForMic) await new Promise<void>(resolve => { release = resolve; });
       return () => { closes++; };
     },
-    recognize: (pcm, signal) => new Promise((done, reject) => jobs.push({ pcm, signal, done, fail: () => reject(new Error("failed")) })),
+    open: async () => (pcm, signal) => new Promise((done, reject) => jobs.push({ pcm, signal, done, fail: () => reject(new Error("failed")) })),
     onState: state => states.push(state),
-    onWords: text => heard.push(text),
+    onWords: (text, submit) => { heard.push(text); canSubmit.push(submit); },
   });
-  return { recorder, states, jobs, heard, feed: (value: number, ms: number) => feed(block(value, ms)),
+  return { recorder, states, jobs, heard, canSubmit, feed: (value: number, ms: number) => feed(block(value, ms)),
     release: () => release(), closes: () => closes };
 }
 
@@ -32,6 +33,7 @@ test("dictation appends to the live draft, with a separate exact submit command"
   assert.deepEqual(dictationEdit("typed", " SUBMIT. "), { submit: true });
   assert.equal(dictationEdit(" ", "submit"), null);
   assert.equal(dictationEdit("typed", " "), null);
+  assert.deepEqual(dictationEdit("dictated words", "submit", false), { append: "dictated words submit" });
   assert.deepEqual(dictationEdit("", "submit this"), { append: "submit this" });
 });
 
@@ -97,6 +99,7 @@ test("leaving the composer discards a running result and stops capture", async (
 test("cancel during microphone acquisition releases a late stream", async () => {
   const f = fixture({ waitForMic: true });
   const pending = f.recorder.start();
+  await tick();
   f.recorder.cancel();
   f.release();
   await pending;
@@ -126,15 +129,29 @@ test("a missing preferred mic falls back to the default, but denied permission d
   }
 });
 
-test("a long phrase stops capture without recognizing a trailing command", async () => {
+test("long dictation sends consecutive chunks without dropping samples or treating the tail as submit", async () => {
   const f = fixture();
   await f.recorder.start();
   f.feed(0.1, 18001);
-  f.feed(0.1, 240);
   await tick();
-  assert.equal(f.closes(), 1);
-  assert.deepEqual(f.jobs, []);
-  assert.deepEqual(f.states.at(-1), { status: "failed", reason: "length" });
+  assert.equal(f.jobs[0].pcm.length, 18000 * 16);
+  f.feed(0.1, 240);
+  f.feed(0, 800);
+  f.jobs[0].done("first part");
+  await tick();
+  assert.equal(f.jobs[1].pcm.length, (1 + 240 + 800) * 16);
+  f.jobs[1].done("submit");
+  await tick();
+  assert.deepEqual(f.heard, ["first part", "submit"]);
+  assert.deepEqual(f.canSubmit, [false, false]);
+  assert.equal(f.closes(), 0);
+  f.feed(0.1, 240);
+  f.feed(0, 800);
+  await tick();
+  f.jobs[2].done("submit");
+  await tick();
+  assert.deepEqual(f.canSubmit, [false, false, true]);
+  f.recorder.cancel();
 });
 
 test("recognition failure is visible and releases the microphone", async () => {

@@ -1,19 +1,5 @@
-export async function line(proc) {
-  let value = "";
-  while (!value.endsWith("\n")) {
-    const part = await proc.stdout.readString();
-    if (!part || value.length > 8192) throw new Error("Transcription stopped");
-    value += part;
-  }
-  return value.trim();
-}
-
-export function encode(samples) {
-  const buffer = new ArrayBuffer(4 + samples.byteLength);
-  new DataView(buffer).setUint32(0, samples.length, true);
-  new Float32Array(buffer, 4).set(samples);
-  return buffer;
-}
+import { openPackagedParakeet } from "./next/parakeet.sys.mjs";
+export { encode, line } from "./next/parakeet.sys.mjs";
 
 // At 16 kHz, voiced vowels repeat about every 40–230 samples. Look for
 // sustained periodic energy, not isolated loud frames from keyboard impacts.
@@ -58,7 +44,6 @@ const DEVICE = Services.appinfo.OS === "Darwin" ? "this Mac" : "this device";
 export function installDictation(win, host) {
   const button = win.document.getElementById("listen");
   const status = win.document.getElementById("heard");
-  const dir = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin", "parakeet");
   let current;
 
   function stop(message = "") {
@@ -72,20 +57,7 @@ export function installDictation(win, host) {
 
   async function listen(signal) {
     status.textContent = "Preparing Parakeet…";
-    signal.throwIfAborted();
-    const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
-    const proc = await Subprocess.call({
-      command: PathUtils.join(dir, "recognize"),
-      arguments: [PathUtils.join(dir, "p110")],
-      environment: { PATH: "/usr/bin:/bin" },
-    });
-    if (signal.aborted) return proc.kill();
-    signal.addEventListener("abort", () => proc.kill(), { once: true });
-    if (await line(proc) !== "ready") throw new Error("Could not load model");
-    signal.throwIfAborted();
-    // Warm the decoder before indicating that speech can start.
-    await proc.stdin.write(encode(new Float32Array(16000)));
-    await line(proc);
+    const recognize = await openPackagedParakeet(signal);
     signal.throwIfAborted();
     const stream = await win.navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
@@ -263,8 +235,7 @@ export function installDictation(win, host) {
         if (signal.aborted) return;
         if (!hasSpeech(samples)) return "";
         const start = win.performance.now();
-        await proc.stdin.write(encode(samples));
-        const words = await line(proc);
+        const words = await recognize(samples);
         win.performance.measure(preview ? "skink-early-decode" : "skink-transcription", {start});
         return words;
     }

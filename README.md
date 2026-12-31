@@ -563,7 +563,13 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 - Firefox's own menus can still open a normal Firefox window.
 - Builds for Apple silicon Macs, x86-64 Linux and x86-64 Windows 11. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. The Windows build was tested on GitHub's hosted x86-64 Windows Server runners, not on a Windows 11 PC. On their two cores the local model reads about 15 tokens a second, so a longer question or one that recalls a memory can pass that two-minute limit; there, installing memory and saving to it are tested, and answering from it isn't.
 
-### Optional local dictation on macOS
+### Dictation in the new window on macOS
+
+In a Mac build that includes the local speech files, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop. Switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
+
+Speech is recognized on this Mac. No recording is saved or sent to your AI. When you send the text, it goes to the AI you’ve chosen for the task, just like typed words.
+
+### Optional local voice commands in the old window on macOS
 
 For a local GGUF chat, set SKINK_PARAKEET_MODEL to the Parakeet TDT 110M int8 directory (encoder, decoder and joiner .int8.onnx files plus tokens.txt), SHERPA_ONNX_INCLUDE to the directory containing sherpa-onnx/c-api/c-api.h, and SHERPA_ONNX_LIB to the directory containing libsherpa-onnx-c-api.dylib and libonnxruntime.dylib before running scripts/build.sh. These inputs must be installed locally. Without them the normal build omits dictation.
 

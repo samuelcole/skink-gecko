@@ -1,7 +1,7 @@
 import { DICTATION_RATE, type CaptureDictation, type RecognizeDictation } from "./dictation.ts";
 
 export type LocalDictation = {
-  recognize: RecognizeDictation;
+  open: (signal: AbortSignal) => Promise<RecognizeDictation>;
   preferredMic?: () => string | undefined;
 };
 
@@ -51,6 +51,7 @@ export function captureDictationMic(preferred: LocalDictation["preferredMic"]): 
       if (track?.readyState !== "live") throw new Error("No live microphone track");
       track.addEventListener("ended", failed, { once: true });
       ctx = new AudioContext({ sampleRate: DICTATION_RATE });
+      if (ctx.sampleRate !== DICTATION_RATE) throw new Error("Unsupported microphone sample rate");
       await ctx.audioWorklet.addModule("chrome://browser/content/skink/next/dictation-worklet.mjs");
       signal.throwIfAborted();
       worklet = new AudioWorkletNode(ctx, "skink-dictation");

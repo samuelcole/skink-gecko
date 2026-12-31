@@ -19,7 +19,7 @@ import type { LocalDictation } from "./dictationMic.ts";
 import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
-import { connectChromeHost } from "./chromeHost.ts";
+import { connectChromeHost, packagedDictation } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
@@ -1107,9 +1107,9 @@ function Composer({
     if (taken === false) setDraft(current => (current === "" ? text : current));
   }
 
-  function dictated(words: string) {
+  function dictated(words: string, canSubmit: boolean) {
     if (disabled || away || !canDictate) return;
-    const edit = dictationEdit(draft, words);
+    const edit = dictationEdit(draft, words, canSubmit);
     if (!edit) return;
     if ("submit" in edit) {
       if (!composingRef.current) void submit();
@@ -2850,8 +2850,7 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   );
 }
 
-// The release does not supply a local recognizer yet. Without one no mic
-// control is mounted and nothing can start capturing.
+// Without a packaged recognizer no mic control is mounted.
 function Shell({ version, wire, cwd, speech = null }: {
   version: string; wire: SkinkWireClient; cwd: string; speech?: LocalDictation | null;
 }) {
@@ -2977,7 +2976,8 @@ async function main() {
   const config = await wire.settings.config();
   const container = document.getElementById("root");
   if (!container) throw new Error("shell.xhtml is missing #root");
-  createRoot(container).render(<Shell version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} />);
+  const speech = await packagedDictation().catch(() => null);
+  createRoot(container).render(<Shell version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} speech={speech} />);
   document.documentElement.dataset.gooseVersion = config.GOOSE_VERSION;
   document.documentElement.dataset.localMemory = String(config.localMemory);
   document.documentElement.dataset.ready = "true";

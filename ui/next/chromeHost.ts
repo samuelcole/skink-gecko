@@ -10,12 +10,20 @@
 // caller but this document's own window (see its own comment).
 
 import type { InProcessHost } from "../src/wire/inProcessTransport.ts";
+import type { LocalDictation } from "./dictationMic.ts";
 
 declare const ChromeUtils: {
-  importESModule(url: string): { connect(win: Window): InProcessHost };
+  importESModule(url: "resource:///actors/SkinkUIHost.sys.mjs"): { connect(win: Window): InProcessHost };
+  importESModule(url: "chrome://browser/content/skink/next/parakeet.sys.mjs"): { localDictation(): Promise<LocalDictation | null> };
 };
 
 export function connectChromeHost(win: Window): InProcessHost {
   const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
   return connect(win);
+}
+
+// Same privileged document, not a wire method. There is no page, agent, or
+// provider route that can open the recognizer or accept its raw audio.
+export async function packagedDictation(): Promise<LocalDictation | null> {
+  return ChromeUtils.importESModule("chrome://browser/content/skink/next/parakeet.sys.mjs").localDictation();
 }

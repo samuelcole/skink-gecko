@@ -5,18 +5,17 @@ import { captureDictationMic, type LocalDictation } from "./dictationMic.ts";
 function notice(state: DictationState): string {
   switch (state.status) {
     case "idle": return "";
-    case "starting": return "Starting microphone…";
+    case "starting": return "Preparing dictation…";
     case "listening": return "Listening";
     case "transcribing": return state.listening ? "Listening · Adding words…" : "Adding words…";
     case "failed":
       if (state.reason === "microphone") return "Couldn’t use the microphone. Check access and try again.";
-      if (state.reason === "length") return "That was too long. Try a shorter phrase.";
       if (state.reason === "queue") return "Couldn’t keep up. Try again.";
       return "Couldn’t add those words. Try again.";
   }
 }
 
-export function DictationButton({ source, onWords }: { source: LocalDictation; onWords: (words: string) => void }) {
+export function DictationButton({ source, onWords }: { source: LocalDictation; onWords: (words: string, canSubmit: boolean) => void }) {
   const [state, setState] = useState<DictationState>({ status: "idle" });
   const latest = useRef(onWords);
   const recorder = useRef<ReturnType<typeof createDictation> | null>(null);
@@ -24,8 +23,8 @@ export function DictationButton({ source, onWords }: { source: LocalDictation; o
   useLayoutEffect(() => {
     const take = createDictation({
       capture: captureDictationMic(source.preferredMic),
-      recognize: source.recognize,
-      onWords: text => latest.current(text),
+      open: source.open,
+      onWords: (text, canSubmit) => latest.current(text, canSubmit),
       onState: state => { if (recorder.current === take) setState(state); },
     });
     recorder.current = take;

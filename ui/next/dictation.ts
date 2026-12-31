@@ -9,7 +9,7 @@ const MAX_PENDING = 4;
 export type DictationState =
   | { status: "idle" | "starting" | "listening" }
   | { status: "transcribing"; listening: boolean }
-  | { status: "failed"; reason: "microphone" | "recognition" | "length" | "queue" };
+  | { status: "failed"; reason: "microphone" | "recognition" | "queue" };
 export type RecognizeDictation = (mono16k: Float32Array, signal: AbortSignal) => Promise<string>;
 export type CaptureDictation = (
   samples: (mono16k: Float32Array) => void,
@@ -17,10 +17,10 @@ export type CaptureDictation = (
   failed: () => void,
 ) => Promise<() => void>;
 
-export function dictationEdit(draft: string, heard: string): { append: string } | { submit: true } | null {
+export function dictationEdit(draft: string, heard: string, canSubmit = true): { append: string } | { submit: true } | null {
   const words = heard.trim(), text = draft.trim();
   if (!words) return null;
-  if (/^submit\.?$/i.test(words)) return text ? { submit: true } : null;
+  if (canSubmit && /^submit\.?$/i.test(words)) return text ? { submit: true } : null;
   return { append: text ? `${text} ${words}` : words };
 }
 
@@ -30,16 +30,17 @@ function loud(block: Float32Array): boolean {
   return power > block.length * 0.015 ** 2;
 }
 
-export function createDictation({ capture, recognize, onState, onWords }: {
+export function createDictation({ capture, open, onState, onWords }: {
   capture: CaptureDictation;
-  recognize: RecognizeDictation;
+  open: (signal: AbortSignal) => Promise<RecognizeDictation>;
   onState: (state: DictationState) => void;
-  onWords: (words: string) => void;
+  onWords: (words: string, canSubmit: boolean) => void;
 }) {
   type Take = {
     abort: AbortController; close?: () => void; listening: boolean;
     blocks: Float32Array[]; count: number; voiced: number; quiet: number;
-    pending: number; queue: Promise<void>;
+    continued: boolean; pending: number; queue: Promise<void>;
+    recognize?: RecognizeDictation;
   };
   let active: Take | null = null;
 
@@ -52,11 +53,16 @@ export function createDictation({ capture, recognize, onState, onWords }: {
     onState(state);
   }
 
-  function flush(take: Take, stopping = false) {
-    const { blocks, count, voiced } = take;
+  function flush(take: Take, mode: "pause" | "stop" | "limit") {
+    const { blocks, count, voiced, continued, recognize } = take;
+    // “Submit” is special only as a whole utterance, not the final word in
+    // a long utterance the decoder needed to take in pieces.
+    const canSubmit = mode !== "limit" && !continued;
+    take.continued = mode === "limit";
     take.blocks = [];
-    take.count = take.voiced = take.quiet = 0;
-    if (!count || (!stopping && voiced < MIN_VOICE)) return;
+    take.count = take.voiced = 0;
+    if (mode !== "limit") take.quiet = 0;
+    if (!recognize || !voiced || (mode === "pause" && !continued && voiced < MIN_VOICE)) return;
     if (take.pending >= MAX_PENDING) return end({ status: "failed", reason: "queue" });
     const pcm = new Float32Array(count);
     let offset = 0;
@@ -67,7 +73,7 @@ export function createDictation({ capture, recognize, onState, onWords }: {
       if (active !== take) return;
       const words = await recognize(pcm, take.abort.signal);
       if (active !== take) return;
-      if (words.trim()) onWords(words);
+      if (words.trim()) onWords(words, canSubmit);
       if (active !== take || --take.pending) return;
       if (take.listening) onState({ status: "listening" });
       else end({ status: "idle" });
@@ -79,14 +85,24 @@ export function createDictation({ capture, recognize, onState, onWords }: {
   function receive(take: Take, block: Float32Array) {
     if (active !== take || !take.listening || !block.length) return;
     const speech = loud(block);
-    if (!speech && !take.count) return;
-    if (take.count + block.length > MAX_PHRASE) return end({ status: "failed", reason: "length" });
-    take.blocks.push(block.slice());
-    take.count += block.length;
-    if (speech) {
-      take.voiced += block.length;
-      take.quiet = 0;
-    } else if ((take.quiet += block.length) >= QUIET) flush(take);
+    if (!speech && !take.count && !take.continued) return;
+    // A block may straddle the recognizer limit. Send the prefix, then keep
+    // the rest as part of the same utterance, with no gap or repeated PCM.
+    let offset = 0;
+    while (offset < block.length && active === take) {
+      const size = Math.min(block.length - offset, MAX_PHRASE - take.count);
+      take.blocks.push(block.slice(offset, offset + size));
+      take.count += size;
+      offset += size;
+      if (speech) {
+        take.voiced += size;
+        take.quiet = 0;
+      } else if ((take.quiet += size) >= QUIET) {
+        flush(take, "pause");
+        return; // remaining silence isn't another phrase
+      }
+      if (take.count === MAX_PHRASE) flush(take, "limit");
+    }
   }
 
   return {
@@ -94,11 +110,13 @@ export function createDictation({ capture, recognize, onState, onWords }: {
       if (active) return;
       const take: Take = {
         abort: new AbortController(), listening: false, blocks: [],
-        count: 0, voiced: 0, quiet: 0, pending: 0, queue: Promise.resolve(),
+        count: 0, voiced: 0, quiet: 0, continued: false, pending: 0, queue: Promise.resolve(),
       };
       active = take;
       onState({ status: "starting" });
       try {
+        take.recognize = await open(take.abort.signal);
+        if (active !== take) return;
         const close = await capture(block => receive(take, block), take.abort.signal, () => {
           if (active === take) end({ status: "failed", reason: "microphone" });
         });
@@ -107,7 +125,7 @@ export function createDictation({ capture, recognize, onState, onWords }: {
         take.listening = true;
         onState({ status: "listening" });
       } catch {
-        if (active === take) end({ status: "failed", reason: "microphone" });
+        if (active === take) end({ status: "failed", reason: take.recognize ? "microphone" : "recognition" });
       }
     },
     stop() {
@@ -117,7 +135,7 @@ export function createDictation({ capture, recognize, onState, onWords }: {
       take.listening = false;
       take.close?.();
       take.close = undefined;
-      flush(take, true);
+      flush(take, "stop");
       if (active !== take) return;
       if (take.pending) onState({ status: "transcribing", listening: false });
       else end({ status: "idle" });
