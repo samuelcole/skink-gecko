@@ -12,6 +12,8 @@ The first time you start a task with the AI, choose **Otari**, **On this Mac** (
 
 When ChatGPT offers **Deep**, Skink asks for high effort if the model supports it. If not, Skink uses the highest effort below high, or the lowest above it if those are the only listed levels. If the model lists no levels, ChatGPT uses its own default.
 
+If a link opens another page in the same task, **Back** returns to the first page without reloading it. On a Mac, Command+[ goes back and Command+] goes forward. A page covered this way pauses its media and doesn’t start it again when you return.
+
 Use a video’s full-screen button to watch without the task list or conversation. Skink briefly shows which site is full screen. Press Escape to return to your task.
 
 ### Work with tasks

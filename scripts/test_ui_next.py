@@ -71,6 +71,8 @@ The to-do list, with a scripted agent, needs no model either:
   text, and the keyboard is never left nowhere. There's no back button, so
   a half-written reply's own persistence is exercised by switching to a
   different item's conversation and back, the way a person actually would.
+- test_back_from_a_new_tab_link: Back and Forward move between live pages in
+  one task, and covering a playing page pauses it without reloading it.
 - test_three_columns_and_no_back_button: the list and an open item's
   conversation are both on screen at once, there is no "<- List" button
   anywhere, and a page opening, finishing its own load or closing for the
@@ -3883,6 +3885,289 @@ class UINext(unittest.TestCase):
             self.wait(lambda: at() == a and enabled() is False, "Back from the page")
             shortcut(True)
             self.wait(lambda: at() == b and enabled(), "Forward from the page")
+
+    def test_back_from_a_new_tab_link(self):
+        import wave
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with wave.open(str(folder / "tone.wav"), "wb") as tone:
+            tone.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            tone.writeframes(struct.pack("<20h", *([2000] * 10 + [-2000] * 10)) * 800)
+        with wave.open(str(folder / "silent-first.wav"), "wb") as tone:
+            tone.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            tone.writeframes(bytes(8000 * 2 * 8) + struct.pack("<20h", *([2000] * 10 + [-2000] * 10)) * 400)
+        (folder / "a.html").write_text('''<!doctype html><title>First</title>
+            <input><br><iframe src="frame.html" style="border: 0; width: 320px"></iframe>''')
+        (folder / "frame.html").write_text('''<!doctype html><title>Player</title>
+            <audio loop src="tone.wav"></audio><audio muted loop src="tone.wav"></audio>
+            <audio id="silent" loop src="silent-first.wav"></audio>
+            <button id="play">Play</button>
+            <a href="b.html" target="_blank">Open second page</a>
+            <button id="popup">Checkout</button><br>
+            <button id="focus" onclick="checkout.focus()">Focus checkout</button>
+            <script>
+                let checkout, sound;
+                document.querySelector('#popup').onclick = () => {
+                    checkout = window.open('b.html?popup', 'checkout');
+                };
+                document.querySelector('#play').onclick = () => {
+                    for (const audio of document.querySelectorAll('audio')) audio.play();
+                    sound = new AudioContext();
+                    const oscillator = sound.createOscillator();
+                    const volume = sound.createGain();
+                    volume.gain.value = 0.05;
+                    oscillator.connect(volume).connect(sound.destination);
+                    oscillator.start();
+                    const state = () => document.body.dataset.webAudio = sound.state;
+                    sound.onstatechange = state;
+                    state();
+                };
+            </script>
+            <a href="c.html" id="same" target="_top">Open in this pane</a>''')
+        (folder / "b.html").write_text('''<!doctype html><title>Second</title><h1>Second</h1>
+            <audio loop src="tone.wav"></audio>
+            <button onclick="document.querySelector('audio').play()">Play</button>''')
+        (folder / "c.html").write_text('<!doctype html><title>Third</title><h1>Third</h1>')
+        site = self.pages_server(folder).rstrip("/")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "First", "first page")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=page-back]')?.disabled"), "Back dimmed on the first page")
+        selected = lambda: m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        first = selected()
+        frame = lambda js: self.ui_in_pane(m, first, f"const d = document.querySelector('iframe').contentDocument; {js}")
+        self.wait(lambda: frame("return !!d?.querySelector('a')"), "embedded player")
+        self.ui_in_pane(m, first, "document.querySelector('input').value = 'unfinished'")
+
+        def click_at(x, y):
+            m.execute_script('''
+                const {left, top} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ["mousedown", "mouseup"]) {
+                    window.synthesizeMouseEvent(type, left + arguments[0], top + arguments[1], {button: 0, clickCount: 1}, {});
+                }
+            ''', [x, y])
+
+        def click_player(selector):
+            click_at(*frame(f"""
+                const f = document.querySelector('iframe').getBoundingClientRect();
+                const b = d.querySelector({json.dumps(selector)}).getBoundingClientRect();
+                return [f.x + b.x + b.width / 2, f.y + b.y + b.height / 2];
+            """))
+
+        click_player("#play")
+        self.wait(lambda: frame("return [...d.querySelectorAll('audio')].every(audio => audio.currentTime > 0)"), "audible and muted media playing before the link")
+        self.wait(lambda: frame("return d.body.dataset.webAudio === 'running'"), "Web Audio playing before the link")
+        click_player('a[target="_blank"]')
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Second", "new-tab destination")
+        second = selected()
+        self.assertNotEqual(second, first, "the link opened another pane")
+        self.screenshot(m, "new-tab-destination")
+        with self.subTest("the embedded audio pauses"):
+            self.wait(lambda: frame("return d.querySelector('audio').paused"), "covered audio to pause", timeout=3)
+        with self.subTest("the muted media pauses"):
+            self.wait(lambda: frame("return d.querySelector('audio[muted]').paused"), "covered muted media to pause", timeout=3)
+        with self.subTest("media in a silent stretch pauses"):
+            self.wait(lambda: frame("return d.querySelector('#silent').paused"), "covered silent media to pause", timeout=3)
+        with self.subTest("Web Audio pauses"):
+            self.wait(lambda: frame("return d.body.dataset.webAudio !== 'running'"), "covered Web Audio to pause", timeout=3)
+        with self.subTest("Back returns to the live opener"):
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=page-back]')?.matches(':enabled')"), "Back enabled on the second page", timeout=3)
+            self.real_click(m, "[data-testid=page-back]")
+            self.wait(lambda: selected() == first, "the first pane, not a reload")
+            self.assertEqual(self.ui_in_pane(m, first, "return document.querySelector('input').value"), "unfinished")
+            self.assertTrue(frame("return d.querySelector('audio').paused"), "returning does not resume sound")
+            self.screenshot(m, "new-tab-back")
+        if selected() != first:  # the Back subtest already reported the failure
+            return
+
+        def shortcut(bracket):
+            m.execute_script('''
+                window.skinkPaneHost.selected().focus();
+                const tip = Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
+                if (!tip.beginInputTransactionForTests(window)) throw new Error('no input');
+                const [modifier, bracket] = arguments;
+                const mod = new KeyboardEvent('', {key: modifier, code: modifier + 'Left'});
+                const key = new KeyboardEvent('', bracket === ']' ? {key: ']', code: 'BracketRight', keyCode: 221} : {key: '[', code: 'BracketLeft', keyCode: 219});
+                tip.keydown(mod); tip.keydown(key); tip.keyup(key); tip.keyup(mod);
+            ''', ["Meta" if MAC else "Control", bracket])
+
+        def context_item(name):
+            m.execute_script('''
+                const at = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent('contextmenu', at.left + 260, at.top + 240, {button: 2, clickCount: 1}, {});
+            ''')
+            self.wait(lambda: m.execute_script("return document.querySelector('#contentAreaContextMenu').state === 'open'"), "page menu")
+            return m.execute_script('''
+                return [...document.querySelectorAll('#contentAreaContextMenu menuitem')]
+                    .find(item => item.getAttribute('label') === arguments[0]);
+            ''', [name])
+
+        def play_destination(tab):
+            click_at(*self.ui_in_pane(m, tab, """
+                const b = document.querySelector('button').getBoundingClientRect();
+                return [b.x + b.width / 2, b.y + b.height / 2];
+            """))
+            self.wait(lambda: self.ui_in_pane(m, tab, "return document.querySelector('audio').currentTime > 0"), "sound on the destination page")
+
+        shortcut("]")
+        self.wait(lambda: selected() == second, "Forward restores the same second pane")
+        play_destination(second)
+        item = context_item("Back")
+        self.assertFalse(m.execute_script("return arguments[0].disabled", [item]), "menu offers Back across panes")
+        m.execute_script("arguments[0].doCommand()", [item])
+        self.wait(lambda: selected() == first, "the menu goes back to the first page")
+        self.wait(lambda: self.ui_in_pane(m, second, "return document.querySelector('audio').paused"), "Back pauses the second page")
+
+        # A new same-pane link abandons the old Forward branch even after going
+        # back through Gecko's own history to the first address.
+        click_player("#same")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Third", "same-pane navigation")
+        shortcut("[")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "First", "native Back")
+        shortcut("]")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Third", "native Forward instead of the old popup")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.find(arguments[0]).style.visibility", [second]), "hidden")
+        self.assertTrue(self.ui_in_pane(m, second, "return document.querySelector('audio').paused"), "abandoned popup stays paused")
+        shortcut("[")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "First", "native Back again")
+
+        click_player("#popup")
+        self.wait(lambda: selected() not in (first, second), "the scripted popup")
+        popup = selected()
+        self.wait(lambda: self.ui_in_pane(m, popup, "return document.title") == "Second", "the popup loaded")
+        self.assertTrue(self.ui_in_pane(m, popup, "return !!window.opener"), "scripted popup retains its opener")
+        shortcut("[")
+        self.wait(lambda: selected() == first, "shortcut Back across panes")
+        with self.subTest("reopening the named popup shows it"):
+            click_player("#popup")
+            self.wait(lambda: selected() == popup, "the reused named popup in front", timeout=3)
+        if selected() == popup:
+            shortcut("[")
+            self.wait(lambda: selected() == first, "Back before focusing the popup")
+        with self.subTest("focusing the named popup shows it"):
+            click_player("#focus")
+            self.wait(lambda: selected() == popup, "the focused popup in front", timeout=3)
+        if selected() != popup:
+            shortcut("]")
+            self.wait(lambda: selected() == popup, "Forward after the failed popup focus")
+        self.ui_in_pane(m, popup, "window.opener.frameElement.dataset.returned = 'yes'; window.close()")
+        self.wait(lambda: selected() == first, "window.close returns to the opener")
+        self.assertEqual(self.ui_in_pane(m, first, "return document.querySelector('iframe').dataset.returned"), "yes")
+
+        click_player('a[target="_blank"]')
+        self.wait(lambda: selected() != first, "fresh popup")
+        fresh = selected()
+        shortcut("[")
+        self.wait(lambda: selected() == first, "Back before replacing the history entry")
+        self.ui_in_pane(m, first, "history.replaceState(null, '', '#same-entry')")
+        with self.subTest("replaceState preserves Forward"):
+            shortcut("]")
+            self.wait(lambda: selected() == fresh, "Forward from the replaced entry", timeout=3)
+        if selected() != fresh:
+            return  # the replaceState subtest reported the failure
+        # Completing the task closes its visible page and any hidden panes.
+        self.wait(lambda: selected() != first and m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "Second", "second page open at task completion")
+        play_destination(selected())
+        self.real_click(m, "[data-testid=composer-done]")
+        self.wait(lambda: m.execute_script("return !window.skinkPaneHost.list().length"), "task and all its pages closed")
+
+    def test_covering_a_page_with_sound_or_live_capture(self):
+        import wave
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with wave.open(str(folder / "tone.wav"), "wb") as tone:
+            tone.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            tone.writeframes(struct.pack("<20h", *([2000] * 10 + [-2000] * 10)) * 800)
+        (folder / "a.html").write_text('''<!doctype html><title>First</title>
+            <a href="b.html" target="_blank">Open second page</a>''')
+        (folder / "b.html").write_text('''<!doctype html><title>Second</title>
+            <audio loop src="tone.wav"></audio>
+            <button onclick="document.querySelector('audio').play()">Play</button>
+            <script>
+                if (location.search) navigator.mediaDevices.getUserMedia({video:true, audio:true})
+                    .then(stream => { window.capture = stream; });
+            </script>''')
+        site = self.pages_server(folder).rstrip("/")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs={
+            "media.navigator.streams.fake": True, "media.navigator.permission.fake": True})
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.real_type(m, "[data-testid=add-input]", f"{site}/a.html" + Keys.ENTER)
+        title = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle")
+        self.wait(lambda: title() == "First", "the first task’s page")
+        selected = lambda: m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        first = selected()
+
+        def click_page(selector):
+            x, y = self.ui_in_pane(m, selected(), """
+                const r = document.querySelector(arguments[0]).getBoundingClientRect();
+                return [r.x + r.width / 2, r.y + r.height / 2];
+            """, selector)
+            m.execute_script('''
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup']) {
+                    window.synthesizeMouseEvent(type, r.x + arguments[0], r.y + arguments[1], {button: 0, clickCount: 1}, {});
+                }
+            ''', [x, y])
+
+        click_page("a")
+        self.wait(lambda: title() == "Second", "the popup")
+        second = selected()
+        click_page("button")
+        self.wait(lambda: self.ui_in_pane(m, second, "return document.querySelector('audio').currentTime > 0"), "popup audio playing")
+        self.add_item(m, "another task")
+        self.open_row(m, "another task")
+        self.wait(lambda: not title(), "the other task without a page")
+        self.assertFalse(self.ui_in_pane(m, second, "return document.querySelector('audio').paused"), "switching tasks leaves audio playing")
+        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+        self.wait(lambda: title() == "Second", "the first task’s popup again")
+
+        # Taking the original pane for a new address is a same-task cover that
+        # does not go through popup creation or a Back/Forward command.
+        with self.subTest("address navigation pauses the covered pane"):
+            self.real_type(m, "[data-testid=add-input]", f"{site}/a.html?new" + Keys.ENTER)
+            self.wait(lambda: selected() == first, "the original pane comes to the front")
+            self.wait(lambda: self.ui_in_pane(m, second, "return document.querySelector('audio').paused"), "covered popup pauses", timeout=3)
+
+        self.ui_in_pane(m, first, "document.querySelector('a').href = 'b.html?capture'")
+        click_page("a")
+        self.wait(lambda: self.prompt(m), "camera and microphone prompt")
+        self.answer(m, True)
+        self.wait(lambda: m.execute_script('''
+            const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
+            return webrtcUI.getActiveStreams(true, true, false, false).some(s =>
+                s.browser === window.skinkPaneHost.selected() && s.types.camera && s.types.microphone);
+        '''), "both devices live in the sharing indicator")
+        call = selected()
+        click_page("button")
+        self.wait(lambda: self.ui_in_pane(m, call, "return document.querySelector('audio').currentTime > 0"), "audio playing with capture")
+        self.real_click(m, "[data-testid=page-back]")
+        self.wait(lambda: selected() == first, "the capture pane covered")
+        self.assertTrue(m.execute_script('''
+            const { webrtcUI } = ChromeUtils.importESModule('resource:///modules/webrtcUI.sys.mjs');
+            return webrtcUI.browserHasStreams(window.skinkPaneHost.find(arguments[0]));
+        ''', [call]), "the covered pane is still capturing")
+        self.assertFalse(self.ui_in_pane(m, call, "return document.querySelector('audio').paused"), "leaving a live call doesn't pause it")
+
+    def test_back_survives_an_intermediate_popup_closing(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "a.html").write_text('''<!doctype html><title>First</title>
+            <script>open('b.html', 'second')</script>''')
+        (folder / "b.html").write_text('''<!doctype html><title>Second</title>
+            <script>open('c.html', 'third')</script>''')
+        (folder / "c.html").write_text('<!doctype html><title>Third</title>')
+        site = self.pages_server(folder).rstrip("/")
+        m = self.run_app(ui_next=True, url=f"{site}/a.html")
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "Third", "two nested popups")
+        back = "[data-testid=page-back]"
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.matches(':enabled')", [back]), "Back before closing the intermediate page")
+        middle = m.execute_script("return window.skinkPaneHost.list().find(p => p.title === 'Second').tab")
+        self.ui_in_pane(m, middle, "window.close()")
+        self.wait(lambda: m.execute_script("return !window.skinkPaneHost.find(arguments[0])", [middle]), "the hidden intermediate page closes")
+        self.assertTrue(m.execute_script("return document.querySelector(arguments[0])?.matches(':enabled')", [back]), "Back still leads to the first page")
+        self.real_click(m, back)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected().contentTitle") == "First", "the original page")
 
     def test_page_back_paint_stays_inside_its_target(self):
         site = self.two_pages()
