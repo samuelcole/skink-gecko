@@ -34,7 +34,11 @@ python3 scripts/check-dlls.py "$root/app/core"
 python3 scripts/check-dlls.py "$root/app/core/bin"
 (cd "$root/app" && 7z a -r -t7z ../app.7z -mx -m0=BCJ2 -m1=LZMA:d25 -m2=LZMA:d19 -m3=LZMA:d19 -mb0:1 -mb0s1:2 -mb0s2:3 >/dev/null)
 out="dist/skink-$version+$build-setup.exe"
-cat dist/installer/7zSD.Win32.sfx branding/installer.tag "$root/app.7z" > "$out"
+# Brand the standalone stub, not the already bundled or signed installer.
+icon=branding/firefox.ico
+python3 scripts/windows-installer-icon.py "$icon" dist/installer/7zSD.Win32.sfx --output "$root/skink.sfx"
+cat "$root/skink.sfx" branding/installer.tag "$root/app.7z" > "$out"
+python3 scripts/windows-installer-icon.py "$icon" "$out"
 if [ -n "${SKINK_WINDOWS_CHECK_DIR:-}" ]; then
   test ! -e "$SKINK_WINDOWS_CHECK_DIR"
   mv "$root/app/core" "$SKINK_WINDOWS_CHECK_DIR"

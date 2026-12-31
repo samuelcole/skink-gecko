@@ -12,7 +12,8 @@ saves tools. The sites are one https server on this machine, under made-up names
   the browser's console does. The site's rule holds for all else, also after.
 - test_it_learns_a_site_then_uses_what_it_saved: the whole of it, with nothing
   planted. Two visits, a tool saved, the notes shown, the tool asked about and run.
-- test_a_private_window_has_no_tools: none offered, none run, nothing saved.
+- test_a_private_window_has_no_tools (both task modes): none offered, none run,
+  nothing saved.
 - test_off_it_offers_none: with either setting off, and none runs once the second
   is turned off, even after a yes.
 - test_what_the_window_refuses: other code, input or document after Yes.
@@ -307,7 +308,7 @@ class UISavedTools(site_files.UISiteFiles):
             const [saved, done] = arguments;
             window.lastRegistry("plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
               .then(done, e => done({threw: String(e)}));
-        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin=origin)], script_timeout=40000)
+        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title"), **saved, origin=origin)], script_timeout=40000)
 
     def capture_registry(self, m):
         m.execute_script("""
@@ -703,48 +704,72 @@ class UISavedTools(site_files.UISiteFiles):
         print(sorted(p.name for p in folder.iterdir()), third[-400:])
 
     def test_a_private_window_has_no_tools(self):
-        m = self.start()
+        self.private_window_has_no_tools(several=False)
+
+    def test_a_private_window_has_no_tools_with_several_tasks(self):
+        self.private_window_has_no_tools(several=True)
+
+    def private_window_has_no_tools(self, several):
+        m = self.start(several=several)
         self.plant()
         folder = self.data_root / "service/native/site-guides"
         files = lambda: {p.name: p.read_bytes() for p in folder.iterdir()}
-        def direct():
-            """The window's own answer to a call, whatever the agent does."""
-            return m.execute_async_script("""
-                const [saved, done] = arguments;
-                ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRegistry(
-                  "plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
-                  .then(done, e => done({threw: String(e)}));
-            """, [dict(tool(revision="r1"), origin="https://plain.example")])
-        runs = lambda: m.execute_script("""
-            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRuns()""")
-        m.execute_script("""
-            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
-            const bind = SkinkPagesServer.bindRegistry;
-            SkinkPagesServer.bindRegistry = (registry, ...rest) => {
-              SkinkPagesServer.lastRegistry = registry;
-              SkinkPagesServer.lastRuns = rest.at(-1);
-              return bind.call(SkinkPagesServer, registry, ...rest);
-            };""")
-        self.ask(m)
+
+        def capture():
+            # Pause the open result before the agent can finish. Neither probe
+            # should pass just because the turn ended or the shop never opened.
+            m.execute_script("""
+                const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+                const bind = SkinkPagesServer.bindRegistry;
+                SkinkPagesServer.bindRegistry = (registry, frame, openPage, pageUsed, siteFile, savedTools) => {
+                  return bind.call(SkinkPagesServer, async (name, ...args) => {
+                    const result = await registry(name, ...args);
+                    if (name === "webpane_open" && !result.isError) {
+                      window.lastRegistry = registry;
+                      window.runsSaved = savedTools;
+                      await new Promise(resolve => { window.releaseOpen = resolve; });
+                    }
+                    return result;
+                  }, frame, openPage, pageUsed, siteFile, savedTools);
+                };
+                window.restoreBind = () => { SkinkPagesServer.bindRegistry = bind; };
+            """)
+
+        def probe(private):
+            self.ask(m)
+            self.wait(lambda: m.execute_script("return !!window.releaseOpen"), "the live turn to open the shop", timeout=30)
+            try:
+                with self.subTest(private=private, check="offer"):
+                    self.assertIs(m.execute_script("return window.runsSaved()"), not private)
+                # A reader needs no approval, so a missing grant can't explain
+                # refusal of the identical registry call in the private window.
+                with self.subTest(private=private, check="reader"):
+                    result = self.direct(m, {})
+                    expected = {"text": "The page changed before this tool ran.", "isError": True} if private else {"text": '"Shop"'}
+                    self.assertEqual(result, expected)
+            finally:
+                m.execute_script("window.releaseOpen(); window.releaseOpen = null")
+
+        capture()
+        probe(private=False)
         self.question(m)
         self.answer(m, False)
         self.said(m)
-        self.assertEqual(direct()["text"], "Nobody was asked about this tool.", "the control: an ordinary window gets as far as the question")
-        self.assertIs(runs(), True)
+        m.execute_script("window.restoreBind()")
         self.go_private(m)
+        capture()
         before = files()
         for _ in range(2): # twice, as it takes to save something
-            self.ask(m)
+            probe(private=True)
             # The new row can still say idle while its first reply is starting.
             self.wait(lambda: m.execute_script("""
                 return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened plain.example');
             """), "the private page to open", timeout=30)
             said = self.said(m)
             self.assertIn("Opened plain.example", said)
-            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
-        self.assertNotIn('"left"', said)
-        self.assertTrue(direct()["isError"])
-        self.assertIs(runs(), False)
+            self.assertFalse(self.asks(m))
+            self.assertNotIn('"left"', said)
+        m.execute_script("window.restoreBind()")
         self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
         self.assertEqual(files(), before)
 

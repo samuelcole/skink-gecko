@@ -243,6 +243,7 @@ import time
 import unittest
 import urllib.request
 import zlib
+from zipfile import ZipFile
 from collections import Counter
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -7987,6 +7988,46 @@ class UINext(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in models.iterdir()], [content])
         self.screenshot(m, f"{self._testMethodName}-ran")
 
+    @unittest.skipIf(e2e.WINDOWS, "needs the Python scripted-agent launcher")
+    def test_a_corrupt_model_download_can_be_retried_on_the_same_task(self):
+        good = b"stand-in model"
+        served = []
+
+        class Model(StandIn):
+            def do_GET(self):
+                body = b"x" * len(good) if not served else good
+                served.append(body)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.stand_in(Model)
+        fixture = {"url": server.api + "/model", "bytes": len(good),
+                   "sha256": hashlib.sha256(good).hexdigest()}
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL,
+                         extra_env={"SKINK_TEST_MODEL": json.dumps(fixture)},
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}},
+                         extra_prefs={"skink.agent.model": ""})
+        self.wait_agent_ready(m)
+        words = "say Hello."
+        prompts = self.data_root / "prompts.log"
+        models = self.data_root / "service/models"
+        self.add_item(m, words)
+        self.choose(m, "local")
+        self.wait(lambda: "The download was damaged. Download it again." in (self.rows(m)[0]["status"] or ""),
+                  "a checksum mismatch to leave the task retryable")
+        self.assertEqual(list(models.iterdir()), [])
+        self.assertFalse(prompts.exists(), "the task did not run with the corrupt download")
+        self.real_click(m, "[data-testid=item-run]")
+        self.choose(m, "local")
+        self.wait(lambda: prompts.exists() and prompts.read_text().splitlines() == [words],
+                  "the original task to run without retyping it")
+        self.wait(lambda: self.rows(m)[0]["status"] in ("Ready", "Hello."), "the retried task to finish")
+        self.assertEqual([row["name"] for row in self.rows(m)], [words])
+        self.assertEqual(served, [b"x" * len(good), good])
+        self.assertEqual([model.read_bytes() for model in models.iterdir()], [good])
+
     def no_space_agent(self):
         return SCRIPTED_AGENT_MODEL.replace('    elif method == "skink/items":', '''
     elif method == "skink/drafts" and not p:
@@ -15035,6 +15076,31 @@ class UINext(unittest.TestCase):
         self.assertTrue(self.kept("I prefer cedar"))
 
     @REAL_MEMORY
+    def test_memory_rejects_a_valid_zip_with_an_altered_comment(self):
+        archive = Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True)
+        m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)  # automatic network download is blocked
+        altered = self.root / "altered-memory.zip"
+        shutil.copyfile(archive, altered)
+        with ZipFile(altered, "a") as changed:
+            changed.comment = b"Different archive bytes; same entries."
+        with ZipFile(archive) as original, ZipFile(altered) as changed:
+            self.assertNotEqual(changed.comment, original.comment)
+            self.assertEqual([(i.filename, i.CRC) for i in changed.infolist()],
+                             [(i.filename, i.CRC) for i in original.infolist()])
+            self.assertIsNone(changed.testzip())
+
+        self.serve_memory(m, altered)
+        self.real_click(m, "[data-testid=memory-retry]")
+        self.wait_memory(m, "installing")
+        self.let_memory_through(m)
+        self.wait_memory(m, "failed", UNPACKED)
+        self.assertEqual(list((self.data_root / "service/runtimes").glob("*/installed")), [])
+        self.assertEqual(self.leftovers(), [])
+        self.download_memory(m, archive)
+
+    @REAL_MEMORY
     @unittest.skipUnless(os.environ.get("SKINK_MEMORY_ARCHIVE_NEXT"), "needs SKINK_MEMORY_ARCHIVE_NEXT, a later version's archive")
     def test_memory_after_an_update(self):
         """What an earlier version's service remembered is there in a later one."""
@@ -16495,6 +16561,36 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         against []."""
         listed = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True, check=True).stdout
         return [line.strip() for line in listed.splitlines() if str(self.root) in line and "bin/skink-agent" in line]
+
+    def test_the_new_windows_agent_gets_only_its_allowed_environment(self):
+        try:
+            import psutil
+        except ImportError:
+            self.fail("install psutil in the test runner to inspect the packaged agent")
+        m = self.run_app(ui_next=True, extra_env={"SKINK_UNRELATED_FIXTURE": "must not pass"})
+        self.wait_agent_ready(m)
+        agents = [p for p in psutil.Process(self.proc.pid).children(recursive=True)
+                  if p.name().lower() in ("skink-agent", "skink-agent.exe")]
+        self.assertTrue(agents, "the new window started an agent")
+        home = "USERPROFILE" if e2e.WINDOWS else "HOME"
+        expected = {home, "PATH", "SKINK_TEST_SEARCH_URL", "SKINK_ONLINE_MEMORY", "SKINK_BACKGROUND_LOAD"}
+        if e2e.WINDOWS:
+            expected.add("SYSTEMROOT")
+        manifest = resources(self.root / APP_NAME) / "skink-memory.json"
+        if manifest.is_file():
+            digest = json.loads(manifest.read_text())["sha256"]
+            runtime = digest[:16] if e2e.WINDOWS else digest
+            expected.add("SKINK_MEMORY_RUNTIME")
+        for agent in agents:
+            env = {key.upper(): value for key, value in agent.environ().items()}
+            self.assertEqual(set(env), expected)  # report names, never environment values
+            self.assertTrue(Path(env[home]).resolve() == self.data_root.resolve(), "isolated agent home")
+            path = Path(os.environ["SystemRoot"]) / "System32" if e2e.WINDOWS else "/usr/bin:/bin"
+            self.assertTrue(env["PATH"] == str(path), "fixed agent PATH")
+            if manifest.is_file():
+                expected_runtime = self.data_root / "service/runtimes" / runtime / "runtime"
+                self.assertTrue(Path(env["SKINK_MEMORY_RUNTIME"]).resolve() == expected_runtime.resolve(),
+                                "isolated memory runtime")
 
     def shells_own_local_agent(self):
         """The baseline agents() list right after the shell's own window
@@ -20258,6 +20354,38 @@ sys.exit(proc.wait())
         m.execute_script("window.releaseAccounts()")
         time.sleep(0.5)
         check("", "")
+
+    def test_settings_cannot_sign_out_of_otari_with_locked_credentials(self):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "fixture-key", use="chat")
+        saved = lambda: m.execute_script('return Services.prefs.getStringPref("skink.otari.providers")')
+        before = saved()
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "otari")[2] == "Sign out", "the saved account")
+        self.assertIsNone(m.execute_async_script("""
+            const done = arguments[0];
+            const token = Cc["@mozilla.org/security/internalkeytoken;1"].createInstance(Ci.nsIPKCS11Token);
+            token.changePassword("", "fixture primary password").then(() => token.logout()).then(() => {
+              done(token.hasPassword && !token.isLoggedIn ? null : "the fixture did not lock");
+            }).catch(error => done(String(error)));
+        """))
+        # Schedule the click so a synchronous credential prompt can't block the driver.
+        m.execute_script("""
+            const button = document.querySelector('[data-testid=settings-otari] button');
+            Services.tm.dispatchToMainThread(() => button.click());
+        """)
+        self.wait(lambda: m.execute_script("""
+            const prompt = [...Services.wm.getEnumerator(null)]
+              .map(w => w.document.getElementById('commonDialog')).find(d => d?._buttons?.cancel);
+            if (prompt) { prompt.cancelDialog(); return false; }
+            return document.querySelector('[data-testid=settings-otari]')?.textContent.includes('Your saved sign-ins are locked');
+        """), "Settings to explain why sign-out didn’t work after cancelling any unlock prompts")
+        self.assertIn("still signed in", self.setting(m, "otari")[1])
+        self.assertEqual(self.setting(m, "otari")[2], "Sign out")
+        self.assertTrue(saved() == before, "the sign-in stays until its key can be revoked")
+        self.assertEqual(len(server.requests), 0, "no request to Otari with a locked key")
 
     def test_settings_sign_out_of_otari(self):
         """Signing out ends the key at Otari, then forgets it. When Skink's AI ran there, Skink asks where it should run, and the
