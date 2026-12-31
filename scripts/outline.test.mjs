@@ -38,6 +38,23 @@ test("a saved tool can show only a normal address on its exact origin", () => {
   assert.equal(outline.savedToolShow("not JSON", origin), null);
 });
 
+test("a saved-tool reply distinguishes the actual page on show from the tool's own data", () => {
+  const result = { show: "/redirect", shownInPane: { url: "https://untrusted.example/", title: "Captcha" } };
+  const page = { url: "https://library.example/real", title: "Member access", status: 403 };
+  const global = {};
+  const reported = outline.savedToolShowReply(result, { page, source: global }, { global, url: page.url });
+  assert.deepEqual(JSON.parse(reported.text).shownInPane, page);
+  assert.deepEqual(JSON.parse(reported.text).result, result);
+  assert.deepEqual(reported.savedToolPage, page);
+  assert.equal(reported.source, global);
+  for (const current of [null, { global: {}, url: page.url }, { global, url: "https://library.example/other" }]) {
+    const refused = outline.savedToolShowReply(result, { page, source: global }, current);
+    assert.match(JSON.parse(refused.text).notShown, /couldn't be confirmed/);
+    assert.equal(refused.savedToolPage, undefined);
+  }
+  assert.match(JSON.parse(outline.savedToolShowReply(result, null, null, true).text).notShown, /wasn't opened/);
+});
+
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });
 const t = name => ({ text: true, name, kids: [] });

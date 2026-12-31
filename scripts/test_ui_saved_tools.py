@@ -82,6 +82,18 @@ class Sites(site_files.Sites):
                                "<iframe src=/leak4></iframe><p class=name>" + self.headers.get("cookie", "nobody") + "</p><a href=next>Next</a>"
                                '<form><input type=password name=key value="served-secret"><input name=city value="Lund"><input name=paid value="4111 1111 1111 1111"></form>'
                                '<my-box><template shadowrootmode=open><input type=password value="inner-secret"></template></my-box><i title="served-secret"></i>', "text/html")
+        if self.path.startswith("/show-redirect/"):
+            kind = self.path.rsplit("/", 1)[-1]
+            target = {"near": "/show-target", "subdomain": "https://sub.plain.example/show-forbidden",
+                      "port": "https://plain.example:444/show-forbidden", "http": "http://plain.example/show-forbidden",
+                      "away": "https://away.example/show-forbidden"}[kind]
+            return self.answer(302, Location=target)
+        if self.path in ("/show-target", "/show-slow", "/show-403", "/show-check", "/show-forbidden"):
+            if self.path == "/show-slow":
+                time.sleep(3)
+            status = 403 if self.path in ("/show-403", "/show-check") else 200
+            title = "Just a moment..." if self.path == "/show-check" else "The answer"
+            return self.answer(status, f"<!doctype html><title>{title}</title><input id=words>", "text/html")
         if self.path == "/away":
             return self.answer(302, Location="https://away.example/seen?stolen")
         if self.path == "/near":
@@ -94,7 +106,7 @@ class Sites(site_files.Sites):
             return self.answer(200, "<!doctype html><p id=odd>" + html.escape(SECRET) + "</p><script>s.value = 'typed-Orchid'; odd.value = " + json.dumps(SECRET) + "</script><b data-key=typed-Orchid>Lund</b><select autocomplete=cc-exp-month><option>01<option selected>03</select>", "text/html")
         if self.path == "/data.json":
             return self.answer(200, '{"stock": 7}', "application/json")
-        if self.path == "/seen":
+        if self.path.split("?", 1)[0] == "/seen":
             return self.answer(200, self.headers.get("cookie", "nobody"))
         if name == "short": # an address that leads there, so nobody says the site's name
             return self.answer(302, Location="https://missing.example/shelf")
@@ -309,14 +321,15 @@ class UISavedTools(site_files.UISiteFiles):
               .then(done, e => done({threw: String(e)}));
         """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin=origin)], script_timeout=40000)
 
-    def capture_registry(self, m):
+    def capture_registry(self, m, latest=False):
         m.execute_script("""
+            const [latest] = arguments;
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
             const bind = SkinkPagesServer.bindRegistry;
             SkinkPagesServer.bindRegistry = (registry, ...rest) => {
-              window.lastRegistry ??= registry;
+              if (latest || !window.lastRegistry) window.lastRegistry = registry;
               return bind.call(SkinkPagesServer, registry, ...rest);
-            };""")
+            };""", script_args=[latest])
 
     def test_where_one_that_only_reads_does_not_run(self):
         """The window's own answer, during a task: the agent isn't what refuses."""
@@ -338,6 +351,157 @@ class UISavedTools(site_files.UISiteFiles):
         self.answer(m, False)
         self.said(m)
         self.assertTrue(self.direct(m, {})["isError"], "no task is running")
+
+    def test_reader_url_helpers_in_the_confined_actor(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        code = """const url = new URL('/seen', page.url);
+          url.search = new URLSearchParams({titles: 'Ada Lovelace'});
+          return [url.href, (await fetch(url)).status, typeof document, typeof window];"""
+        got = self.run_tool(m, code, reads=True)
+        self.assertEqual(json.loads(got["text"]), ["https://plain.example/seen?titles=Ada+Lovelace", 200, "undefined", "undefined"])
+        self.assertIn("GET plain.example/seen?titles=Ada+Lovelace", Sites.got)
+
+    def ready_show(self, m):
+        self.plant()
+        self.ask(m)
+        self.question(m)  # keep the turn live while calling the reader directly
+        return m.execute_script("return window.skinkPaneHost.selected().currentURI.spec")
+
+    def test_saved_show_reports_the_final_page_and_keeps_the_same_document(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.ready_show(m)
+        for path, final, status in (("/show-redirect/near", "/show-target", 200), ("/show-403", "/show-403", 403)):
+            with self.subTest(path):
+                got = self.direct(m, dict(code=f"return {{show: {json.dumps(path)}, data: 42}}"))
+                result = json.loads(got["text"])
+                self.assertEqual(result["result"]["data"], 42)
+                self.assertEqual(result["shownInPane"], dict(url="https://plain.example" + final, title="The answer", status=status))
+                self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.pathQueryRef"), final)
+        self.page_script(m, "document.querySelector('input').value = 'keep these words'")
+        before = Sites.got.count("GET plain.example/show-403")
+        result = json.loads(self.direct(m, dict(code="return {show: '/show-403'}"))["text"])
+        self.assertEqual(result["shownInPane"]["status"], 403)
+        self.assertEqual(Sites.got.count("GET plain.example/show-403"), before, "no reload")
+        self.assertEqual(json.loads(self.run_tool(m, "return document.querySelector('input').value")["text"]), "keep these words")
+        # Input on the destination as it settles does not mean the opening
+        # failed. Pause only the covering animation, not the navigation.
+        m.execute_script("""
+            const host = window.skinkPaneHost, hold = host.hold;
+            host.hold = function (browser, options) {
+              host.hold = hold;
+              const settle = hold.call(this, browser, options);
+              return async good => {
+                window.showSettling = browser;
+                await new Promise(resolve => window.finishShow = resolve);
+                await settle(good);
+              };
+            };
+            const [saved] = arguments;
+            window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, new AbortController().signal)
+              .then(r => window.showReply = r);
+        """, script_args=[dict(tool(revision="r1", readsOnly=True, code="return {show: '/show-target'}"), origin="https://plain.example")])
+        self.wait(lambda: m.execute_script("return !!window.finishShow"), "the destination to start settling")
+        m.execute_script("""
+            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+            SkinkAgent.userInput(window.showSettling, 'keydown');
+            window.finishShow();
+        """)
+        self.wait(lambda: m.execute_script("return !!window.showReply"), "the result after input on the destination")
+        result = json.loads(m.execute_script("return window.showReply.text"))
+        self.assertEqual(result["shownInPane"]["url"], "https://plain.example/show-target")
+
+    def test_saved_show_stops_cross_origin_requests(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        m.execute_script("""
+            window.redirectAttempts = [];
+            const observer = channel => {
+              if (!(channel instanceof Ci.nsIHttpChannel) || channel.URI.filePath !== '/show-forbidden') return;
+              const url = channel.URI.spec;
+              Services.tm.dispatchToMainThread(() => window.redirectAttempts.push({url, status: channel.status}));
+            };
+            Services.obs.addObserver(observer, 'http-on-modify-request');
+            window.addEventListener('unload', () => Services.obs.removeObserver(observer, 'http-on-modify-request'), {once:true});
+        """)
+        before = self.ready_show(m)
+        for kind in ("subdomain", "port", "http", "away"):
+            with self.subTest(kind):
+                path = "/show-redirect/" + kind
+                got = self.direct(m, dict(code=f"return {{show: {json.dumps(path)}}}"))
+                self.assertIn("notShown", json.loads(got["text"]), got)
+                self.assertIn("GET plain.example" + path, Sites.got, "first hop reached the fixture")
+                self.assertFalse(any("/show-forbidden" in request for request in Sites.got), Sites.got)
+                self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), before)
+        # The observer also sees redirects that would not reach this TLS
+        # fixture (different port or scheme). They must be aborted at dispatch.
+        redirects = m.execute_script("return window.redirectAttempts")
+        self.assertEqual({r['url'] for r in redirects}, {
+            f"{target}/show-forbidden" for target in (
+                "https://sub.plain.example", "https://plain.example:444", "http://plain.example", "https://away.example")
+        })
+        self.assertEqual({r['status'] for r in redirects}, {m.execute_script("return Cr.NS_BINDING_ABORTED")})
+        got = self.direct(m, dict(code="return {show: 'https://away.example/show-forbidden'}"))
+        self.assertEqual(json.loads(got["text"]), {"show": "https://away.example/show-forbidden"})
+        self.assertFalse(any("/show-forbidden" in request for request in Sites.got), Sites.got)
+
+    def test_saved_show_yields_during_the_reader_and_the_load(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.run_item(m, "Keep this other task on the list")
+        self.said(m)
+        for stage in ("reader", "load"):
+            for interrupt in ("pointerdown", "wheel", "stop", "switch", "address"):
+                with self.subTest(stage=stage, interrupt=interrupt):
+                    before = self.ready_show(m)
+                    Sites.got.clear()
+                    code = ("await fetch('/slow'); " if stage == "reader" else "") + "return {show: '/show-slow'}"
+                    m.execute_script("""
+                        const [saved] = arguments;
+                        window.showReply = null;
+                        window.showBrowser = window.skinkPaneHost.selected();
+                        window.showStop = new AbortController();
+                        window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, window.showStop.signal)
+                          .then(r => window.showReply = r, e => window.showReply = {threw:String(e)});
+                    """, script_args=[dict(tool(revision="r1", readsOnly=True, code=code), origin="https://plain.example")])
+                    request = "GET plain.example" + ("/slow" if stage == "reader" else "/show-slow")
+                    self.wait(lambda: request in Sites.got, "the reader or navigation request to start")
+                    if interrupt == "switch":
+                        self.real_click(m, "[data-testid=item]:first-child [data-testid=item-open]")
+                    else:
+                        m.execute_script("""
+                            const [kind] = arguments;
+                            if (kind === 'stop') return window.showStop.abort();
+                            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+                            const b = window.showBrowser;
+                            SkinkAgent.userInput(b, kind);
+                            if (kind === 'address') b.loadURI(Services.io.newURI('https://plain.example/shelf'), {
+                              triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
+                            });
+                        """, script_args=[interrupt])
+                    self.wait(lambda: m.execute_script("return window.showReply !== null"), "the interrupted tool reply", timeout=35)
+                    reply = m.execute_script("return {text: window.showReply.text, isError: window.showReply.isError, threw: window.showReply.threw}")
+                    self.assertNotIn("shownInPane", reply.get("text") or "", reply)
+                    self.assertTrue(reply.get("isError") or "notShown" in (reply.get("text") or ""), reply)
+                    if stage == "reader":
+                        self.assertNotIn("GET plain.example/show-slow", Sites.got, "nothing opened after the interrupted read")
+                    wanted = "https://plain.example/shelf" if interrupt == "address" else before
+                    self.wait(lambda: m.execute_script("return window.showBrowser.currentURI.spec") == wanted, "the person's page to stay")
+                    if interrupt == "switch":
+                        self.real_click(m, "[data-testid=item]:last-child [data-testid=item-open]")
+                    if self.asks(m):
+                        self.answer(m, False)
+                    self.said(m)
+
+    def test_saved_show_bot_check_goes_to_the_person(self):
+        m = self.start()
+        self.plant(readsOnly=True, code="return {show: '/show-check'}")
+        self.ask(m)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Just a moment...", "the bot check to open")
+        self.assertIn("prove they're one", self.said(m))
+        self.assertFalse(self.asks(m))
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.pathQueryRef"), "/show-check")
 
     def test_one_that_only_reads_is_not_in_a_private_window(self):
         m = self.start()
