@@ -76,7 +76,11 @@ else
 fi
 
 export SKINK_FIREFOX_DIR="$ff"
-scripts/build-renderer.sh
+# The Windows runner builds the renderer before its separately bounded configure step.
+case "$(uname):${SKINK_WINDOWS_PRECONFIGURED:-}" in
+  MINGW*:1 | MSYS*:1) test -f "$ff/obj-skink/config.status" ;;
+  *) scripts/build-renderer.sh ;;
+esac
 export MOZCONFIG="$PWD/mozconfig"
 
 # In a slot, scripts/slot.sh already runs this script at low priority, with
