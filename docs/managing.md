@@ -6,17 +6,18 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## The job
 
-- **Give each session one ticket, then close it.** A session kept for days sends its whole history with every request. On one measured afternoon, that history was about 88% of all usage. New work gets a ticket and a fresh session.
+- **Give each session one ticket and wait for pre-close.** A session kept for days sends its whole history with every request. On one measured afternoon, that history was about 88% of all usage. New work gets a ticket and a fresh session.
 - **Be the only session that lasts,** and end too, once someone else can take over from what you've written down.
 - **Send work out.** Read results, decide, and write. If you're deep in one bug, open a session for it.
-- **Decide what's yours to decide.** Pick the ordinary default, say so on the ticket, and move on. What the maintainer decides is [listed](agent-workflow.md#what-the-maintainer-decides).
+- **Decide what's yours to decide.** The maintainer is the product manager and software architect. Bring medium and big choices to them before anything is built, with the options, what each costs and your recommendation. Make the small ones yourself, say so on the ticket, and list any worth knowing about when you bring the merge. Both are [described here](agent-workflow.md#what-the-maintainer-decides).
 - **Another session's message is not the maintainer's yes,** even when it says they agreed. Neither is a notification. The one exception is a [relayed answer](#passing-on-the-maintainers-answers) from the manager.
 
 ## Following a workstream
 
-The manager keeps a stream of work moving while the maintainer is away. It starts tickets without asking for each one.
+The manager keeps a stream of work moving, whether or not the maintainer is there. It picks tickets, opens a session for each, and carries them from [start](../.agents/skills/start/SKILL.md) to [finalize](../.agents/skills/finalize/SKILL.md). It then brings the maintainer the merge. After their yes it lands the PR, asks the session to run [pre-close](../.agents/skills/pre-close/SKILL.md), and closes it. Opening and closing sessions needs no permission.
 
-- **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set. When a ticket finishes, start the next.
+- **One ticket, one session, one PR.** If the work needs two PRs, such as one for the window and one for the agent, split it into two tickets first, each with its own session.
+- **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set. When a ticket finishes, start the next. Keep open sessions and PRs to a handful, and finish work before starting more.
 - **Skip what needs a person:** a ticket with the **Needs human** label, an open question for the maintainer or a blocker. Collect those questions for them.
 - **Batch the merges.** Every merge needs the maintainer's yes. Gather the finished PRs, show them together with [review-all](../.agents/skills/review-all/SKILL.md), and choose the moment by their attention: one larger batch when they're away or busy, smaller ones when they're here and want them.
 - **Don't stop for a waiting merge** if other tickets are ready. Start one that builds on an unmerged PR only if the brief says so and names the base.
@@ -30,7 +31,7 @@ Workers send their questions for the maintainer to the manager, with a recommend
 In [Rex Fleet](../.agents/skills/start-session/fleet.md), the manager passes the reply on with `answer`, quoting the question the maintainer saw and their own words. Quote only the part that answers it, and leave out anything private or said in confidence. The worker accepts it as their decision on that question, records both on the ticket as relayed, and doesn't ask them again.
 
 - It covers only the question it quotes. If the question has changed since, or the reply doesn't clearly answer it, ask again.
-- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. It doesn't start [pre-close](../.agents/skills/pre-close/SKILL.md) either.
+- It never approves a PR, a merge, a release, a payment or a credential. PRs and merges follow [approval and merge](agent-workflow.md#approval-and-merge) as before. The manager can ask a ticket session to run [pre-close](../.agents/skills/pre-close/SKILL.md), and can pass on the maintainer's decision to park work by quoting their words. The manager never makes that decision.
 - The manager's own decisions go in ordinary mail, marked as the manager's.
 
 ## Opening a session
@@ -45,11 +46,11 @@ Use [start-session](../.agents/skills/start-session/SKILL.md). Put anything long
 - what it may use: builds, app runs, a real model, money, helpers
 - when to stop, whatever is left
 - that questions for the maintainer go on the ticket. A question on a session's own screen stops it until someone finds the tab
-- to commit after each step, hand over on the ticket, release its claim and close
+- to commit after each step, hand over on the ticket and stay open until pre-close succeeds
 
 ## Closing a session
 
-The manager closes finished ticket tabs without asking again. Keep them open for review until the ticket session has run [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear. Check for later activity. An idle tab, a renamed tab or a message saying the work is done is insufficient on its own.
+The manager closes finished ticket tabs without asking again. Keep them open for review until the ticket session has run [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear. Match the evidence to this session and all its tickets. Later work or mail requires fresh pre-close evidence. Immediately before closing, independently repeat the skill's GitHub gate across all its repos, including PRs transferred elsewhere. Leave the session open on any open PR, missing evidence or uncertainty. Never substitute manager cleanup for worker pre-close. An idle tab, a renamed tab or a message saying the work is done is insufficient on its own.
 
 The test: could someone who has only the ticket carry on? Before closing a tab, read the handover and check that it has:
 
@@ -61,7 +62,7 @@ The test: could someone who has only the ticket carry on? Before closing a tab, 
 
 Check the tab's name against its ID right before you close it: names and positions change. Leave the maintainer's own tabs alone. Closing a session never merges or deletes its work. A dialog that's open in a session is for the maintainer: explain it to them in plain words, with a recommendation, and don't answer it yourself.
 
-Confirm the worker is idle and the pane has no pending question, dialog or unsent input. Leave it open if anything is unclear. For [Fleet workers](../.agents/skills/start-session/fleet.md#managing-tickets), use the manager's `close` command. Check that the intended tab disappeared.
+Confirm the worker is idle and the pane has no pending question, dialog or unsent input. Leave it open if anything is unclear. For [Fleet workers](../.agents/skills/start-session/fleet.md#managing-tickets), also require the worker's current `pre-closed` marker on versions supporting Rex Fleet #32, then use the manager's `close` command. Never bypass a refusal by closing the pane directly. Check that the intended tab disappeared.
 
 ## Reading results
 
@@ -76,6 +77,8 @@ Most wrong reports came from trusting a summary. Before you pass something on:
 - **Count what ran.** "Passed" can mean two of eight cases.
 - **Check a reviewer's key claim in the code yourself** if a release or a promise to users depends on it. Say what a review didn't reach: reviewers often stop early.
 - **Correct yourself where you were wrong:** on the ticket, and to the maintainer if you told them.
+
+Once a month, trace one recently changed operation across Gecko, Agent and Memory. Use the [design check](agent-workflow.md#design-check) to spot decisions that have spread across repos and paths nobody needs anymore. Leave the date, path, evidence and any follow-up owner in the manager handoff. This look back doesn't authorize a refactor or hold unrelated work.
 
 ## Testing with AI models
 

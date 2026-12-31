@@ -27,10 +27,11 @@ For example:
 ```text
 Co-Authored-By: Claude Opus 5.6 (Claude Code) <noreply@anthropic.com>
 Co-Authored-By: gpt-6.3-astra (Pi) <codex@openai.com>
+Co-Authored-By: Gemini 4 Neon (Pi) <176961590+gemini-code-assist[bot]@users.noreply.github.com>
 ```
 
 - Name the model that actually ran, not the one you asked for.
-- Use the model vendor's address, not the harness's: `noreply@anthropic.com` for Anthropic, `codex@openai.com` for OpenAI. For another vendor, use the address of its official GitHub account if it has one.
+- Use the model vendor's address, not the harness's: `noreply@anthropic.com` for Anthropic, `codex@openai.com` for OpenAI, `176961590+gemini-code-assist[bot]@users.noreply.github.com` for Google. For another vendor, use the address of its official GitHub account if it has one.
 - If your harness adds its own trailer, replace it with one in this format. Don't add a second.
 - A squash merge replaces the branch's commit messages, so its message carries one trailer for each model and harness that wrote them.
 - Leave older commits as they are.
@@ -120,5 +121,9 @@ Record each command's own exit code, never through a pipe.
 - goose’s screens in the old UI can offer things skink-agent doesn’t implement. The host’s allow-list (`METHODS` in `SkinkUIParent.sys.mjs`) says only what may be asked, not what the agent answers. One screen signed in to Otari and then couldn’t save the key. Before deciding a screen is harmless or can’t be reached, open it in the app and use it, against a stand-in server.
 - `otari.chatServers` gives the new window’s shell only origins. `otari.disconnect` needs the full saved address (`https://otari.ai/api/v1`): with the old origin alone it finds no server, answers `none`, and the key goes on working.
 - In zsh, `$REV:path` can be read as a variable with a modifier (`$M:agent.txt`), so `git show` gets the wrong name. Write `${REV}:path`, or run it in bash.
+- Git can open an editor and hang an agent's shell. On the maintainer's Mac `tag.gpgsign` is on, so even a plain `git tag <name>` asks for a message: one stopped a session for seven hours. Give the message (`git tag -m "…"`), and set `GIT_EDITOR=true` for merges and rebases.
+- `git merge -F -` doesn't read the message from standard input, as `git commit -F -` does. It fails with "could not read file '-'" and merges nothing. Use `-m`, and check that `HEAD` moved before you report the new commit: one session sent out the old one as the new one.
+- In a window check with `skink.tasks.several` on, two tasks on the local AI don't work at the same time: the second says "Waiting for this Mac’s AI". For two at work at once, use a stand-in online AI, as `errands()` in `scripts/test_ui_next.py` does.
 - In zsh, `log` is a shell builtin: run macOS's unified log as `/usr/bin/log stream …` or `/usr/bin/log show …`.
+- `run_app()` in `scripts/test_ui_next.py` can block all https without saying so. It adds `NO_DOWNLOADS`, a proxy on a closed local port, when the app names a memory download and the check passes no `memory`, and when the check passes a real archive. Real sites and sign-ins then fail while loopback pages work. A check that must reach the web overrides those `network.proxy.*` prefs in `extra_prefs`. When reviewing a live run, trace the settings it inherits too: one passed review with this in place, and its sign-in failed.
 - To check which macOS privacy prompts a first launch raises, reset the app's answers with `tccutil reset All io.github.samuelcole.skink-gecko` (no `sudo` needed) and capture `/usr/bin/log stream --predicate 'process == "tccd" OR …'` during the launch. Other sessions' headless copies share the bundle ID and show up in the same log; tell the launch you mean apart by the profile it creates in `~/Library/Application Support/Skink Gecko/Profiles/`. System Settings → Privacy & Security → Local Network lists only apps that have asked; there, "Skink" is the older Electron app, not Skink Gecko.

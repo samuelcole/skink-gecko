@@ -115,6 +115,15 @@ export interface PermissionsPolicy {
 }
 export type PermissionsField = "access" | "acting" | "tools";
 
+export type AnswerStop = "Quick" | "Everyday" | "Deep";
+export interface AnswerChoices {
+  provider: string;
+  selected?: AnswerStop;
+  options: AnswerStop[];
+  missing?: boolean;
+  detail?: string;
+}
+
 export interface ChatModelChoice {
   choice: string;
   label: string;
@@ -149,6 +158,35 @@ export interface SignOutResult {
   outcome: "revoked" | "unrevoked" | "gone" | "failed" | "locked";
   /** Skink's AI ran with it, so there's none now. */
   lost: boolean;
+}
+
+/** One thing Skink remembers, as skink-memory's CONTRACT.md has it. */
+export interface Memory {
+  id: string;
+  content: string;
+  provenance?: { source?: string; chat_id?: string; at?: string; site?: string | null } | null;
+  /** An AI looked for passwords in it. Browsing has its own recall rule. */
+  checked?: true;
+  browsing?: true;
+  visits?: string[];
+}
+export interface KnownSite {
+  origin: string;
+  search: boolean;
+}
+
+export interface ForgetResult {
+  forgotten: boolean;
+  reason_kept?: boolean;
+}
+
+export interface MemoryPage {
+  /** A choice, never the account or credentials. The host rejects stale revisions. */
+  reasonAI?: { provider: "Local" | "Otari" | "ChatGPT"; revision: number };
+  memories: Memory[];
+  /** All that match, on this page or not. */
+  total: number;
+  more: boolean;
 }
 
 export interface AppProxy {
@@ -430,6 +468,8 @@ export class SkinkWireClient {
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
+    answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
+      this.request("answerChoices", provider, ...(stop === undefined ? [] : [stop])),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
       this.request("chatModels", session, choice),
     selectChatModel: (session: string, choice: string): Promise<string | null> =>
@@ -451,12 +491,17 @@ export class SkinkWireClient {
       this.on("signInNeeded", args => handler(...(args as ["otari" | "chatgpt", string | null, true?]))),
     /** Pushed when a message waits for a yes to share its conversation, and
      * with null once that's answered or over (new UI only). */
-    onShareQuestion: (handler: (asked: ShareAsked | null) => void): Unsubscribe =>
-      this.on("shareQuestion", args => handler((args as [ShareAsked | null])[0])),
+    /** Every one that's open now, at most one for each conversation. */
+    onShareQuestion: (handler: (asked: ShareAsked[]) => void): Unsubscribe =>
+      this.on("shareQuestion", args => handler((args as [ShareAsked[]])[0])),
     answerShare: (id: number, yes: boolean): Promise<void> => this.request("answerShare", id, yes),
+    /** The AI for new messages was signed out of, while others' tasks go on. `missing`:
+     * this computer has none. `at`: where to sign in again, if the person should be asked now. */
+    onAiLeft: (handler: (missing: boolean, at: { place: "otari" | "chatgpt"; server: string | null } | null) => void): Unsubscribe =>
+      this.on("aiLeft", args => handler(...(args as [boolean, { place: "otari" | "chatgpt"; server: string | null } | null]))),
     /** The current automatic pick or its storage warning changed (new UI only). */
-    onModelRenewed: (handler: (warning: string | null) => void): Unsubscribe =>
-      this.on("modelRenewed", args => handler((args as [string | null])[0])),
+    onModelRenewed: (handler: (warning: string | null, choice?: number) => void): Unsubscribe =>
+      this.on("modelRenewed", args => handler(...args as [string | null, number?])),
     /** Pushed just before `open` is refused because another copy of Skink
      * is open (new UI only). */
     onAlreadyOpen: (handler: () => void): Unsubscribe =>
@@ -507,6 +552,12 @@ export class SkinkWireClient {
     accounts: (): Promise<SignedInAccount[]> => this.request("settings.accounts"),
     signOut: (provider: SignedInAccount["provider"], id: string): Promise<SignOutResult> =>
       this.request("settings.signOut", provider, id),
+    /** null while Skink's AI isn't running. */
+    sites: (after: string | null): Promise<{ sites: KnownSite[]; more: boolean } | null> => this.request("settings.sites", after),
+    removeSite: (origin: string): Promise<void> => this.request("settings.removeSite", origin),
+    memories: (query: string, after: string | null): Promise<MemoryPage | null> => this.request("settings.memories", query, after),
+    forgetMemory: (id: string, reason?: string, revision?: number): Promise<ForgetResult> =>
+      reason ? this.request("settings.forgetMemory", id, reason, revision) : this.request("settings.forgetMemory", id),
     isDefaultBrowser: (): Promise<boolean> => this.request("settings.isDefaultBrowser"),
     /** The system may ask the person first, so this can finish before it's so. */
     makeDefaultBrowser: (): Promise<void> => this.request("settings.makeDefaultBrowser"),
@@ -620,7 +671,9 @@ export class SkinkWireClient {
   // --- memory ---------------------------------------------------------------
 
   readonly memory = {
-    getState: (): Promise<unknown> => this.request("memory.getState"),
+    onSaveFailed: (handler: () => void): Unsubscribe =>
+      this.on("memorySaveFailed", () => handler()),
+    getState: (again = false): Promise<unknown> => this.request("memory.getState", again),
     getSettings: (): Promise<unknown> => this.request("memory.getSettings"),
     retryInstall: (): Promise<unknown> => this.request("memory.retryInstall"),
     forget: (query: string): Promise<unknown> => this.request("memory.forget", query),

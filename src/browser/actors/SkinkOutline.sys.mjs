@@ -8,6 +8,7 @@
 
 const MAX_NAME_CHARS = 200;
 const MAX_NESTING = 400;
+const FRAMES_MS = 250;
 const MAX_LINK_URL_CHARS = 400;
 // Wrappers that only group other things. Their children show in their place.
 const FLATTENED = new Set(["", "generic", "none", "presentation"]);
@@ -328,17 +329,116 @@ function clickableName(acc, element, R) {
   return !said || said.includes(seenWords) ? said || seenWords : `${said}: ${seenWords}`;
 }
 
-// A long number is the same one however it's spaced. A pattern can hold
-// only so many digits, and a page can fill a field with more.
-function masker(value) {
-  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
-  return /^\d{12,1000}$/.test(digits) ? new RegExp([...digits].join(SPACERS + "*"), "gu") : value;
+// What plain() joins or takes out, as one run.
+const UNSEEN = /[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]+/gu;
+// How HTML, JSON, a script or an address writes a character. Several
+// backslashes are one text quoted inside another.
+const WRITTEN = /\\+(?:u\{([\da-f]{1,6})\}|u([\da-f]{4})|x([\da-f]{2})|([^]|$))|&#x([\da-f]{1,6});|&#(\d{1,7});|&(amp|lt|gt|quot|apos|nbsp);|%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}/gi;
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function unwritten(all, brace, unit, byte, after, hex, decimal, name) {
+  if (name) return ENTITIES[name.toLowerCase()];
+  if (after !== undefined) return /[nrt]/.test(after) ? " " : after;
+  const code = decimal ? +decimal : parseInt(brace ?? unit ?? byte ?? hex, 16);
+  try {
+    return all[0] === "%" ? decodeURIComponent(all) : String.fromCodePoint(code);
+  } catch {
+    return all;
+  }
 }
 
-/** `text` without the private values: the long ones, or those in `values`. */
-export function conceal(text, hidden, values = hidden.values) {
-  const maskers = hidden.maskers ??= new Map([...hidden.all].map(value => [value, masker(value)]));
-  return [...values].reduce((left, value) => left.replaceAll(maskers.get(value), "[private]"), values.size ? plain(text) : text);
+/** `layer` with what `pattern` finds put as `to` says. `start` and `end` keep
+ * which part of the first text each character came from. */
+function redone({ text, start, end }, pattern, to) {
+  const next = { text: "", start: [], end: [] };
+  let from = 0;
+  const keep = until => {
+    next.text += text.slice(from, until);
+    for (; from < until; from++) {
+      next.start.push(start ? start[from] : from);
+      next.end.push(end ? end[from] : from + 1);
+    }
+  };
+  for (const found of text.matchAll(pattern)) {
+    const { 0: all, index } = found, put = to(...found), last = index + all.length - 1;
+    if (put === all) continue;
+    keep(index);
+    next.text += put;
+    for (let i = 0; i < put.length; i++) {
+      next.start.push(start ? start[index] : index);
+      next.end.push(end ? end[last] : last + 1);
+    }
+    from = last + 1;
+  }
+  if (!from) return { text, start, end };
+  keep(text.length);
+  return next;
+}
+
+/** `text` as plain() has it, then with one layer of writing undone at a time.
+ * Each step reads it once, so a page can't make this slow. */
+function* layers(text) {
+  const seen = layer => redone(layer, UNSEEN, run => plain(`.${run}.`).slice(1, -1));
+  let layer = seen({ text });
+  yield layer;
+  for (let i = 0, last; i < 4; i++) {
+    last = layer.text;
+    layer = seen(redone(layer, WRITTEN, unwritten));
+    if (layer.text === last) return;
+    yield layer;
+  }
+}
+
+/** What to look for. A long number is the same one however it's spaced. A
+ * pattern can hold only so many digits, and a page can fill a field with more. */
+function sought(value) {
+  const digits = value.replace(new RegExp(SPACERS, "gu"), "");
+  if (/^\d{12,1000}$/.test(digits)) return [new RegExp([...digits].join(SPACERS + "*"), "gu")];
+  // Undone as the text is. Too little can be left of one to look for.
+  return [...new Set([value, ...[...layers(value)].map(layer => layer.text.trim()).filter(form => form.length >= 4)])];
+}
+
+function* finds(text, form) {
+  if (typeof form !== "string") for (const { 0: is, index } of text.matchAll(form)) yield [index, is.length];
+  else for (let at = 0; (at = text.indexOf(form, at)) >= 0; at += form.length) yield [at, form.length];
+}
+
+/** `text` without the private values: the long ones, or those in `values`. In
+ * `json`, a number by itself leaves a string there, so that it's still JSON. */
+export function conceal(text, hidden, values = hidden.values, json = false) {
+  if (!values.size) return text;
+  const forms = hidden.forms ??= new Map(), found = [];
+  let undone = false; // a short one is looked for only as it is: it's in too much else
+  for (const layer of layers(text)) {
+    for (const value of values) {
+      if (!value || (undone && value.length < 6)) continue;
+      if (!forms.has(value)) forms.set(value, sought(value));
+      for (const form of forms.get(value)) {
+        for (const [index, size] of finds(layer.text, form)) {
+          const last = index + size - 1;
+          let end = layer.end ? layer.end[last] : last + 1;
+          if (value.endsWith("\\")) while (text[end] === "\\") end++;
+          found.push([layer.start ? layer.start[index] : index, end]);
+        }
+      }
+    }
+    undone = true;
+  }
+  let out = "", from = 0, until = 0;
+  const put = () => {
+    if (!until) return;
+    const alone = json && /^\d+$/.test(text.slice(from, until)) && /[:[,]\s*$/.test(out.slice(-9)) && /^\s*[,}\]]/.test(text.slice(until, until + 9));
+    out += alone ? '"[private]"' : "[private]";
+  };
+  for (const [start, end] of found.sort((a, b) => a[0] - b[0])) {
+    if (start >= until) {
+      put();
+      out += text.slice(until, start);
+      from = start;
+    }
+    until = Math.max(until, end);
+  }
+  put();
+  return out + text.slice(until);
 }
 
 /** What formatTree needs to know of one nsIAccessible. */
@@ -452,20 +552,305 @@ export async function readOutline(document, { firstRef = 1, limit, ms = 400, wit
   const win = document.defaultView;
   const { nsIAccessibleRole: R, nsIAccessibleStates: S } = Ci;
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
-  let root = service.getAccessibleFor(document);
+  service.getAccessibleFor(document);
   // The tree is built just after it's asked for. A page that's still loading
   // is read as it stands: some never finish.
-  const all = documents(document);
   // Not the page's own timer, which stops if the page goes: a read that never
   // ends would keep letGo() waiting.
   const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
-  for (let i = 0; i < 100 && unbuilt(all, service); i++) {
+  // The tree hears of a change as the page is next drawn, after the page's own
+  // work for that frame. Read sooner, a press that worked seems to have done
+  // nothing. A page out of sight isn't drawn, so this doesn't wait for long.
+  await Promise.race([
+    new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve))),
+    new Promise(resolve => setTimeout(resolve, FRAMES_MS)),
+  ]);
+  // Listed anew each time: a frame can go while this waits.
+  for (let i = 0; i < 100 && unbuilt(documents(document), service); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
-    root = service.getAccessibleFor(document);
   }
+  const root = service.getAccessibleFor(document);
   if (!root) return null;
   const hidden = privateFields(document);
   const read = acc => readNode(acc, document, R, S, hidden);
   return formatTree(root, { read, children, pageUrl: document.documentURI, firstRef, limit, withRefs,
     until: win.performance.now() + ms, now: () => win.performance.now() });
+}
+
+/* What a tool Skink wrote gets if it only reads: see #runTool() in SkinkPageChild.
+ * Goose's siteToolReader.ts is where the rule comes from.
+ *
+ * Its code runs in a bare sandbox with no rights: no page, no network, no
+ * browser. Everything it can do goes through answer() below, and only strings
+ * cross, so "only reads" doesn't rest on the AI's word or on its code. */
+
+const MAX_FETCHES = 100;
+const MAX_FETCH_BYTES = 10 * 1024 * 1024;
+const MAX_FETCHED_BYTES = 50 * 1024 * 1024; // in one run
+const MAX_ELEMENTS = 1000;
+const MAX_TEXT = 5 * 1024 * 1024;
+const MAX_READ_MS = 1000;
+const MAX_READING_MS = 3000; // in one run
+
+// Runs in the sandbox, before the tool. `ask` answers with JSON.
+const PRELUDE = `(ask, url, title) => {
+  "use strict";
+  const { parse, stringify } = JSON, { freeze } = Object, { toUpperCase } = String.prototype;
+  const upper = Function.prototype.call.bind(toUpperCase);
+  const call = async (op, arg) => {
+    const { error, value } = parse(await ask(op, stringify(arg)));
+    if (error) throw new Error(error);
+    return value;
+  };
+  const found = id => ({ all: selector => call("all", { id, selector: "" + selector }), text: () => call("text", { id }) });
+  const own = (name, value) => Object.defineProperty(globalThis, name, { value });
+  own("page", freeze({ url, title, ...found(0) }));
+  own("fetch", async (address, options) => {
+    const got = await call("fetch", { url: "" + address, method: upper("" + (options?.method ?? "GET")), body: options?.body != null });
+    const read = found(got.id);
+    return freeze({ ...got, ...read, json: async () => parse(await read.text()) });
+  });
+}`;
+
+/** A sandbox with no rights, and nothing in it but JavaScript itself. */
+export function bareSandbox() {
+  const box = new Cu.Sandbox(Services.scriptSecurityManager.createNullPrincipal({}), {
+    freshCompartment: true, sandboxName: "A tool Skink wrote", wantComponents: false, wantGlobalProperties: [], wantXrays: true,
+  });
+  // Firefox doesn't let XPCNativeWrapper be deleted. It's no use without an
+  // object from outside, and none is given.
+  for (const name of ["dump", "debug", "importFunction", "WebAssembly"]) delete box[name];
+  return box;
+}
+
+/** What `document` holds that a tool may not see, also as first loaded: a field
+ * keeps that in its attribute after the person types something else. */
+function secretsOf(document) {
+  const hidden = privateFields(document);
+  for (const el of document.querySelectorAll("input,textarea")) {
+    const first = plain(el.defaultValue);
+    if (!first || !(secretField(el) || cardNumber(first))) continue;
+    hidden.all.add(first);
+    if (first.length >= 6) hidden.values.add(first);
+  }
+  return hidden;
+}
+const holdsSecret = (value, hidden) => hidden.all.has(plain(value)) ||
+  conceal(value, hidden) !== value;
+// Which one is chosen shows if only that one is left out.
+const secretChoice = el => el.localName === "option" && secretField(el.closest("select"));
+
+/** The elements a tool's selector names. A selector can ask how an attribute
+ * begins, or whether a field is filled in, so when there's a secret it's put to
+ * a copy without any, in a document that loads nothing. */
+function matching(document, selector, hidden) {
+  const real = hidden.all.size ? [...document.querySelectorAll("*")] : null;
+  let from = document, copies;
+  if (real?.length) {
+    from = document.implementation.createHTMLDocument("");
+    from.replaceChild(from.importNode(document.documentElement, true), from.documentElement);
+    copies = [...from.querySelectorAll("*")];
+    copies.forEach((el, i) => {
+      if (secretField(real[i]) || (FIELDS.has(el.localName) && holdsSecret(real[i].value ?? "", hidden))) el.value = "";
+      for (const { name, value } of [...el.attributes]) if (secretChoice(real[i]) || holdsSecret(value, hidden)) el.removeAttribute(name);
+    });
+  }
+  let found;
+  try {
+    found = [...from.querySelectorAll(selector)];
+  } catch {
+    throw new Error("That isn't a CSS selector.");
+  }
+  if (from === document) return found;
+  const places = new Map(copies.map((el, i) => [el, i]));
+  return found.map(el => real[places.get(el)]);
+}
+
+/** Empties the password and card fields of a fetched page, and notes in `known`
+ * what they came with. A search skips what's in a template, which is how a site
+ * sends the inside of its components. */
+function emptied(document, known) {
+  let had = false;
+  const trees = [document];
+  for (const tree of trees) {
+    for (const template of tree.querySelectorAll("template")) trees.push(template.content);
+    for (const el of tree.querySelectorAll("input,textarea,select")) {
+      if (el.localName === "select" && secretField(el) && el.options.length) {
+        had = true;
+        el.replaceChildren();
+      }
+      const first = plain(el.defaultValue ?? "");
+      if (!first || !(secretField(el) || cardNumber(first))) continue;
+      had = true;
+      known.add(first);
+      if (el.localName === "input") el.removeAttribute("value");
+      else el.textContent = "";
+    }
+  }
+  return had;
+}
+
+/**
+ * @param {Window} win  The page it was made for.
+ * @param {Sandbox} box
+ * @param {Debugger.Object} global  The same sandbox, as the debugger has it.
+ * @param {(text: string) => void} refuse  It tried to do more than read.
+ * @returns {() => void} Ends what it is waiting for.
+ */
+export function giveReading(win, box, global, refuse) {
+  const document = win.document;
+  const origin = document.nodePrincipal.originNoSuffix;
+  const stop = new win.AbortController();
+  const read = [{ document, live: true }]; // the page, then what it fetched
+  const known = new Set(); // what password and card fields held at any time in this run
+  const { Promise: BoxPromise } = box; // before the tool can put another there
+  const parse = text => new win.DOMParser().parseFromString(text, "text/html");
+  let fetches = 0, fetched = 0, reading = 0;
+
+  // One for the whole run: a page that puts a password in its field by script
+  // has it in its source too, or gets it from an address of its own.
+  function secrets() {
+    const hidden = secretsOf(document);
+    for (const value of hidden.all) known.add(value);
+    for (const value of known) {
+      hidden.all.add(value);
+      if (value.length >= 6) hidden.values.add(value);
+    }
+    return hidden;
+  }
+
+  // The tool can write any request it likes: JSON.stringify asks its toJSON.
+  function wanted(id, parsed) {
+    if (!Number.isInteger(id) || id < 0 || id >= read.length) throw new Error("There's no such page.");
+    if (reading > MAX_READING_MS) throw new Error("This run has read for too long. Ask for less.");
+    const from = read[id];
+    if (!from.document && (parsed || /<(input|textarea|select)/i.test(from.text))) {
+      from.document = parse(from.text);
+      if (emptied(from.document, known)) from.text = from.document.documentElement.outerHTML;
+    }
+    return from;
+  }
+
+  const short = value => {
+    if (value.length > MAX_TEXT) throw new Error("That's over 5 MB. Ask for less.");
+    return value;
+  };
+
+  function all({ id, selector }) {
+    const from = wanted(id, true);
+    const until = ChromeUtils.now() + MAX_READ_MS;
+    const hidden = secrets();
+    const found = [];
+    let size = 0;
+    for (const el of matching(from.document, String(selector), hidden)) {
+      if (secretChoice(el) || (from.live && ["script", "style"].includes(el.localName))) continue;
+      if (found.length === MAX_ELEMENTS) break;
+      const secret = secretField(el);
+      const words = secret ? "" : (from.live ? el.innerText : el.textContent) ?? el.textContent ?? "";
+      const one = { tag: el.localName, text: conceal(words, hidden).trim(), attributes: {} };
+      for (const { name, value } of el.attributes) {
+        if (!holdsSecret(value, hidden)) one.attributes[name] = value;
+      }
+      if (["input", "select", "textarea", "option"].includes(el.localName) && !secret && !holdsSecret(el.value, hidden)) one.value = el.value;
+      if (["checkbox", "radio"].includes(el.type)) one.checked = el.checked;
+      if (one.attributes.href !== undefined) one.href = URL.parse(one.attributes.href, from.url ?? document.baseURI)?.href ?? "";
+      size += JSON.stringify(one).length;
+      if (size > MAX_TEXT) throw new Error("That's over 5 MB. Ask for less.");
+      if (ChromeUtils.now() > until) throw new Error("That took too long to read. Ask for less.");
+      found.push(one);
+    }
+    return found;
+  }
+
+  function text({ id }) {
+    const from = wanted(id);
+    const hidden = secrets();
+    return short(from.live ? conceal(document.body?.innerText ?? "", hidden) : conceal(from.text, hidden, undefined, true));
+  }
+
+  // A page that starts to go elsewhere ends what it was getting, before it's
+  // gone. That isn't the tool's fault: wait for the page to go, which ends the run.
+  async function leaving() {
+    const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const loads = win.docShell?.QueryInterface(Ci.nsIWebProgress);
+    const until = ChromeUtils.now() + 5000;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (!stop.signal.aborted && ChromeUtils.now() < until && loads?.isLoadingDocument);
+  }
+
+  async function get({ url, method, body }) {
+    method = String(method);
+    const to = URL.parse(url, document.baseURI);
+    if (!to) throw new Error("That isn't an address.");
+    if (!["GET", "HEAD"].includes(method) || body || to.origin !== origin || to.protocol !== "https:" || to.username || to.password) {
+      const why = `This tool is saved as readsOnly, and it tried ${method.slice(0, 20)} ${to.origin}. Such a tool can only GET or HEAD from ${origin}. ` +
+        "Nothing was sent.";
+      refuse(why);
+      throw new Error(why);
+    }
+    if (++fetches > MAX_FETCHES) throw new Error(`A tool gets at most ${MAX_FETCHES} pages in one run.`);
+    // The page's own fetch, as Firefox made it, with the site's sign-in. A
+    // redirect to another site fails.
+    const reply = await win.fetch(to.href, { method, mode: "same-origin", credentials: "same-origin", signal: stop.signal }).catch(async error => {
+      await leaving();
+      throw error;
+    });
+    const chunks = [];
+    let size = 0;
+    const reader = reply.body?.getReader();
+    for (let part; reader && !(part = await reader.read()).done;) {
+      size += part.value.length;
+      if (size > MAX_FETCH_BYTES) {
+        reader.cancel();
+        throw new Error("That page is over 10 MB.");
+      }
+      fetched += part.value.length;
+      if (fetched > MAX_FETCHED_BYTES) {
+        reader.cancel();
+        throw new Error("A tool gets at most 50 MB in one run.");
+      }
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    read.push({ text: new TextDecoder().decode(bytes), url: reply.url });
+    return { id: read.length - 1, ok: reply.ok, status: reply.status, url: reply.url };
+  }
+
+  const timed = read => arg => {
+    const began = ChromeUtils.now();
+    try {
+      return read(arg);
+    } finally {
+      reading += ChromeUtils.now() - began;
+    }
+  };
+  const answers = { __proto__: null, all: timed(all), text: timed(text), fetch: get };
+  const answer = async (op, arg) => {
+    try {
+      return JSON.stringify({ value: await answers[op](JSON.parse(arg)) });
+    } catch (error) {
+      return JSON.stringify({ error: stop.signal.aborted ? "Stopped" : String(error?.message ?? error).slice(0, 300) });
+    }
+  };
+  const ask = Cu.exportFunction((op, arg) => new BoxPromise(Cu.exportFunction(resolve => {
+    answer(String(op), String(arg)).then(reply => {
+      try {
+        resolve(reply);
+      } catch {
+        // The tool has ended.
+      }
+    });
+  }, box)), box);
+  const address = new URL(document.documentURI);
+  address.username = address.password = "";
+  const prelude = global.executeInGlobal(`(${PRELUDE})`, { url: "skink-read-tool.js" }).return;
+  const given = prelude.call(undefined, global.makeDebuggeeValue(ask), address.href, conceal(document.title, secretsOf(document)));
+  if (!given || "throw" in given) throw new Error("The reading functions couldn't be made");
+  return () => stop.abort();
 }

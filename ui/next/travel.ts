@@ -8,7 +8,7 @@
 
 export const MOVE = { duration: 300, easing: "cubic-bezier(.3,.7,.2,1)" };
 
-const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const ROOT = document.documentElement;
 
@@ -370,13 +370,16 @@ let columnsMoving: Animation[] = [];
  * closing: the list, the address box and the reply go to their new places, and
  * the words and the page fade in. Call it before the change, and what it
  * returns after. In a narrow window only one of them is ever in sight. */
-export function columnsTravel(): () => void {
+export function columnsTravel(pageButton = false): () => void {
   if (matchMedia("(max-width: 899px)").matches) return () => {};
   const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`);
   const stay = lineStays(at("transcript"));
   if (still()) return stay;
   const list = at("list");
   const rows = list && snapshotRows(list);
+  const page = document.getElementById("panes");
+  const words = at("transcript");
+  const wordsBefore = words?.getBoundingClientRect();
   const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
     const { left, bottom, width } = box.getBoundingClientRect();
     return { box, left, bottom, width, start: getComputedStyle(box).paddingInlineStart };
@@ -386,14 +389,31 @@ export function columnsTravel(): () => void {
     // One that was still on its way goes on from where it was drawn.
     columnsMoving.forEach(move => move.cancel());
     stay();
+    const options = pageButton ? { ...MOVE, id: "skink-edge-travel" } : MOVE;
     columnsMoving = boxes.map(({ box, left, bottom, width, start }) => {
       const to = box.getBoundingClientRect();
+      // A side that was hidden doesn't have a position to come from.
+      if (pageButton && !width) return box.animate([{ opacity: 0 }, { opacity: 1 }], options);
       return box.animate([
         { width: `${width}px`, translate: `${left - to.left}px ${bottom - to.bottom}px`, paddingInlineStart: start },
         { width: `${to.width}px`, translate: "0 0", paddingInlineStart: getComputedStyle(box).paddingInlineStart },
-      ], MOVE);
+      ], options);
     });
-    for (const part of [at("transcript"), document.getElementById("panes")]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+    if (pageButton) {
+      if (words) {
+        const frames = wordsBefore?.width ? [
+          { translate: `${wordsBefore.left - words.getBoundingClientRect().left}px 0` }, { translate: "0 0" },
+        ] : [{ opacity: 0 }, { opacity: 1 }];
+        columnsMoving.push(words.animate(frames, options));
+      }
+      if (page && !document.documentElement.hasAttribute("page-aside")) {
+        columnsMoving.push(page.animate([
+          { clipPath: "inset(0 100% 0 0 round 10px 10px 0 0)" }, { clipPath: "inset(0 0 0 0 round 10px 10px 0 0)" },
+        ], options));
+      }
+    } else {
+      for (const part of [words, page]) part?.animate([{ opacity: 0 }, { opacity: 1 }], MOVE);
+    }
     if (list && rows) rowsTravel(list, rows);
   };
 }

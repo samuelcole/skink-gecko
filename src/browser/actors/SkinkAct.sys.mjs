@@ -418,6 +418,11 @@ export function refusal(step, now, approved) {
 export function questionMeta({ title, _meta }, page) {
   if (!page && title === "pages__web_search" && _meta?.skink?.lookedInCompletedTasks === true)
     return { skink: { page: null, lookedInCompletedTasks: true } };
+  // A tool Skink wrote. The site is the one its code is for, not what the
+  // agent calls it.
+  const saved = _meta?.skink?.savedTool;
+  const site = saved && URL.parse(String(saved.origin))?.host;
+  if (site) return { skink: { page: null, saved: { site, does: String(saved.description), code: String(saved.code) } } };
   const ask = !page && ["pages__webpane_act", "pages__set_site_level"].includes(title) && _meta?.skink?.ask;
   return { skink: { page: page ? { site: page.site, tool: page.tool } : null, ...(ask ? { ask } : {}) } };
 }
@@ -539,10 +544,11 @@ async function write(target, text, acting) {
 
 /**
  * Does one step. `taken()` says whether the person has used the page since it
- * began, and `stopped()` whether nobody waits for it any more. Between the last look at the target and the action nothing is awaited,
+ * began, `stopped()` whether nobody waits for it any more, and `hidden()`
+ * whether the page has to be on show and isn't any more. Between the last look at the target and the action nothing is awaited,
  * so the page's own scripts can't run in between.
  */
-export async function act(el, step, { document, expect, approved, taken, acting, stopped = () => false }) {
+export async function act(el, step, { document, expect, approved, taken, acting, stopped = () => false, hidden = () => false }) {
   const no = reason => ({ ok: false, reason });
   if (!validStep(step)) return no("failed");
   if (!el?.isConnected || el.ownerDocument !== document) return no("stale");
@@ -554,13 +560,14 @@ export async function act(el, step, { document, expect, approved, taken, acting,
   if (!el.isConnected || doc.defaultView !== win) return no("stale");
 
   if (stopped()) return no("failed");
+  if (hidden()) return no("hidden");
   if (taken()) return no("page_in_use");
   const check = () => {
-    const hidden = privateFields(doc);
-    const now = describe(el, service, hidden);
+    const secrets = privateFields(doc);
+    const now = describe(el, service, secrets);
     if (now && step.do === "choose") {
       if (el.ownerDocument !== document || used(el) !== el) return "changed";
-      Object.assign(now, namedChoice(el, step.option, hidden, service, now.name));
+      Object.assign(now, namedChoice(el, step.option, secrets, service, now.name));
     }
     return same(now, expect, step) ? refusal(step, now, approved) : "changed";
   };

@@ -37,24 +37,334 @@ function letGoOfAccessibility() {
 // gone by then, but it's the process that is cleaned up.
 const cleanUp = utils => () => utils.pokeGC();
 
+// Where this page's own search would lead for these words, or null. Nothing is
+// typed or sent, and the page isn't told: the address is put together here from
+// the form, as the browser does when the form is sent.
+//
+// Only a form that is marked as a search in the page's own code counts, so no
+// words are compared and it works in any language. The mark is the page's claim,
+// so there are limits: the form asks for an address (GET) on the same site, has
+// one box to write in, and asks nothing about the person. A form that sends
+// something (POST), and a box with no form, take clicking and typing, which has
+// its own rules. A form that Firefox's password manager takes for a sign-in, or
+// a box it takes for a user name or an email address, is no search either,
+// whatever it's marked as.
+//
+// Hidden fields and the page's own presets go along as they would from the
+// browser: searches need them ("in all books"). They go only to the site they
+// came from, and nothing of the chat is in them. A choice that differs from the
+// preset can be the person's, so a form with one isn't used.
+const LONGEST_SEARCH = 2000;
+function asPreset(el) {
+  if (el.localName === "select") {
+    const options = [...el.options];
+    let preset = options.filter(o => o.defaultSelected);
+    if (!el.multiple) preset = preset.length ? preset.slice(-1) : el.size > 1 ? [] : options.filter(o => !o.disabled && !o.parentElement.disabled).slice(0, 1);
+    return options.every(o => o.selected === preset.includes(o));
+  }
+  if (el.localName !== "input" || ["hidden", "submit", "image", "button", "reset"].includes(el.type)) return true;
+  return ["checkbox", "radio"].includes(el.type) ? el.checked === el.defaultChecked : el.value === el.defaultValue;
+}
+export function searchAddress(doc, words) {
+  const { LoginHelper } = ChromeUtils.importESModule("resource://gre/modules/LoginHelper.sys.mjs");
+  const here = new URL(doc.documentURI);
+  const base = host => {
+    try {
+      return Services.eTLD.getBaseDomainFromHost(host);
+    } catch {
+      return null; // an IP address, or a name with no dot
+    }
+  };
+  const near = url => url.origin === here.origin || (url.protocol === "https:" && base(url.hostname) !== null && base(url.hostname) === base(here.hostname));
+  const writes = el => el.localName === "textarea" || (el.localName === "input" && el.mozIsTextField(false));
+  const found = new Set();
+  for (const box of doc.querySelectorAll("form input")) {
+    const { form } = box;
+    if (!form || !box.name || !["text", "search"].includes(box.type) || box.disabled || box.readOnly || form.method !== "get") continue;
+    if (!(box.type === "search" || box.role === "searchbox" || box.closest("search, [role=search]") || box.enterKeyHint === "search")) continue;
+    const fields = [...form.elements].filter(el => !el.matches(":disabled"));
+    if ([...form.elements].some(el => el !== box && (writes(el) || ["password", "file"].includes(el.type)))) continue;
+    if (LoginHelper.isInferredLoginForm(form) || LoginHelper.isInferredUsernameField(box) || LoginHelper.isInferredEmailField(box)) continue;
+    // Firefox's own reading of autocomplete: a name, an address, a card.
+    if ([...form.elements].some(el => !["", "on", "off"].includes(el.getAutocompleteInfo?.()?.fieldName ?? ""))) continue;
+    if (fields.some(el => el !== box && !asPreset(el))) continue;
+    const to = URL.parse(form.action);
+    if (!to || !near(to) || to.username || to.password) continue;
+    const sent = [];
+    const button = fields.find(el => ["submit", "image"].includes(el.type));
+    if (button?.hasAttribute("formaction") || button?.hasAttribute("formmethod")) continue;
+    for (const el of fields) {
+      if (el === box) sent.push([el.name, words]);
+      else if (!el.name) continue;
+      else if (el.localName === "select") sent.push(...[...el.selectedOptions].filter(o => !o.disabled).map(o => [el.name, o.value]));
+      else if (["checkbox", "radio"].includes(el.type) ? el.checked : el.type === "submit" ? el === button : el.localName === "input" && !["button", "reset", "image"].includes(el.type)) sent.push([el.name, el.value]);
+    }
+    const charset = form.acceptCharset.split(/[\s,]+/)[0] || doc.characterSet;
+    let query;
+    try {
+      query = sent.map(pair => pair.map(text => Services.textToSubURI.ConvertAndEscape(charset, text)).join("=")).join("&");
+    } catch {
+      continue; // an encoding that can't hold the words
+    }
+    to.search = query;
+    to.hash = "";
+    if (to.href.length <= LONGEST_SEARCH) found.add(to.href);
+  }
+  // The same search twice (one for phones) is one. Two searches: a guess could be wrong.
+  return found.size === 1 ? [...found][0] : null;
+}
+
+// Firefox remembers that an input was masked even after “Show password”.
+function masked(el) {
+  return el?.localName === "input" && (el.type === "password" || el.hasBeenTypePassword);
+}
+
+// A tool Skink wrote for a site: see #runTool().
+const TOOL_STRETCH_MS = 250; // each stretch in which the page can do nothing else
+const TOOL_MS = 20000;
+const TOOL_CHARS = 8000;
+// The tool's answer starts with one of these, so it's told from its own error.
+// Only strings cross from the page.
+const wrapped = code => `(function (input) {
+"use strict";
+return (async () => {
+  try {
+    const result = await (async input => {
+${code}
+    })(JSON.parse(input));
+    return "=" + (JSON.stringify(result) ?? "null");
+  } catch (error) {
+    return "!" + String(error?.message ?? error).slice(0, 300);
+  }
+})();
+})`;
+
 export class SkinkPageChild extends JSWindowActorChild {
   #els = [];
   #acting = false;
   #observing = false;
 
+  #stopTools = new Map(); // id of a tool that is running -> what stops it
+  #keeper = null; // a debugger that only keeps the code of finished tools from going on
+
+  // Runs a tool Skink wrote in the page's own window, with what the page can do
+  // and no more. It starts the way a line typed in the browser's console does: by
+  // the debugger, with nothing added to the page. So a site's rule against added
+  // code doesn't stop it, and still holds for all the tool or the page then adds. The parent gives the code out once, and only when this document
+  // is ready to run it: a busy page can get to a request long after it's stopped.
+  //
+  // It's stopped after TOOL_MS, by the person, or when one stretch of it holds the
+  // page for TOOL_STRETCH_MS. Then its own code doesn't go on, not even after a
+  // wait. What it did stays done, and work it gave to the page's own code goes on.
+  async #runTool({ id }) {
+    const given = await this.sendQuery("Skink:TakeTool", { id });
+    if (!given) return { error: "Stopped" };
+    const win = this.contentWindow;
+    const principal = this.document.nodePrincipal;
+    if (this.browsingContext.parent || !this.manager.isCurrentGlobal || !principal.isContentPrincipal ||
+        principal.originNoSuffix !== given.origin || !given.origin.startsWith("https://")) {
+      return { error: "The page changed before this tool ran." };
+    }
+    if (!globalThis.Debugger) {
+      ChromeUtils.importESModule("moz-src:///devtools/platform/jsdebugger.sys.mjs").addDebuggerToGlobal(globalThis);
+    }
+    const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const dbg = new globalThis.Debugger();
+    // One that only reads runs beside the page, not in it: see giveReading().
+    const { bareSandbox, giveReading } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
+    const box = given.reads ? bareSandbox() : null;
+    const page = dbg.addDebuggee(box ?? win);
+    const windows = box ? [] : [win];
+    // The site's own functions can live in a frame of the same origin.
+    const contexts = box ? [] : [this.browsingContext];
+    for (const context of contexts) {
+      if (contexts.length + context.children.length > 64) break;
+      contexts.push(...context.children);
+      // Another site's frame is in another process, and can't be looked into.
+      const other = context.currentWindowContext?.isInProcess && context.window;
+      if (other && other !== win && principal.equals(other.document.nodePrincipal)) {
+        dbg.addDebuggee(other);
+        windows.push(other);
+      }
+    }
+
+    const { promise: ended, resolve: end } = Promise.withResolvers();
+    const own = new Set(); // the tool's own calls, which can still be waiting for something
+    let source = null, first = null, until = 0, steps = 0, over = false, stretch = false, left = 0;
+    const called = new Set(); // what of the page's it called and can still be waiting
+    const late = () => {
+      if (ChromeUtils.now() < until) return undefined;
+      over = true;
+      end({ error: "The tool kept the page busy for too long, so it was stopped.", fault: true });
+      return null;
+    };
+    const check = () => (!first || ++steps % 100 ? undefined : late());
+    dbg.onNewScript = script => { source ??= script.source; };
+    dbg.onEnterFrame = frame => {
+      const mine = box || (source && frame.script?.source === source);
+      if (over) return mine || first ? null : undefined;
+      if (mine) own.add(frame);
+      if (!first) {
+        if (!mine && !(stretch && called.has(frame))) return undefined; // the page's own work
+        // A wait for something that's ready already (await null) goes on in the
+        // same task, before a timer or Stop can come. So a stretch lasts until
+        // Firefox has finished the task, not until the tool waits. The page's
+        // work in between isn't counted.
+        if (!stretch) {
+          stretch = true;
+          left = TOOL_STRETCH_MS;
+          Services.tm.dispatchDirectTaskToCurrentThread(() => { stretch = false; });
+        }
+        until = ChromeUtils.now() + left;
+        if (left <= 0) return late();
+        first = frame;
+        steps = 0;
+        frame.onPop = () => {
+          first = null;
+          left = until - ChromeUtils.now();
+        };
+      } else if (!mine && (frame.script?.isAsyncFunction || frame.script?.isGeneratorFunction)) {
+        called.add(frame);
+      }
+      frame.onStep = check;
+      return undefined;
+    };
+
+    // A page that's left can be kept for Back, with the tool still waiting in it.
+    const gone = event => event.isTrusted && end({ error: box ? "The page changed while the tool read it."
+      : "The page changed while the tool ran, so what it did isn't known. Look at the page before doing anything else." });
+    win.addEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
+    let timer, stopReading;
+    try {
+      if (box) stopReading = giveReading(win, box, page, why => end({ error: why, fault: true }));
+      const made = page.executeInGlobal(wrapped(given.code), { url: "skink-saved-tool.js" });
+      dbg.onNewScript = undefined;
+      if (source && !box) {
+        if (!this.#keeper) {
+          this.#keeper = new globalThis.Debugger();
+          this.#keeper.allowUnobservedWasm = true; // or the page's WebAssembly stays slow
+        }
+        // It gets the windows before the tool starts: a frame can be another
+        // site's by the end. Code that can't be read leaves nothing to stop.
+        for (const one of windows) this.#keeper.addDebuggee(one);
+      }
+      if (!made?.return?.callable || !source) {
+        return { error: "The tool's code couldn't be read as JavaScript.", fault: true };
+      }
+      this.#stopTools.set(id, () => end({ error: "Stopped" }));
+      timer = setTimeout(() => end({ error: `The tool didn't finish in ${TOOL_MS / 1000} seconds, so it was stopped.`, fault: true }), TOOL_MS);
+      const started = made.return.call(undefined, given.input);
+      if (started?.return?.isPromise) {
+        Promise.resolve(started.return.unsafeDereference()).then(text => {
+          if (typeof text !== "string") end({ error: "The tool gave no answer.", fault: true });
+          else if (text.length > TOOL_CHARS) end({ error: "The tool's answer was too long.", fault: true });
+          else if (text[0] === "=") end({ text: text.slice(1) });
+          else end({ error: "The tool failed: " + text.slice(1), fault: true });
+        }, () => end({ error: "The tool failed.", fault: true }));
+      } else {
+        end({ error: "The tool gave no answer.", fault: true });
+      }
+      const result = await ended;
+      over = true;
+      return result;
+    } catch (error) {
+      console.error(error);
+      over = true;
+      return { error: "The tool couldn't be run on this page." };
+    } finally {
+      clearTimeout(timer);
+      win.removeEventListener("pagehide", gone, { capture: true, mozSystemGroup: true });
+      this.#stopTools.delete(id);
+      // The run is over, however it ended: what's left of the tool, a timer or
+      // something it didn't wait for, does nothing. The site's code that calls
+      // into it goes on. The debugger that watched the run goes away with it, since
+      // it slows all of the page. The one that stays has only breakpoints in the
+      // tool's own code.
+      try {
+        if (box) {
+          stopReading?.();
+          Cu.nukeSandbox(box);
+        } else if (source) {
+          const keeper = this.#keeper;
+          const stop = { hit: () => ({ return: undefined }) };
+          for (const frame of own) {
+            if (!frame.terminated) keeper.adoptFrame(frame).onStep = stop.hit;
+          }
+          for (const script of keeper.findScripts({ source: keeper.adoptSource(source) })) {
+            for (const offset of script.getPossibleBreakpointOffsets()) script.setBreakpoint(offset, stop);
+          }
+        }
+        // Beside the page it slows nothing, so it stays and ends what would go
+        // on there. It goes with the sandbox, once nothing is waiting.
+        if (!box) dbg.removeAllDebuggees();
+      } catch (error) {
+        // Slow is better than a tool that goes on: the debugger stays, and stops it.
+        console.error(error);
+      }
+    }
+  }
+
   // A submit doesn't mean the words were saved. Keep only the fact of an
   // edit, never the words. document.open() removes the listeners without
   // replacing this actor: only report clean while our listener is still there.
   #changed = false;
-  #noteEdit = event => { if (event.isTrusted) this.#changed = true; };
+  #noteEdit = event => {
+    if (!event.isTrusted) return;
+    this.#changed = true;
+    if (event.type !== "input" || !this.#episode) return;
+    for (const fields of [this.#episode.typed, this.#episode.searches]) {
+      if (!fields) continue;
+      if (this.#acting || masked(event.target)) fields.delete(event.target);
+      else fields.add(event.target);
+    }
+  };
   get #edited() {
     if (this.#changed) return true;
     return Services.els.getListenerInfoFor(this.contentWindow).some(listener =>
       listener.type === "input" && listener.listenerObject === this.#noteEdit) ? false : null;
   }
 
+  #episode = null;
+
+  #observeStep(event) {
+    if (this.document.hidden || this.browsingContext.usePrivateBrowsing !== false) return;
+    if (masked(this.document.activeElement)) return;
+    const {clickTarget, resolveLabel, clickLabel, elementRole} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
+    const type = event.type === "change";
+    const el = type ? event.target : event.type === "submit" ? event.submitter : clickTarget(event.target);
+    if (event.type === "submit" && this.#episode.searches && this.contentWindow.windowUtils.isHandlingUserInput) {
+      const form = event.target;
+      const field = [...form.elements].find(input => input.localName === "input" &&
+        (input.type === "search" || (input.type === "text" && form.getAttribute("role") === "search")) &&
+        !masked(input) && this.#episode.searches.delete(input) && input.checkVisibility({opacityProperty: true, visibilityProperty: true}));
+      if (field && ![...form.elements].some(masked)) {
+        const {searchWords} = ChromeUtils.importESModule("resource:///actors/SkinkSearchChild.sys.mjs");
+        const search = searchWords(form);
+        if (search && search === field.value.replace(/\s+/g, " ").trim()) {
+          this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id, search});
+        }
+      }
+    }
+    if (!el || masked(el)) return;
+    const role = elementRole(el);
+    if (type) {
+      if (!this.#episode.typed.delete(el) || el.localName !== "input" || !["text", "search"].includes(el.type)) return;
+    } else {
+      if (!["button", "link"].includes(role)) return;
+      // The submit event covers keyboard submission as well as a click.
+      if (event.type === "click" && el.form && el.type === "submit") return;
+      if (event.type === "submit" && !this.contentWindow.windowUtils.isHandlingUserInput) return;
+    }
+    // clickLabel uses an input's value, even for an input acting as a button.
+    const name = el.localName === "input" ? resolveLabel(el) : clickLabel(el);
+    if (!name || name.length > 80 || /[\d@\r\n]/.test(name)) return;
+    this.sendAsyncMessage("Skink:Observed", {episode: this.#episode.id,
+      step: {do: type ? "type" : "click", role, name}});
+  }
+
   #observe(event) {
     if (!this.#observing || !event.isTrusted || this.#acting || event.target?.nodeType !== 1) return;
+    if (this.#episode) return this.#observeStep(event);
     const {clickTarget, clickLabel, clampLabel, elementRole, fieldFromElement, toObservedField,
       collectFormFields} = ChromeUtils.importESModule("resource:///actors/SkinkObserve.sys.mjs");
     const target = event.target;
@@ -288,14 +598,25 @@ export class SkinkPageChild extends JSWindowActorChild {
         this.#installPermissions();
         return;
       case "Skink:Observe": {
-        if (this.#observing === data.enabled) return;
-        this.#observing = data.enabled;
+        // Read the control before its handler can rename it. The system
+        // group runs after page handlers. Remove from the same group on stop.
+        const episode = !!(data.episode || this.#episode);
+        this.#episode = data.episode && !this.browsingContext.parent && this.browsingContext.usePrivateBrowsing === false
+          ? {id: data.episode, typed: new WeakSet(), searches: data.visits ? new WeakSet() : null} : null;
+        const enabled = data.enabled && (!data.episode || !!this.#episode);
+        if (this.#observing === enabled) return;
+        this.#observing = enabled;
         for (const type of ["click", "change", "submit"]) {
-          const op = data.enabled ? "addEventListener" : "removeEventListener";
-          this.contentWindow[op](type, this, {capture:true, mozSystemGroup:true});
+          const op = enabled ? "addEventListener" : "removeEventListener";
+          this.contentWindow?.[op](type, this, {capture: true, mozSystemGroup: !episode});
         }
         return;
       }
+      case "Skink:RunTool":
+        return this.#runTool(data);
+      case "Skink:StopTool":
+        this.#stopTools.get(data.id)?.();
+        return;
       case "Skink:Server": {
         const link = doc.querySelector('link[rel~="mcp-server"][href],link[rel~="mcp"][href]');
         if (link?.dataset.transport && link.dataset.transport !== "streamable-http") return null;
@@ -327,6 +648,14 @@ export class SkinkPageChild extends JSWindowActorChild {
         return null;
       case "Skink:ResponseStatus":
         return this.docShell.currentDocumentChannel?.QueryInterface(Ci.nsIHttpChannel).responseStatus;
+      case "Skink:SearchAddress": {
+        // A page can put its search in a moment after it has loaded.
+        for (let i = 0; ; i++) {
+          const address = searchAddress(doc, data.words);
+          if (address || i === 4) return address;
+          await new Promise(done => this.contentWindow.setTimeout(done, 250));
+        }
+      }
       // Whether there's a page here, once some of it has been drawn.
       case "Skink:Painted":
         return this.#painted();
@@ -348,11 +677,14 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#withAccessibility(() => targets(doc, data.refs.map(ref => this.#outlined.get(ref)), data.options));
       }
       case "Skink:ActStep": {
-        if (doc.hidden) return { ok: false, reason: "stale" };
+        // Both exceptions come from chrome. Losing the front page sends
+        // ActStop even when doc.hidden was already true before the preview.
+        const hidden = () => data.finishAfterSwitch !== true && data.aside !== true && doc.hidden;
+        if (hidden()) return { ok: false, reason: "stale" };
         const { act } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
         const epoch = this.#inputEpoch, stops = this.#stops;
         return this.#withAccessibility(() => act(this.#outlined.get(data.step.ref), data.step, { document: doc, expect: data.expect, approved: data.approved,
-          taken: () => this.#inputEpoch !== epoch, stopped: () => doc.hidden || this.#stops !== stops, acting: on => { this.#acting = on; } }));
+          taken: () => this.#inputEpoch !== epoch, stopped: () => this.#stops !== stops, hidden, acting: on => { this.#acting = on; } }));
       }
       case "Skink:ActShow": {
         const { outline } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
@@ -376,6 +708,20 @@ export class SkinkPageChild extends JSWindowActorChild {
         // One extra character lets React distinguish an exact fit from a truncated read.
         const limit = 1_000_001;
         return { url: doc.documentURI, title: doc.title, selection: doc.getSelection()?.toString().slice(0, limit) ?? "", text: (doc.body?.innerText ?? "").slice(0, limit) };
+      }
+      // The words in the page's own menus. One in its header can greet the person.
+      case "Skink:Menus": {
+        // A role is a list of words, in any case.
+        const header = "header, [role~=banner i]", parts = [];
+        let length = 0;
+        for (const menu of doc.querySelectorAll("nav, [role~=navigation i]")) {
+          if (menu.closest(header) || menu.querySelector(header)) continue;
+          const text = (menu.innerText ?? "").replace(/\s+/g, " ").trim();
+          if (text) parts.push(text);
+          length += text.length;
+          if (length > data.most) break;
+        }
+        return parts.join("\n").slice(0, data.most);
       }
       case "Skink:Point":
         if (data.requireVisible && !data.checkOnly && doc.hidden) return null;
@@ -437,6 +783,53 @@ export class SkinkPageChild extends JSWindowActorChild {
       (tag === "input" && ["button","submit","reset"].includes(el.type) ? el.value : "") ||
       el.placeholder || el.title || el.name || "").replace(/\s+/g, " ").trim();
     return { role, name, type:el.type };
+  }
+
+  // A proposal can only refer to this window's most recent snapshot. Keep
+  // the node in the child and check the same object on both sides of the call.
+  watchSiteEffect(expected, classic) {
+    const epoch = this.#inputEpoch, doc = this.document, win = this.contentWindow;
+    const current = () => this.#inputEpoch === epoch && this.manager.isCurrentGlobal &&
+      this.browsingContext.isActive && !doc.hidden;
+    if (!current()) return null;
+    if (expected === "mediaStart") {
+      const active = () => [...doc.querySelectorAll("audio,video")].filter(m => !m.paused && !m.ended);
+      if (active().length) return null;
+      let player, time;
+      return () => {
+        if (!current()) return "unknown";
+        const playing = active();
+        if (playing.length > 1) return "unknown";
+        const media = playing[0];
+        if (!media || media.seeking) {
+          player = null;
+          return media ? null : "idle";
+        }
+        if (player === media && media.currentTime > time) return "mediaStarted";
+        player = media;
+        time = media.currentTime;
+        return null;
+      };
+    }
+    if (typeof expected !== "string" || !/^e[0-9]{1,10}$/.test(expected)) return null;
+    const target = () => classic ? this.#refs.get(expected)?.el : this.#outlined.get(expected);
+    const el = target();
+    if (!el?.isConnected || el.ownerDocument !== doc) return null;
+    const visible = () => {
+      const r = el.getBoundingClientRect();
+      const left = Math.max(0, r.left), right = Math.min(win.innerWidth, r.right);
+      const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+      if (left >= right || top >= bottom ||
+          !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      // A box in the viewport may still be clipped by a scrolling ancestor
+      // or covered. Require a hit inside the target before reporting it.
+      return el.contains(doc.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+    };
+    if (visible()) return null;
+    return () => {
+      if (!current() || el !== target() || !el.isConnected || el.ownerDocument !== doc) return "unknown";
+      return visible() ? expected : null;
+    };
   }
 
   #snapshot(first) {

@@ -40,6 +40,17 @@ function LongText({ text }: { text: string }) {
   );
 }
 
+/** Skink asking to look for something with a site's own search. */
+export function SiteSearchQuestion({ parts }: { parts: Part[] }) {
+  return (
+    <div className="skink-ask">
+      <p role="alert">
+        <Words parts={parts} />
+      </p>
+    </div>
+  );
+}
+
 /** Skink asking to go further on a site. A yes lasts for this task. */
 export function LevelQuestion({ ask: { site, from, to, why } }: { ask: LevelAsk }) {
   return (

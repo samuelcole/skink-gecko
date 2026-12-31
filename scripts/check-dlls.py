@@ -13,12 +13,14 @@ import sys
 from pathlib import Path
 
 WINDOWS = {"winspool.drv"} | {name + ".dll" for name in """
-    aclui activeds advapi32 bcrypt bcryptprimitives cabinet cfgmgr32 combase comctl32 comdlg32
-    credui crypt32 cryptbase dbghelp dnsapi dsound gdi32 imagehlp imm32 iphlpapi kernel32 kernelbase
-    ktmw32 loadperf lz32 mpr msi msimg32 msvcrt mswsock ncrypt netapi32 normaliz ntdll ntdsapi
-    odbc32 ole32 oleacc oleaut32 pdh powrprof propsys psapi query rasapi32 rpcrt4 secur32 setupapi
-    sfc shell32 shlwapi synchronization ucrtbase urlmon user32 userenv uxtheme version wevtapi
-    winhttp wininet winmm wintrust wldap32 ws2_32 wtsapi32
+    aclui activeds advapi32 avrt bcp47langs bcrypt bcryptprimitives cabinet cfgmgr32 combase comctl32
+    comdlg32 coremessaging credui crypt32 cryptbase d3d11 d3dcompiler_47 dbghelp dcomp dhcpcsvc dnsapi
+    dsound dwmapi dxgi gdi32 hid imagehlp imm32 iphlpapi kernel32 kernelbase ktmw32 loadperf lz32 mpr
+    mscms msi msimg32 msvcrt mswsock ncrypt netapi32 ninput normaliz ntdll ntdsapi odbc32 ole32
+    oleacc oleaut32 pdh powrprof profapi propsys psapi query rasapi32 rometadata rpcrt4 secur32
+    setupapi sfc shcore shell32 shlwapi synchronization ucrtbase uiautomationcore urlmon user32
+    userenv uxtheme version wevtapi windowscodecs winhttp wininet winmm wintrust wldap32 ws2_32
+    wsock32 wtsapi32 xmllite
 """.split()}
 
 

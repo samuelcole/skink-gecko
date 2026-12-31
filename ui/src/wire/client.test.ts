@@ -46,6 +46,26 @@ function createFakeTransport(): FakeTransport {
   };
 }
 
+test("only a change of stop gives subsequent messages another choice number", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const changes: unknown[] = [];
+  client.providers.onModelRenewed((warning, choice) => changes.push([warning, choice]));
+  fake.respond({ pane: "modelRenewed", args: [null, 42] });
+  fake.respond({ pane: "modelRenewed", args: ["Check this offering"] });
+  assert.deepEqual(changes, [[null, 42], ["Check this offering", undefined]]);
+});
+
+test("opening the picker omits the stop rather than sending a null selection", async () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const list = client.providers.answerChoices("Otari");
+  const choose = client.providers.answerChoices("Otari", "Quick");
+  assert.deepEqual(fake.sent.map(request => request.args), [["Otari"], ["Otari", "Quick"]]);
+  for (const { id } of fake.sent) fake.respond({ id, result: { provider: "Otari", options: ["Quick"] } });
+  await Promise.all([list, choose]);
+});
+
 test("a request resolves with the matching id's result", async () => {
   const fake = createFakeTransport();
   const client = new SkinkWireClient(fake.transport);
@@ -188,6 +208,17 @@ test("memory.receipt is a typed subscription", () => {
   client.memory.onReceipt((messageId, records) => receipts.push([messageId, records]));
   fake.respond({ pane: "memory.receipt", args: ["m1", [{ id: "mem1" }]] });
   assert.deepEqual(receipts, [["m1", [{ id: "mem1" }]]]);
+});
+
+test("memory save failure is a signal without message contents", () => {
+  const fake = createFakeTransport();
+  const client = new SkinkWireClient(fake.transport);
+  const reports: unknown[][] = [];
+  const stop = client.memory.onSaveFailed((...args) => reports.push(args));
+  fake.respond({ pane: "memorySaveFailed", args: ["not for display"] });
+  stop();
+  fake.respond({ pane: "memorySaveFailed", args: [] });
+  assert.deepEqual(reports, [[]]);
 });
 
 test("chat.route and modelProgress are typed subscriptions", () => {

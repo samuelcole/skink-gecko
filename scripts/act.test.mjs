@@ -611,3 +611,10 @@ test("choosing sends what a person's choice does, and says when it didn't last",
   assert.equal(choose(lacks, "Portugal"), "changed");
   assert.equal(lacks.selectedIndex, 0);
 });
+
+test("a question about a tool Skink wrote says whose site it's for and has the code that runs", () => {
+  const savedTool = { origin: "https://shop.example", name: "reserve", description: "Reserves it.", code: "return 1", revision: "r1" };
+  assert.deepEqual(questionMeta({ title: "pages__other_example_page__reserve", _meta: { skink: { savedTool } } }),
+    { skink: { page: null, saved: { site: "shop.example", does: "Reserves it.", code: "return 1" } } });
+  assert.deepEqual(questionMeta({ title: "x", _meta: { skink: { savedTool: { ...savedTool, origin: "nowhere" } } } }), { skink: { page: null } });
+});

@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
+import { startWithDiscardedStderr } from "resource:///actors/SkinkSubprocess.sys.mjs";
 import { SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { LOCAL_ROUTE, OTARI_PREF, checkGrant, checkMovedSignIn, chooseGateway, confirmChatGPT, confirmShare, gatewayCredentials,
@@ -199,7 +199,7 @@ export async function startAgent(model, gateway, options = {}) {
         environment.SKINK_MEMORY_RUNTIME = PathUtils.join(dir, "runtimes", runtimeFolder(sha256), "runtime");
     }
   }
-  const proc = await Subprocess.call({
+  const proc = await startWithDiscardedStderr({
     command: PathUtils.join(bin, WINDOWS ? "skink-agent.exe" : "skink-agent"),
     arguments: ["gecko", model, PathUtils.join(dir, "native")],
     environment: {
@@ -208,12 +208,18 @@ export async function startAgent(model, gateway, options = {}) {
       // Lets an online model have what Skink remembers. Only for a window whose
       // questions say so: the old UI's memory stays with the local model.
       ...(onlineMemory ? { SKINK_ONLINE_MEMORY: "1" } : {}),
+      ...(Services.prefs.getBoolPref("skink.ui.browsingMemory.cleared", false) ? { SKINK_BROWSING_PENDING: "1" } : {}),
       // Only the new UI opts in: it alone reads the model's own background
       // state through initialize's _meta.skink.model and the later
       // _skink/model push (see SkinkUIHost.sys.mjs). The old UI's own
       // startup and memory notice are untouched by this option.
       ...(backgroundLoad ? { SKINK_BACKGROUND_LOAD: "1" } : {}),
       ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteGuides", false) ? { SKINK_SITE_GUIDES: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteLearning", false) ? { SKINK_SITE_LEARNING: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteEpisodes", false) ? { SKINK_SITE_EPISODES: "1" } : {}),
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.browsingMemory", false) ? { SKINK_BROWSING_MEMORY: "1" } : {}),
+      // Lets the AI write about a site too. Nothing without site learning.
+      ...(!browserApprovals && Services.prefs.getBoolPref("skink.ui.siteAuthoring", false) ? { SKINK_SITE_AUTHORING: "1" } : {}),
     },
   });
   onSpawn?.(proc);
@@ -346,6 +352,7 @@ class ChatPages {
   nextRef = 1;
   snapshotGlobal = null;
   running = new Map();
+  observations = new Map();
 
   constructor(owner, sessionId) {
     this.owner = owner;
@@ -403,7 +410,7 @@ class ChatPages {
     return relay.call(name.slice(8), args, relay.revision, signal, true);
   }
 
-  async call(name, args, binding, signal) {
+  async call(name, args, binding, signal, meta, observe) {
     if (!await this.owner.permissionsCurrent() || signal.aborted) {
       return { text: "Site permissions changed. Reopen Skink before trying again.", isError: true };
     }
@@ -415,12 +422,7 @@ class ChatPages {
     if (name.startsWith("linked__")) {
       try {
         if (this.relay) {
-          const reply = await this.relay.call(name.slice(8), args, binding, signal);
-          if (name === "linked__open_reader" && this.owner.nativeVoice && !reply.isError) {
-            return { ...reply, text: "Remote reader result only. The visible page did not move. " +
-              "Use the page's go_to tool to navigate.\n" + reply.text };
-          }
-          return reply;
+          return await this.relay.call(name.slice(8), args, binding, signal);
         }
       } catch {
         // The document may have changed while waiting for permission.
@@ -463,14 +465,7 @@ class ChatPages {
       return {text:error || "Completed " + (params.action || "click"),isError:!!error};
     }
     const read = name === "webpane_open" && this.includeText;
-    const play = speech && !speech.multiple && name.endsWith("_page__play") &&
-      turn.binding === this.bindingId && speech.valid();
-    let opened;
-    try {
-      opened = await this.invoke(name, args, binding, signal, play ? speech : null);
-    } finally {
-      if (play) speech.playCall = null;
-    }
+    const opened = await this.invoke(name, args, binding, signal, meta?.expectedEffect, observe);
     if (!read || opened.isError || signal.aborted || !this.includeText ||
         !this.readBinding || this.readBinding !== binding) return opened;
     const browser = this.browser;
@@ -498,9 +493,11 @@ class ChatPages {
     }
   }
 
-  invoke(name, args, binding, signal, play = null) {
+  invoke(name, args, binding, signal, expectedEffect, observe) {
     const id = Services.uuid.generateUUID().toString();
-    if (play) play.playCall = id;
+    if (observe) {
+      this.observations.set(id, { expectedEffect, observe, record: this.record, signal });
+    }
     return new Promise(resolve => {
       const cancel = () => {
         this.abort(id);
@@ -516,6 +513,7 @@ class ChatPages {
         this.batches.set(id, { documentId: this.documentId, actions: args.actions, index: 0 });
       }
       this.calls.set(id, result => {
+        this.observations.delete(id);
         this.batches.delete(id);
         this.live.get(id)?.controller.abort();
         this.live.delete(id);
@@ -921,21 +919,20 @@ class ChatPages {
         check(typeof id === "string" && !this.running.has(id));
         this.running.set(id, page.actor);
         try {
-          const turn = this.owner.prompt;
-          const spokenPlay = name === "play" && turn?.session === this.sessionId &&
-            turn.speech?.playCall === id && turn.binding === this.bindingId && !turn.speech.cancelled && !turn.speech.multiple &&
-            turn.speech.valid() && this.host.selected() === b && !Object.keys(input ?? {}).length;
-          // Only the reader contract ties anchors to DOM IDs and narration to audio.
-          const verify = this.owner.nativeVoice && (name === "play" || name === "go_to") &&
-            ["outline_tale", "reading_position", "go_to"].every(key => page.tools.some(t => t.name === key));
+          const watch = this.observations.get(id);
+          const expectedEffect = watch?.record === page && !watch.signal.aborted &&
+            this.host.selected() === b && (watch.expectedEffect === "mediaStart" || this.snapshotGlobal === global)
+            ? watch.expectedEffect : undefined;
           const reply = await page.actor.sendQuery("PageActions:Call", {
-            id, tool: name, input, revision: page.revision, spokenPlay, verify,
+            id, tool: name, input, revision: page.revision, expectedEffect,
           });
-          if (verify &&
-              (this.host.selected() !== b || page !== this.record)) {
-            return { text: "Page changed before verification.", isError: true };
-          }
           check(this.running.get(id) === page.actor && SkinkAgent.page(b)?.actor === page.actor);
+          if (reply.ok && watch && this.observations.get(id) === watch && !watch.signal.aborted) {
+            if (watch.record === page && this.host.selected() === b && page === this.record &&
+                SkinkAgent.page(b) === page && b.browsingContext.currentWindowGlobal === global) {
+              watch.observe(reply.observedEffect, reply.playbackStarted);
+            } else watch.observe("unknown", null);
+          }
           return reply.ok ? { text: JSON.stringify(reply.result) } : { text: reply.error, isError: true };
         } finally {
           this.running.delete(id);
@@ -1810,6 +1807,8 @@ export class SkinkUIParent extends JSWindowActorParent {
               else request.resolve(reply.result);
               return;
             }
+            // The new window says that a message is lost to memory.
+            if (reply.method === "_skink/memory") return;
             // An online model's agent asks too, for a conversation in which
             // something was recalled. Unanswered, every message there fails.
             if (reply.method === "_skink/recalled") {

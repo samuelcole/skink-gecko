@@ -17,7 +17,7 @@ export function disclosureRefusal(session, args, paneTool) {
   return null;
 }
 
-const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+const { startWithDiscardedStderr } = ChromeUtils.importESModule("resource:///actors/SkinkSubprocess.sys.mjs");
 const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
 const join = (...args) => PathUtils.join(...args);
 const PLATFORM = {
@@ -83,7 +83,7 @@ class Runtime {
       if (await IOUtils.computeHexDigest(archive, "sha256") !== this.digest)
         throw new Error("Memory archive does not match this app");
       if (this.cancelled) return;
-      this.proc = await Subprocess.call({environment:this.env, ...{
+      this.proc = await startWithDiscardedStderr({environment:this.env, ...{
         Darwin: () => ({command:"/usr/bin/ditto", arguments:["-x", "-k", archive, stage]}),
         Linux: () => ({command:"/usr/bin/tar", arguments:["-xzf", archive, "-C", stage]}),
         // Windows' tar can misread a path that isn't ASCII, such as one with the user's name, so it gets none.

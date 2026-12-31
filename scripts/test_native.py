@@ -935,6 +935,62 @@ class Native(e2e.Skink):
             for personal in ("88123", "dana@example.com", "zanzibar"):
                 self.assertNotIn(personal, saved)
 
+        with self.subTest("a page's own success claim is not a browser observation"):
+            (self.pages / 'station.html').write_text('''<!doctype html><title>Station</title>
+              <div style="height:4000px"></div><button id="forecast">Forecast</button><script>
+              let count = 0;
+              document.modelContext.registerTool({name: 'stream', description: 'Start station audio',
+                inputSchema: {type: 'object', properties: {}},
+                execute(args) {
+                  document.title = JSON.stringify([++count, args]);
+                  return {ok: true, observedEffect: 'mediaStarted'};
+                }});
+              document.modelContext.registerTool({name: 'show', description: 'Show station forecast',
+                inputSchema: {type: 'object', properties: {}},
+                execute(args) {
+                  document.title = JSON.stringify([++count, args]);
+                  document.getElementById('forecast').scrollIntoView();
+                  return {ok: true};
+                }});
+            </script>''')
+            ask('Open the station.', ('webpane_open', dict(url=self.url + '/station.html')))
+            self.wait(lambda: 'This session' in self.text(), 'the station offer', 30)
+            self.click_ui('This session')
+            self.wait_js('station tools', '''
+                return window.skinkPaneHost.selected().skinkChat.paneTools.some(t => t.name.endsWith('_page__stream'))
+            ''')
+            name = self.js('''return window.skinkPaneHost.selected().skinkChat.paneTools
+                .find(t => t.name.endsWith('_page__stream')).name''')
+            for choice in ('No', 'Yes'):
+                before = len(turns())
+                call = dict(name='pages__' + name, arguments=dict(skinkExpectedEffect='mediaStart'), answer='Playing.')
+                self.send_question('Listen. CALL ' + json.dumps([call]))
+                self.wait(lambda: 'Start station audio' in self.text(), 'the station question', 30)
+                self.click_ui(choice)
+                self.wait(lambda: len(turns()) > before, 'the station reply', 30)
+                self.wait(lambda: not self.ui('return !!document.querySelector(\'button[aria-label="Stop"]\')'), 'idle', 30)
+                self.assertNotIn('Playing.', turns()[-1]['assistant'])
+                if choice == 'No':
+                    self.title('Station')
+                else:
+                    self.title('[1,{}]')
+                    self.assertEqual(turns()[-1]['assistant'], "Skink can't tell from the page if that worked.")
+
+            # Unknown alone would also pass if this window lost every observation.
+            import re
+            outline = ask('TELL: list the controls.', ('webpane_snapshot', {}))
+            target = re.search(r'Forecast[^\n]*\[ref=(e\d+)\]', outline)
+            self.assertIsNotNone(target, outline)
+            before = len(turns())
+            show = dict(name='pages__' + name.removesuffix('stream') + 'show',
+                        arguments=dict(skinkExpectedEffect=target.group(1)), answer='Observed.')
+            self.send_question('Show the forecast. CALL ' + json.dumps([show]))
+            self.wait(lambda: 'Show station forecast' in self.text(), 'the forecast question', 30)
+            self.click_ui('Yes')
+            self.wait(lambda: len(turns()) > before, 'the forecast reply', 30)
+            self.title('[2,{}]')
+            self.assertEqual(turns()[-1]['assistant'], 'Observed.')
+
     def check_recalled_answer(self):
         offset = self.native_log_offset()
         self.send_question("Use your memory. What wood do I prefer for bookshelves? Reply with the wood only.")
@@ -3663,8 +3719,23 @@ class Native(e2e.Skink):
             self.wait(lambda: "Sends a form" not in self.text(), "dismissal")
             self.title("Ready")
             return
-        denied = choice in ("deny", "sensitive")
-        self.click_ui("No" if denied else "Yes")
+        if choice in ("deny", "sensitive"):
+            # No ends the turn without sending the refusal back to the model.
+            requests = self.server.chats
+            self.click_ui("No")
+            self.wait(lambda: "Stopped." in self.text() and proposal not in self.text(), "denial", 30)
+            self.title("Ready")
+            self.assertEqual(self.m.execute_async_script(e2e.AGENT + """
+                const done = arguments[arguments.length - 1];
+                agent.host.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(`return [document.getElementById('book').value, document.querySelector('output').textContent]`,
+                    [], {sandboxName: "form", newSandbox: true, timeout: 5000}).then(done, e => done(String(e)));
+            """), ["", ""], "nothing typed or submitted")
+            self.assertEqual(len(self.server.results), 3 if autonomous else 2)
+            self.assertEqual(self.server.chats, requests)
+            self.assertNotIn("The answer is 42", self.text())
+            return
+        self.click_ui("Yes")
         if choice in ("takeover", "frame", "srcdoc"):
             self.title("Typed Orchid")
             self.js(e2e.AGENT + """
@@ -3684,7 +3755,7 @@ class Native(e2e.Skink):
             self.assertNotIn("2. Done", result)
             self.title("Typed Orchid")
         else:
-            self.assertIn("said no" if denied else "Skipped", result)
+            self.assertIn("Skipped", result)
             self.title("Ready")
 
     def test_history(self):
@@ -3953,7 +4024,7 @@ class Native(e2e.Skink):
         self.connect_chatgpt()
         self.fixture("fixture.mode = 'drop'")
         self.send_question("Name a flower.")
-        note = "Something went wrong, so this turn didn't finish."
+        note = "Something went wrong, so this didn't finish. Try again."
         shot = lambda name: (e2e.args.output / name).write_bytes(self.m.screenshot(format="binary", full=False))
         # Each hosted account has its own store.
         stores = lambda: list((self.root / "goose").rglob("chats.json"))
@@ -4082,7 +4153,7 @@ class Native(e2e.Skink):
             try:
                 self.wait(shown, "the refused question after a restart", 20)
                 self.wait(
-                    lambda: "There wasn't enough memory to run the model for this turn." in self.text(),
+                    lambda: ("This Mac" if e2e.MAC else "This device") + " ran short of memory. Close some apps and try again." in self.text(),
                     "the memory note after a restart",
                     20,
                 )

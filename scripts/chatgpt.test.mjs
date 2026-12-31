@@ -116,7 +116,7 @@ test('the return page permits exactly its own inline style', async () => {
 });
 
 // --- A sign-in from a clean slate, so each test starts fresh. ---
-async function freshAccount({ scope = "chatgpt.tokens.use.direct resource.invoke" } = {}) {
+async function freshAccount({ scope = "chatgpt.tokens.use.direct resource.invoke", models } = {}) {
   files = new Map();
   let auth;
   ChatGPT.open = async url => {
@@ -136,7 +136,7 @@ async function freshAccount({ scope = "chatgpt.tokens.use.direct resource.invoke
       return response({ token_type: "Bearer", access_token: "access1", refresh_token: "refresh1", expires_in: 3600,
         scope, id_token: await idToken({ iss: issuer, sub: "fixture-sub", email: "test@example.org", aud: "oaiapp_fixture", exp: Math.floor(Date.now() / 1000) + 300, nonce: auth.nonce }) });
     }
-    if (url === resource + "/models") return response({ models: [{ slug: "gpt-fixture", display_name: "GPT Fixture", visibility: "list" }] });
+    if (url === resource + "/models") return response({ models: models ?? [{ slug: "gpt-fixture", display_name: "GPT Fixture", visibility: "list" }] });
     throw new Error("Unexpected fetch: " + url);
   };
   await ChatGPT.connect(null, new AbortController().signal);
@@ -150,6 +150,112 @@ function forceExpired(id) {
   data.accounts.find(a => a.id === id).tokens.expires = Date.now() - 1000;
   files.set("/profile/skink-chatgpt.json", JSON.stringify(data));
 }
+
+const listed = (slug, ...levels) => ({ slug, visibility: "list", supported_reasoning_levels: levels.map(effort => ({ effort })) });
+
+test("the account's visible choices survive sign-in and send only the selected effort with tools", async () => {
+  const models = [listed("fixture-astra", "high"), { ...listed("hidden"), visibility: "hide" },
+    { ...listed("no-tools"), supports_tools: false }, listed("fixture-mini", "medium", "low", "bogus", "low")];
+  const account = await freshAccount({ models });
+  const { choices, selected } = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(choices.map(({stop, model, effort}) => [stop, model, effort]), [
+    ["Quick", "fixture-mini", "low"], ["Everyday", "fixture-mini", "medium"], ["Deep", "fixture-astra", "high"],
+  ]);
+  assert.equal(selected, "Everyday");
+  const route = { provider: "ChatGPT", account: account.id, ...choices[0] };
+  const service = await ChatGPT.start(() => route);
+  const server = instances.at(-1);
+  const handle = server.handlers.get("/" + account.id + "/chat/completions");
+  const headers = { Host: "127.0.0.1:" + server.identity.primaryPort, Authorization: "Bearer " + service.gateway.key };
+  let sent;
+  ChatGPT.fetch = async (_, options) => { sent = JSON.parse(options.body); return response({}, 400); };
+  const payload = { messages: [{role:"user", content:"hi"}], reasoning:{effort:"high"}, tools:[{function:{name:"lookup"}}] };
+  await new Promise(finish => handle({ method: "POST", hasHeader: name => name in headers, getHeader: name => headers[name],
+    bodyInputStream: new TextEncoder().encode(JSON.stringify(payload)) },
+    { processAsync() {}, setHeader() {}, finish, bodyOutputStream: [] }));
+  assert.equal(sent.model, "fixture-mini");
+  assert.deepEqual(sent.reasoning, {effort:"low"});
+  assert.equal(sent.tools[0].name, "lookup");
+});
+
+test("a saved Deep choice prefers high without changing Quick or Everyday", async () => {
+  const account = await freshAccount({ models: [{ ...listed("fixture", "max", "medium", "xhigh", "low", "high"),
+    display_name: "GPT Fixture" }] });
+  // Only the stop name was saved by older builds, not its effort.
+  const profile = "/profile/skink-chatgpt.json";
+  const data = JSON.parse(files.get(profile));
+  data.accounts[0].stop = "Deep";
+  files.set(profile, JSON.stringify(data));
+  const { choices, selected, missing } = await ChatGPT.capabilities(account.id);
+  assert.equal(selected, "Deep");
+  assert.equal(missing, false);
+  assert.deepEqual(choices.map(c => [c.stop, c.model, c.name, c.effort]), [
+    ["Quick", "fixture", "GPT Fixture", "low"],
+    ["Everyday", "fixture", "GPT Fixture", "medium"],
+    ["Deep", "fixture", "GPT Fixture", "high"],
+  ]);
+});
+
+test("Deep prefers the strongest listed effort below high, then the lowest above it", async () => {
+  const { applyRoute } = await import("./services/responses.js");
+  const mini = listed("fixture-mini", "low", "medium");
+  const account = await freshAccount({ models: [mini] });
+  for (const [levels, expected] of [
+    [["none", "low", "medium", "xhigh", "max"], "medium"],
+    [["xhigh", "max"], "xhigh"],
+    [["max"], "max"],
+    [[], undefined],
+  ]) {
+    ChatGPT.fetch = async () => response({ models: [mini, listed("fixture-astra", ...levels)] });
+    const pick = await ChatGPT.chooseStop(account.id, "Deep");
+    const request = {};
+    applyRoute(request, pick);
+    assert.deepEqual(request, expected === undefined ? {model: "fixture-astra"} :
+      {model: "fixture-astra", reasoning: {effort: expected}});
+  }
+});
+
+test("a saved Deep choice is missing if it would now duplicate Everyday", async () => {
+  const account = await freshAccount({ models: [listed("fixture", "low", "medium", "high")] });
+  await ChatGPT.chooseStop(account.id, "Deep");
+  ChatGPT.fetch = async () => response({ models: [listed("fixture", "low", "medium", "xhigh")] });
+  const { choices, selected, missing } = await ChatGPT.capabilities(account.id, true);
+  assert.deepEqual(choices.map(c => c.stop), ["Quick", "Everyday"]);
+  assert.equal(selected, "Deep");
+  assert.equal(missing, true);
+});
+
+test("no invented effort on a restricted account; a removed choice isn't silently replaced", async () => {
+  const account = await freshAccount({ models: [listed("only")] });
+  const available = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(available.choices.map(c => [c.stop, c.model, c.effort]), [["Everyday", "only", undefined]]);
+  ChatGPT.fetch = async () => response({ models: [listed("only", "low", "medium", "high")] });
+  const pick = await ChatGPT.chooseStop(account.id, "Quick");
+  assert.equal(pick.effort, "low");
+  assert.equal((await ChatGPT.capabilities(account.id)).selected, "Quick");
+  ChatGPT.fetch = async () => response({ models: [listed("only", "medium")] });
+  await assert.rejects(ChatGPT.chooseStop(account.id, "Quick"));
+  assert.equal((await ChatGPT.capabilities(account.id, true)).missing, true);
+});
+
+test("another listed model is not evidence that it is stronger", async () => {
+  const account = await freshAccount({ models: [listed("gpt-6", "low", "medium", "high"), listed("gpt-5", "low", "medium")] });
+  const { choices } = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(choices.map(c => [c.model, c.effort]), [["gpt-6", "low"], ["gpt-6", "medium"], ["gpt-6", "high"]]);
+  const restricted = await freshAccount({ models: [listed("first"), listed("second")] });
+  assert.deepEqual((await ChatGPT.capabilities(restricted.id)).choices.map(c => c.stop), ["Everyday"]);
+});
+
+test("a pre-picker sign-in can still start with its saved model if the list is offline", async () => {
+  const account = await freshAccount();
+  const data = JSON.parse(files.get("/profile/skink-chatgpt.json"));
+  delete data.accounts[0].catalog;
+  files.set("/profile/skink-chatgpt.json", JSON.stringify(data));
+  ChatGPT.fetch = async () => { throw new Error("offline"); };
+  const { choices } = await ChatGPT.capabilities(account.id);
+  assert.deepEqual(choices.map(c => [c.stop, c.model, c.effort]), [["Everyday", "gpt-fixture", undefined]]);
+  await assert.rejects(ChatGPT.capabilities(account.id, true));
+});
 
 test("a fresh sign-in isn't refused", async () => {
   const account = await freshAccount();

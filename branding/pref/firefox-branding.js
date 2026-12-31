@@ -35,8 +35,12 @@ pref("skink.app.enabled", true);
 // (browser/components/BrowserContentHandler.sys.mjs, patches/skink.patch)
 // reads this to choose skink.xhtml (the old UI) or next/shell.xhtml.
 pref("skink.ui.next", true);
+// Let tasks run side by side. The local AI still takes one at a time.
+pref("skink.tasks.several", true);
 // Search notes are off outside the rendered checks.
 pref("skink.ui.siteGuides", false);
+// Skink can use a site's own search when the person names the site.
+pref("skink.ui.siteSearch", true);
 // Skink's updater (browser/actors/SkinkUpdate.sys.mjs). Every install follows
 // the newest published build. The feed only says where to look: an update must
 // carry Skink's own signature.
@@ -46,6 +50,10 @@ pref("skink.update.feed", "https://api.github.com/repos/samuelcole/skink-gecko/r
 // Firefox's address bar. Skink has no address bar: looking for the icon failed,
 // and the page never got its answer. This tells the page no.
 pref("permissions.desktop-notification.postPrompt.enabled", false);
+// Firefox's video player needs a tabbed window. Disable its controls and
+// shortcut, and the separate API a page can use to open the same player.
+pref("media.videocontrols.picture-in-picture.enabled", false);
+pref("dom.media-pip.enabled", false);
 // Another profile would start a second copy of Skink, and the agent allows one.
 pref("browser.profiles.enabled", false);
 pref("browser.shell.checkDefaultBrowser", false);
