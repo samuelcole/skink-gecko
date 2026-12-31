@@ -103,7 +103,8 @@ class AppChecks(unittest.TestCase):
             self.put(name, data)
         for name in HELPERS:
             self.put(name, b"exe").chmod(0o755)
-        self.info = {"CFBundleExecutable": "skink", "NSMicrophoneUsageDescription": "Dictation"}
+        self.info = {"CFBundleExecutable": "skink", "NSMicrophoneUsageDescription":
+                     "Skink uses the microphone for dictation when you turn it on. Sites can use it only if you allow them."}
         self.signed = []
         for target, value in {
             "VOICE": licenses.parent,
@@ -127,6 +128,8 @@ class AppChecks(unittest.TestCase):
             self.signed.append(args[-1].name)
             return Output()
         if name == "codesign" and "--entitlements" in args:
+            if "--xml" not in args:
+                return Output("[Dict]\n\t[Key] com.apple.security.device.audio-input\n\t[Value]\n\t\t[Bool] true\n")
             return Output('<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>')
         if name == "codesign":
             return Output(stderr="TeamIdentifier=EXAMPLE\nCodeDirectory flags=0x10000(runtime)\nAuthority=Developer ID Application: Test\n")
@@ -143,6 +146,11 @@ class AppChecks(unittest.TestCase):
         mac.verify_voice(self.app, self.info, False)
         self.put("p110/tokens.txt", b"wrong")
         with self.assertRaisesRegex(VoiceError, "SHA-256 mismatch"):
+            mac.verify_voice(self.app, self.info, False)
+
+    def test_microphone_prompt_discloses_dictation(self):
+        self.info["NSMicrophoneUsageDescription"] = "Only sites you allow can use the microphone."
+        with self.assertRaisesRegex(VoiceError, "dictation"):
             mac.verify_voice(self.app, self.info, False)
 
     def test_unexpected_or_missing_native_file(self):

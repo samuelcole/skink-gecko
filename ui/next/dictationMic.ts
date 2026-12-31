@@ -18,8 +18,9 @@ export async function openDictationMic(
   try {
     return await media.getUserMedia({ audio: preferred ? { ...audio, deviceId: { exact: preferred } } : audio });
   } catch (error) {
-    if (!preferred || !(error instanceof DOMException) ||
-        !["NotFoundError", "OverconstrainedError"].includes(error.name)) throw error;
+    // Firefox can return a MediaStreamError rather than a DOMException.
+    const name = (error as { name?: unknown } | null)?.name;
+    if (!preferred || (name !== "NotFoundError" && name !== "OverconstrainedError")) throw error;
     signal.throwIfAborted();
     return media.getUserMedia({ audio });
   }

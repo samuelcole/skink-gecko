@@ -131,7 +131,7 @@ test("a missing preferred mic falls back to the default, but denied permission d
       async getUserMedia(options) {
         const device = (options?.audio as MediaTrackConstraints).deviceId as { exact?: string } | undefined;
         attempts.push(device?.exact);
-        if (device) throw new DOMException("test", reason);
+        if (device) throw reason === "OverconstrainedError" ? { name: reason } : new DOMException("test", reason);
         return stream;
       },
     }, "headset", new AbortController().signal);

@@ -16,6 +16,7 @@ export function MicrophoneSelector({ source }: { source: LocalDictation }) {
   const [selected, select] = useState(() => source.preferredMic?.() ?? "");
   const [devices, setDevices] = useState<Microphone[]>([]);
   const [access, setAccess] = useState(false);
+  const [osAllows, setOsAllows] = useState(() => source.microphoneStatus?.() === "allowed");
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [level, setLevel] = useState(0);
@@ -30,6 +31,7 @@ export function MicrophoneSelector({ source }: { source: LocalDictation }) {
       const status = source.microphoneStatus?.() ?? "allowed";
       const all = await media.enumerateDevices();
       if (!available.current || read.current !== revision) return;
+      setOsAllows(status === "allowed");
       setDevices(microphoneChoices(all));
       setAccess(status === "allowed" && (probed.current || all.some(d => d.kind === "audioinput" && d.label)));
     } catch {
@@ -138,7 +140,7 @@ export function MicrophoneSelector({ source }: { source: LocalDictation }) {
       <div className="skink-setting">
         <div>
           <h3 id="skink-microphone-title">Microphone</h3>
-          <p>{access ? "Used for dictation on this Mac." : "Allow access to choose a microphone for dictation."}</p>
+          <p>{access || osAllows ? "Used for dictation on this Mac." : "Allow access to choose a microphone for dictation."}</p>
         </div>
         {access || phase === "starting" || phase === "testing" ? (
           <div className="skink-mic-actions">
@@ -160,7 +162,7 @@ export function MicrophoneSelector({ source }: { source: LocalDictation }) {
           </div>
         ) : (
           <button type="button" className="skink-plain" onClick={() => void start(false)} disabled={phase !== "idle"}>
-            {phase === "allowing" ? "Asking…" : "Allow access"}
+            {phase === "allowing" ? (osAllows ? "Opening…" : "Asking…") : (osAllows ? "Show microphones" : "Allow access")}
           </button>
         )}
       </div>

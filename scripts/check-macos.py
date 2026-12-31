@@ -141,8 +141,8 @@ def verify_voice(app, info, signed):
     root = app / "Contents/Resources/bin/parakeet"
     if root.is_symlink() or not root.is_dir():
         raise VoiceError("missing bundled parakeet directory")
-    if not str(info.get("NSMicrophoneUsageDescription", "")).strip():
-        raise VoiceError("missing NSMicrophoneUsageDescription in Info.plist")
+    if "uses the microphone for dictation" not in str(info.get("NSMicrophoneUsageDescription", "")):
+        raise VoiceError("NSMicrophoneUsageDescription in Info.plist must disclose Skink’s use for dictation")
     arch = tool("lipo", "-archs", app / "Contents/MacOS" / info["CFBundleExecutable"]).stdout.strip()
     if arch not in PINS["dylibSlices"]:
         raise VoiceError(f"unsupported app architecture: {arch!r}")
@@ -180,7 +180,7 @@ def verify_voice(app, info, signed):
             tool("codesign", "--verify", "--strict", root / name)
             if signature_team(root / name) != team:
                 raise VoiceError(f"signing team differs from the app for {name}")
-        entitlements = tool("codesign", "-d", "--entitlements", "-", app).stdout
+        entitlements = tool("codesign", "-d", "--entitlements", "-", "--xml", app).stdout
         if plistlib.loads(entitlements.encode()).get("com.apple.security.device.audio-input") is not True:
             raise VoiceError("signed app has no audio-input entitlement")
     print("ok   pinned Mac speech models and notices, helpers and bundled library links")
