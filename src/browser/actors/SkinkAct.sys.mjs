@@ -219,18 +219,51 @@ export function beside(el, hidden) {
 }
 
 // A unique name isn't enough when a page swaps in the next item without
-// changing the heading. Use the whole main section or body, or nothing.
-// Separate from beside(), whose short excerpt is for the model.
+// changing the heading. This identity stays in the browser. It is separate
+// from beside(), whose short text excerpt is for the model.
 export function completePressContext(el, name, hidden, cache) {
   let section = el;
   while (section && !section.matches("body,main,[role=main]")) section = section.parentElement;
   if (!section) return "";
-  if (!cache.has(section)) {
+  const read = () => {
+    const limit = 400;
     const words = clean(section.innerText);
-    cache.set(section, words.length < 400 && !conceal(words, hidden, hidden.all).includes("[private]") ? words : "");
-  }
-  const words = cache.get(section);
-  return sameWords(words, name) ? "" : words;
+    const usable = text => typeof text === "string" && text.length < limit && !conceal(text, hidden, hidden.all).includes("[private]");
+    if (!usable(words)) return null;
+    // Chrome's list includes closed roots, not just what .shadowRoot finds.
+    const roots = section.ownerDocument?.getConnectedShadowRoots?.() ?? [];
+    if (section.getRootNode?.()?.host || roots.some(root => section.contains(root.host))) return null;
+    const parts = [];
+    let size = words.length;
+    for (const node of section.querySelectorAll("img,input,select,textarea,canvas,video,iframe,frame")) {
+      const { localName: tag, type } = node;
+      if (tag === "canvas" || tag === "video" || tag === "frame" || tag === "iframe" || secretField(node)) return null;
+      let part;
+      if (tag === "img" || (tag === "input" && type === "image")) {
+        if (!inView(node)) continue;
+        const src = node.currentSrc || node.src;
+        if (!src || !usable(src) || !usable(node.alt)) return null;
+        part = ["image", src, node.alt];
+      } else {
+        if (type === "hidden" || type === "button" || type === "submit" || type === "reset") continue;
+        // File names don't identify the contents and can be private.
+        if (type === "file") return null;
+        const values = tag === "select" && node.multiple ? [...node.selectedOptions].map(option => option.value) : [node.value];
+        if (values.some(value => !usable(value) || cardNumber(value))) return null;
+        part = [tag, type ?? "", ...values];
+        if (type === "checkbox" || type === "radio") part.push(node.checked);
+      }
+      size += JSON.stringify(part).length;
+      if (size >= limit) return null;
+      parts.push(part);
+    }
+    const key = JSON.stringify([words, parts]);
+    return key.length < limit ? { words, extra: parts.length > 0, key } : null;
+  };
+  if (!cache.has(section)) cache.set(section, read());
+  const result = cache.get(section);
+  if (!result || (!result.extra && (!result.words || sameWords(result.words, name)))) return "";
+  return result.key;
 }
 
 // Only the opaque keys leave browser chrome, not the address or context.

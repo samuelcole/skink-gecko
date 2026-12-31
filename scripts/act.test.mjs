@@ -228,9 +228,10 @@ test("a unique button needs uncut, nonprivate context around it", () => {
   const context = (...kids) => {
     const root = tree({ body: true, kids: [...kids, { press: "Approve" }] });
     const [el] = root.querySelectorAll();
+    root.querySelectorAll = () => []; // no media or form fields
     return completePressContext(el, "Approve", hidden, new Map());
   };
-  assert.equal(context("Review", "Blue tent"), "Review Blue tent Approve");
+  assert.deepEqual(JSON.parse(context("Review", "Blue tent")), ["Review Blue tent Approve", []]);
   assert.notEqual(context("Review", "Blue tent"), context("Review", "Red tent"));
   assert.equal(context(), "");
   assert.equal(context("x".repeat(400)), "");
@@ -238,7 +239,53 @@ test("a unique button needs uncut, nonprivate context around it", () => {
   assert.equal(context("x".repeat(392)), ""); // 400 with the separating space and button
   // The packaged retry fixture puts its heading and button directly in body.
   const bell = tree({ body: true, kids: ["Bell", { press: "Ring the bell" }] });
-  assert.equal(completePressContext(bell.querySelectorAll()[0], "Ring the bell", hidden, new Map()), "Bell Ring the bell");
+  const [ring] = bell.querySelectorAll();
+  bell.querySelectorAll = () => [];
+  assert.deepEqual(JSON.parse(completePressContext(ring, "Ring the bell", hidden, new Map())), ["Bell Ring the bell", []]);
+});
+
+function reviewContext(elements, { shadow = false } = {}) {
+  const root = tree({ body: true, kids: ["Review", { press: "Approve" }] });
+  const [el] = root.querySelectorAll();
+  root.querySelectorAll = () => elements;
+  root.ownerDocument = { getConnectedShadowRoots: () => shadow ? [{ host: root }] : [] };
+  return completePressContext(el, "Approve", { values: new Set(), all: new Set() }, new Map());
+}
+
+function contextElement(localName, more = {}) {
+  return Object.defineProperties({ localName, checkVisibility: () => true, getAttribute: () => null }, Object.getOwnPropertyDescriptors(more));
+}
+
+test("the same button beside a different photo or alt text isn't a repeat", () => {
+  const photo = (currentSrc, alt = "A tent") => contextElement("img", { currentSrc, alt });
+  const first = reviewContext([photo("https://a.example/blue.png")]);
+  assert.ok(first);
+  assert.notEqual(first, reviewContext([photo("https://a.example/red.png")]));
+  assert.notEqual(first, reviewContext([photo("https://a.example/blue.png", "Another tent")]));
+  const unseen = { ...photo("https://a.example/red.png"), checkVisibility: () => false };
+  assert.equal(first, reviewContext([unseen, photo("https://a.example/blue.png")]));
+});
+
+test("changed field values or checked states distinguish the next item", () => {
+  const value = value => contextElement("input", { type: "text", value });
+  const first = reviewContext([value("Blue tent")]);
+  assert.ok(first);
+  assert.notEqual(first, reviewContext([value("Red tent")]));
+  const check = checked => contextElement("input", { type: "checkbox", value: "yes", checked });
+  assert.notEqual(reviewContext([check(true)]), reviewContext([check(false)]));
+});
+
+for (const [kind, element] of [
+  ["password", contextElement("input", { type: "password", get value() { throw Error("read a password"); } })],
+  ["card field", contextElement("input", { type: "text", getAttribute: () => "cc-number", get value() { throw Error("read a card field"); } })],
+  ["unmarked card number", contextElement("input", { type: "text", value: "4111 1111 1111 1111" })],
+  ...["canvas", "video", "frame", "iframe"].map(tag => [tag, contextElement(tag)]),
+]) {
+  test(`a context with ${kind} can't identify a repeat`, () => assert.equal(reviewContext([element]), ""));
+}
+
+test("a context with a shadow root can't identify a repeat", () => {
+  assert.equal(reviewContext([], { shadow: true }), "");
 });
 
 test("a repeat page key follows only the same address in the same task pane", () => {
