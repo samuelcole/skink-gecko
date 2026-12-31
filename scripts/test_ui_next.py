@@ -1996,7 +1996,7 @@ class UINext(unittest.TestCase):
             self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, name + ' video page')
             return str(m.execute_script(self.PAGE)['id'])
 
-        def pop(tab):
+        def pop(tab, *, check_menu=False):
             self.ui_in_pane(m, tab, "document.querySelector('video')?.play().catch(() => {});")
             self.wait(lambda: self.ui_in_pane(m, tab, '''
                 const v = document.querySelector('video');
@@ -2025,6 +2025,23 @@ class UINext(unittest.TestCase):
                 window.synthesizeMouseEvent('mousemove', r.x + x, r.y + y, {}, {});
             ''', script_args=point)
             time.sleep(0.5)  # Let Firefox's hover animation finish before pressing.
+            if check_menu:
+                with self.subTest('the pop-out menu cannot disable the only entry point'):
+                    m.execute_script('''
+                        const [x, y] = arguments;
+                        const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                        window.synthesizeMouseEvent('contextmenu', r.x + x, r.y + y, {button: 2}, {});
+                    ''', script_args=point)
+                    self.wait(lambda: m.execute_script('''
+                        return document.getElementById('pictureInPictureToggleContextMenu').state === 'open';
+                    '''), 'Firefox video pop-out menu')
+                    items = m.execute_script('''
+                        const menu = document.getElementById('pictureInPictureToggleContextMenu');
+                        const ids = [...menu.querySelectorAll('menuitem:not([hidden])')].map(item => item.id);
+                        menu.hidePopup();
+                        return ids;
+                    ''')
+                    self.assertEqual(items, ['context_MovePictureInPictureToggle'])
             m.execute_script('''
                 const [x, y] = arguments;
                 const r = window.skinkPaneHost.selected().getBoundingClientRect();
@@ -2039,7 +2056,7 @@ class UINext(unittest.TestCase):
             ''', sandbox='system'), 'video clones into the player')
 
         a = task('first')
-        pop(a)
+        pop(a, check_menu=True)
         self.assertEqual(windows(), 1)
         self.screenshot(m, 'video-source-with-pop-out')
         self.assertTrue(player(a, '''
@@ -2077,6 +2094,30 @@ class UINext(unittest.TestCase):
                 .querySelector('[data-testid=item-check]').click();
         ''')
         self.wait(lambda: windows() == 0, 'completing the second task closes its player')
+
+        with self.subTest('return to a completed task kept behind New task at 390 px'):
+            m.set_window_rect(width=390, height=800)
+            self.wait(lambda: any(row['state'] == 'done' and row['name'].endswith('?second') for row in self.rows(m)),
+                      'the completed task is still on the list')
+            m.execute_script('''
+                [...document.querySelectorAll('[data-testid=item] [data-testid=item-open]')]
+                    .find(button => button.textContent.endsWith('?second')).click();
+            ''')
+            self.wait(lambda: any(row['open'] and row['name'].endswith('?second') for row in self.rows(m)),
+                      'reading the completed task')
+            at = f'{url}?completed'
+            m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true});', script_args=[at])
+            self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, 'video opened in the completed task')
+            done = str(m.execute_script(self.PAGE)['id'])
+            pop(done)
+            self.new_task_key(m)
+            self.wait(lambda: windows() == 1 and str(m.execute_script(self.PAGE)['id']) != done,
+                      'the list is on show and the completed task’s video is still popped out')
+            player(done, "w.document.getElementById('unpip').click();")
+            self.wait(lambda: windows() == 0, 'the return button closed the player')
+            self.wait(lambda: str(m.execute_script(self.PAGE)['id']) == done,
+                      'return shows the completed task’s original browser')
+            self.screenshot(m, 'video-returned-to-completed-task-narrow')
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
