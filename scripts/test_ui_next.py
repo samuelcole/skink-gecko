@@ -10058,14 +10058,14 @@ class UINext(unittest.TestCase):
                 const next = outline.match(/"Next".*\\[ref=(e\\d+)\\]/);
                 if (!next) throw new Error(`look ${i} has no Next button: ${outline}`);
                 const ref = next[1];
-                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", {refs: [ref]});
                 const pressed = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
                 ({outline} = await actor.sendQuery("Skink:Outline", {}));
                 seen.push([pressed.ok, new RegExp(`\\\\b${i}\\\\b`).test(outline.replace(/\\[ref=e\\d+\\]/g, ""))]);
               }
               // A frame that goes while the look waits doesn't hold it up.
               const ref = outline.match(/"Shut".*\\[ref=(e\\d+)\\]/)[1];
-              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", {refs: [ref]});
               const before = outline.includes("inner");
               const {ok} = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
               const began = Date.now();

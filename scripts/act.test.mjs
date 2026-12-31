@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
-const { namedChoice, openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
+const { act, namedChoice, openList, alikeAs, beside, choice, choose, describe, emptyBeside, entryNamed, holds, listPrint, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
 const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
@@ -221,6 +221,35 @@ test("a label that's only a mark doesn't hide a list's name, and another name st
   // A picture has no text here, and a sign can mean something.
   for (const other of ["", "€"]) assert.equal(await reason("Country", other), "private", other);
   assert.equal(await reason("Country", label(" *", {})), "private", "a picture beside the mark");
+});
+
+test("two lists with one name are left to the person, wherever the other one is", () => {
+  const reason = (other, inShadow = false) => {
+    const named = called => live(listOf(["Peru"], ["Portugal"]), { called, nodeType: 1, labels: [], closest: () => null, matches: () => false, querySelector: () => null, form: null, hasAttribute: () => false });
+    const list = named("Country"), more = other === undefined ? [] : [named(other)];
+    const root = lists => ({ querySelectorAll: what => what === "select" ? lists : [], getElementById: () => null });
+    const page = { ...root(inShadow ? [list] : [list, ...more]), getConnectedShadowRoots: () => inShadow ? [root(more)] : [], defaultView: list.ownerDocument.defaultView };
+    for (const one of [list, ...more]) Object.assign(one, { ownerDocument: page, getRootNode: () => page });
+    return namedChoice(list, "Portugal", nothingPrivate, { getAccessibleFor: one => ({ name: one.called }) }, "Country").reason;
+  };
+  assert.equal(reason(), undefined);
+  assert.equal(reason("City"), undefined);
+  for (const inShadow of [false, true]) assert.equal(reason("Country", inShadow), "unusual");
+  assert.equal(reason("Country *"), "unusual", "a required mark doesn't tell them apart");
+});
+
+test("a step isn't done on anything that has left the page it was asked about", async () => {
+  const touched = [];
+  const page = { defaultView: {} };
+  const list = more => ({ isConnected: true, ownerDocument: page, scrollIntoView() { touched.push("scrolled"); throw new Error("went on"); }, ...more });
+  for (const step of [{ do: "choose", option: "Portugal" }, { do: "click" }]) {
+    for (const el of [undefined, list({ isConnected: false }), list({ ownerDocument: { defaultView: page.defaultView } })]) {
+      assert.deepEqual(await act(el, step, { document: page, approved: true }), { ok: false, reason: "stale" });
+    }
+    assert.deepEqual(touched, []);
+  }
+  // The same thing where it was does go on.
+  await assert.rejects(act(list(), { do: "click" }, { document: page, approved: true }), /went on/);
 });
 
 test("a list whose names are all private isn't called empty", () => {
