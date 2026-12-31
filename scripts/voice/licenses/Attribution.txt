@@ -1,0 +1,30 @@
+Mac speech files distributed with Skink Gecko
+
+Parakeet TDT-CTC 110M PnC (English), by the NVIDIA NeMo and Suno.ai teams
+Model: https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+License: Creative Commons Attribution 4.0 International (CC-BY-4.0.txt)
+https://creativecommons.org/licenses/by/4.0/
+The sherpa-onnx project exported the transducer to ONNX and quantized it to
+INT8 (en-36000 export). Skink redistributes those files unchanged.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+The exact archive and file digests are in scripts/voice/pins.json.
+
+sherpa-onnx v1.13.8 (Apache 2.0)
+https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8
+ONNX Runtime v1.28.2 (MIT; see also ONNX-Runtime-ThirdPartyNotices.txt)
+https://github.com/microsoft/onnxruntime/tree/v1.28.2
+macOS Universal 2 build: https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2
+Skink takes the matching architecture from the sherpa-onnx and ONNX Runtime
+Universal 2 libraries and signs it. Source is unchanged.
+
+The following license and attribution files accompany the sherpa-onnx C API
+library; versions follow the pins in sherpa-onnx v1.13.8:
+- Kaldi-Native-Fbank: https://github.com/csukuangfj/kaldi-native-fbank/tree/v1.22.3
+- Kaldi-Decoder: https://github.com/k2-fsa/kaldi-decoder/tree/v0.3.0
+- OpenFst: https://github.com/csukuangfj/openfst/tree/v1.8.5-2026-07-09
+  The full Apache 2.0 license is also in Sherpa-ONNX.txt.
+- Simple-SentencePiece: https://github.com/pkufool/simple-sentencepiece/tree/v0.7
+- Nlohmann-JSON: https://github.com/nlohmann/json/tree/v3.12.0
+- HClust-CPP: https://github.com/csukuangfj/hclust-cpp/tree/2026-02-25
+
+Skink does not include the TTS libraries, upstream example programs or test audio.

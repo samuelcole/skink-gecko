@@ -556,7 +556,7 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 ## Limits
 
 - In the old UI, memory starts off; in the new one it's always on. Signed releases include a digest for a separately signed and notarized Skink-Memory.zip (on Linux and Windows, an unsigned Skink-Memory-<system>-x86_64.tar.gz, whose digest comes from the equally unsigned package, so both are only as trustworthy as the release page they're downloaded from). Skink downloads that release’s archive when memory is first on, checks its SHA-256 before unpacking and uses the included embedding model offline. Unsigned development builds have no published download. Earlier downloaded runtimes stay in the profile after an upgrade.
-- Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control supports local dictation in opt-in builds. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
+- Dictation sends recordings to OpenAI, Groq or ElevenLabs. The separate Voice commands control uses local English recognition on Mac. Live voice uses the OpenAI dictation key for a separate conversation. Chat history, transcripts and agent tools are unavailable in that conversation. The tests use fake audio, a local WebRTC peer and a failed offer followed by a retry.
 - The app updates itself on a Mac only. On Linux, a new build is a new `.deb`; on Windows, a new installer.
 - Protected video (Widevine DRM) doesn't play: that needs a license from Google.
 - Passkeys work with security keys and phones (QR code), but not iCloud Keychain or Touch ID. Those need an entitlement that Apple grants per app.
@@ -565,13 +565,17 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 
 ### Dictation in the new window on macOS
 
-In a Mac build that includes the local speech files, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop and finish adding words. Hiding the conversation, switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
+On a Mac, press the microphone in the writing box and wait for **Listening**. Dictation understands English. Your words appear in the box, where you can edit them. Say “submit” on its own to send the draft the same way as pressing Send. Press the microphone again to stop and finish adding words. Hiding the conversation, switching tasks or closing the box stops listening and discards any words still on their way from the recognizer.
 
 Speech is recognized on this Mac. No recording is saved or sent to your AI. When you send the text, it goes to the AI you’ve chosen for the task, just like typed words.
 
-### Optional local voice commands in the old window on macOS
+### Mac speech files
 
-For a local GGUF chat, set SKINK_PARAKEET_MODEL to the Parakeet TDT 110M int8 directory (encoder, decoder and joiner .int8.onnx files plus tokens.txt), SHERPA_ONNX_INCLUDE to the directory containing sherpa-onnx/c-api/c-api.h, and SHERPA_ONNX_LIB to the directory containing libsherpa-onnx-c-api.dylib and libonnxruntime.dylib before running scripts/build.sh. These inputs must be installed locally. Without them the normal build omits dictation.
+Mac builds include the English Parakeet model and runtime. There is no first-use speech download. Before building from source, place the two archives named in [`scripts/voice/pins.json`](scripts/voice/pins.json) under `~/Code/skink-gecko-builds/voice-assets/` (or set `SKINK_VOICE_CACHE`): Parakeet in `model/`, and the sherpa-onnx 1.13.8 macOS universal2 shared no-TTS archive in `runtime-1.13.8/`. Keep their upstream filenames; do not unpack them. `scripts/build-voice.sh --prepare` verifies and stages the exact files into the shared cache. Both `scripts/build.sh` and `scripts/build.sh --faster` use that cache and stop if the required inputs are missing or invalid. Linux and Windows builds do not include these files.
+
+### Local voice commands in the old window on macOS
+
+Use Voice commands in a local GGUF chat.
 
 Start listening to submit completed utterances in order to an idle chat with an empty composer. If the microphone sends only silence at startup, check the selected input device and wait for “Listening on this Mac”. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
 
@@ -587,7 +591,7 @@ For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute p
 
 ### Meeting notes on macOS
 
-The optional Parakeet build adds Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
+The old Mac window shows Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
 
 Parakeet transcribes short chunks separately for each source. The local model summarizes the text without browser tools. Check the notes against the transcript, especially around overlapping speech and chunk boundaries. Skink keeps the meeting in the window only. Clear meeting, starting again, switching providers or closing the window discards it. No Electron settings are imported.
 

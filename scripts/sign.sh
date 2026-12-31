@@ -22,6 +22,8 @@ else
   scripts/slot.sh tool -- "${sign[@]}"
 fi
 codesign --verify --strict "$app/Contents/Resources/bin/skink-agent"
+# Reject missing or incorrectly signed speech code before sending anything to notarization.
+python3 scripts/check-macos.py --signed "$app"
 ditto -c -k --keepParent "$app" dist/notarize.zip
 xcrun notarytool submit dist/notarize.zip --key "$SKINK_NOTARY_KEY" --key-id "$SKINK_NOTARY_KEY_ID" --issuer "$SKINK_NOTARY_ISSUER" --wait --timeout 1h
 rm dist/notarize.zip

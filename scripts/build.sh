@@ -28,7 +28,11 @@ if [ "$(uname)" = Darwin ] && [ -z "${SKINK_FIREFOX_DIR:-}${SKINK_BUILD_LOCKED:-
   SKINK_BUILD_LOCKED=1 exec lockf -k .agent-build/build.lock "$PWD/scripts/build.sh" "$@"
 fi
 
-# Check the pin before touching a Firefox tree or copying a packaged app.
+# Validate and stage the pinned local inputs before using a build slot or
+# copying a packaged app. Don't silently make a Mac build without voice.
+if [ "$(uname)" = Darwin ]; then scripts/build-voice.sh --prepare; fi
+
+# Check the agent pin before touching a Firefox tree or copying a packaged app.
 # Windows builds the agent separately from a Visual Studio developer prompt.
 case "$(uname)" in
   MINGW* | MSYS*) ;;
@@ -66,9 +70,7 @@ elif [ -n "$faster" ] && [ "$(uname)" = Darwin ] && take_base; then
   rm -rf dist && mkdir dist
   mv "$stage/Skink Gecko.app" dist/
   scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin" --shared
-  if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
-    scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
-  fi
+  scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
   echo "dist/Skink Gecko.app"
   exit
 else
@@ -137,7 +139,5 @@ if [ -n "${SKINK_SLOT:-}" ] && [ -s "$SKINK_SLOT/base-key" ]; then
   python3 scripts/overlay.py save "$(cat "$SKINK_SLOT/base-key")" "dist/Skink Gecko.app" "$ff" || true
 fi
 scripts/build-agent.sh "dist/Skink Gecko.app/Contents/Resources/bin"
-if [[ -n "${SKINK_PARAKEET_MODEL:-}" ]]; then
-  scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
-fi
+scripts/build-voice.sh "dist/Skink Gecko.app/Contents/Resources/bin"
 echo "dist/Skink Gecko.app"
