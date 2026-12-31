@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { createDictation, dictationEdit, type DictationState } from "./dictation.ts";
 import { captureDictationMic, openDictationMic } from "./dictationMic.ts";
 
@@ -29,6 +30,19 @@ function fixture({ waitForMic = false } = {}) {
   return { recorder, states, jobs, heard, canSubmit, feed: (value: number, ms: number) => feed(block(value, ms)),
     noSignal: (waiting: boolean) => noSignal(waiting), release: () => release(), closes: () => closes };
 }
+
+test("recognizer timeouts from another global have a distinct message", async () => {
+  const timeout = runInNewContext('Object.assign(new Error("timed out"), { name: "TimeoutError" })');
+  const states: DictationState[] = [];
+  const recorder = createDictation({
+    async capture() { return assert.fail("no mic after failed startup"); },
+    async open() { throw timeout; },
+    onState: state => states.push(state),
+    onWords: () => {},
+  });
+  await recorder.start();
+  assert.deepEqual(states.at(-1), { status: "failed", reason: "timeout" });
+});
 
 test("dictation appends to the live draft, with a separate exact submit command", () => {
   assert.deepEqual(dictationEdit("  typed meanwhile  ", " more words "), { append: "typed meanwhile more words" });

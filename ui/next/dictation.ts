@@ -34,7 +34,8 @@ function power(block: Float32Array): number {
   for (const sample of block) sum += sample * sample;
   return sum / block.length;
 }
-const timedOut = (error: unknown) => error instanceof Error && error.name === "TimeoutError";
+// The recognizer's Error belongs to a Gecko system module, not this window.
+const timedOut = (error: unknown) => typeof error === "object" && error !== null && "name" in error && error.name === "TimeoutError";
 
 type Frame = { pcm: Float32Array; power: number };
 

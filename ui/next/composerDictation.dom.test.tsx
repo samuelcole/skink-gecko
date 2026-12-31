@@ -17,7 +17,7 @@ async function fixture(t: TestContext) {
   const doc = window.document as Document;
   // React DOM was loaded before the fake window and uses its input polyfill.
   Object.assign(window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
-  let stopped = 0, mode: MessagePort["onmessage"] = null;
+  let stopped = 0, submits = 0, mode: MessagePort["onmessage"] = null;
   let recognized: (words: string) => void = () => assert.fail("no audio");
   class Node {
     connect(node: Node) { return node; }
@@ -48,7 +48,7 @@ async function fixture(t: TestContext) {
   function Composer({ visible }: { visible: boolean }) {
     const [draft, replace] = useState("typed");
     return <form><textarea id="draft" value={draft} readOnly />
-      <ComposerDictation source={source} visible={visible} draft={draft} replace={replace} submit={() => {}}
+      <ComposerDictation source={source} visible={visible} draft={draft} replace={replace} submit={() => { submits++; }}
         input={() => doc.querySelector<HTMLTextAreaElement>("#draft")} />
     </form>;
   }
@@ -76,7 +76,7 @@ async function fixture(t: TestContext) {
     mode?.call({} as MessagePort, new window.MessageEvent("message", { data: new Float32Array(12800) }));
     await turn();
   }
-  return { doc, render, button, draft, phrase, stopped: () => stopped,
+  return { doc, render, button, draft, phrase, stopped: () => stopped, submits: () => submits,
     words: async (text: string) => { recognized(text); await turn(); } };
 }
 
@@ -89,6 +89,21 @@ test("hiding the chat removes the mic button, releases capture, and ignores a la
   await f.words("late words");
   assert.equal(f.draft.value, "typed");
   await f.render(true);
+  assert.equal(f.doc.querySelector("[data-testid=dictate]")?.getAttribute("aria-pressed"), "false");
+});
+
+test("DOM fullscreen stops dictation even while the conversation is open", async t => {
+  const f = await fixture(t);
+  await f.phrase();
+  const late = f.words("submit"); // queues a result ahead of the attribute observer
+  f.doc.documentElement.setAttribute("inDOMFullscreen", "true");
+  await late;
+  assert.equal(f.stopped(), 1);
+  assert.equal(f.doc.querySelector("[data-testid=dictate]"), null);
+  assert.equal(f.submits(), 0);
+  assert.equal(f.draft.value, "typed");
+  f.doc.documentElement.removeAttribute("inDOMFullscreen");
+  await turn();
   assert.equal(f.doc.querySelector("[data-testid=dictate]")?.getAttribute("aria-pressed"), "false");
 });
 
