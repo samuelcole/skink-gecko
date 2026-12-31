@@ -608,7 +608,8 @@ const PRELUDE = `(ask, url, title) => {
   own("fetch", async (address, options) => {
     const got = await call("fetch", { url: "" + address, method: upper("" + (options?.method ?? "GET")), body: options?.body != null });
     const read = found(got.id);
-    return freeze({ ...got, ...read, json: async () => parse(await read.text()) });
+    const html = () => freeze({ all: read.all, text: () => call("htmlText", { id: got.id }) });
+    return freeze({ ...got, ...read, html, json: async () => parse(await read.text()) });
   });
 }`;
 
@@ -798,6 +799,16 @@ export function giveReading(win, box, global, refuse) {
     return short(from.live ? conceal(document.body?.innerText ?? "", hidden) : conceal(from.text, hidden, undefined, true));
   }
 
+  function htmlText({ id }) {
+    // Only fetched responses have an HTML view. The JSON request is untrusted.
+    if (id === 0) throw new Error("There's no such fetched page.");
+    const until = ChromeUtils.now() + MAX_READ_MS;
+    const from = wanted(id, true);
+    const words = short(conceal(from.document.body?.textContent ?? "", secrets()));
+    if (ChromeUtils.now() > until) throw new Error("That took too long to read. Ask for less.");
+    return words;
+  }
+
   // A page that starts to go elsewhere ends what it was getting, before it's
   // gone. That isn't the tool's fault: wait for the page to go, which ends the run.
   async function leaving() {
@@ -860,7 +871,7 @@ export function giveReading(win, box, global, refuse) {
       reading += ChromeUtils.now() - began;
     }
   };
-  const answers = { __proto__: null, all: timed(all), text: timed(text), fetch: get };
+  const answers = { __proto__: null, all: timed(all), text: timed(text), htmlText: timed(htmlText), fetch: get };
   const answer = async (op, arg) => {
     try {
       return JSON.stringify({ value: await answers[op](JSON.parse(arg)) });

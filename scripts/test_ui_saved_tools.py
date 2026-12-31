@@ -84,6 +84,16 @@ class Sites(site_files.Sites):
                                "<iframe src=/leak4></iframe><p class=name>" + self.headers.get("cookie", "nobody") + "</p><a href=next>Next</a>"
                                '<form><input type=password name=key value="served-secret"><input name=city value="Lund"><input name=paid value="4111 1111 1111 1111"></form>'
                                '<my-box><template shadowrootmode=open><input type=password value="inner-secret"></template></my-box><i title="served-secret"></i>', "text/html")
+        if self.path == "/books/article":
+            return self.answer(200, "<!doctype html><base href=https://away.example/><title>Fixture</title>"
+                               "<main><p>Ada studied mathematics.<a href=next>Next</a></p></main>"
+                               "<img src=/html-leak-image><iframe src=/html-leak-frame></iframe>"
+                               "<script src=/html-leak-script></script><link rel=stylesheet href=/html-leak-style>"
+                               "<script>fetch('/html-leak-executed')</script>"
+                               "<input type=password value=fetched-private-password><p>fetched-private-password</p>"
+                               "<textarea autocomplete=cc-number>4111 1111 1111 1111</textarea>"
+                               "<template><input type=password value=fetched-template-secret></template>"
+                               "<aside>fetched-template-secret</aside>", "text/html")
         if self.path.startswith("/show-redirect/"):
             kind = self.path.rsplit("/", 1)[-1]
             target = {"near": "/show-target", "subdomain": "https://sub.plain.example/show-forbidden",
@@ -566,6 +576,31 @@ class UISavedTools(site_files.UISiteFiles):
         self.wait(lambda: "Opened plain.example" in m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''"),
                   "the private page to open", timeout=30)
         self.assertNotIn('"got"', self.said(m))
+
+    def test_fetched_html_reader_reads_text_without_loading_anything(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        got = self.run_tool(m, """
+            const response = await fetch('/books/article');
+            const doc = response.html();
+            return { plain: await doc.text(), source: await response.text(),
+                     links: await doc.all('main a'), fields: await doc.all('input, textarea'),
+                     apis: [typeof DOMParser, typeof document, typeof doc.querySelector] };
+        """, reads=True)
+        self.assertIn("text", got, got)
+        result = json.loads(got["text"])
+        self.assertIn("Ada studied mathematics.", result["plain"])
+        self.assertNotIn("<main>", result["plain"])
+        self.assertIn("<main>", result["source"])
+        self.assertEqual([(link["text"], link["href"]) for link in result["links"]],
+                         [("Next", "https://plain.example/books/next")])
+        self.assertTrue(all(not el.get("value") for el in result["fields"]))
+        for private in ("fetched-private-password", "fetched-template-secret", "4111 1111 1111 1111"):
+            self.assertNotIn(private, got["text"])
+        self.assertEqual(result["apis"], ["undefined"] * 3)
+        time.sleep(0.5)
+        self.assertIn("GET plain.example/books/article", Sites.got)
+        self.assertFalse(any("/html-leak-" in request for request in Sites.got), Sites.got)
 
     def test_one_that_only_reads_sends_nothing(self):
         m = self.start()
