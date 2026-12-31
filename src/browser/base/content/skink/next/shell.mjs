@@ -19,7 +19,7 @@
 import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
-import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
+import { installMenu } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
 
@@ -110,7 +110,7 @@ const notices = createNotices({
 // sign-in.
 const signInOf = b => (b?.skinkHeld?.signIn ? b.skinkHeld : null);
 const taskOf = openWindowInfo => openWindowInfo?.parent?.top?.embedderElement?.skinkTask ?? null;
-const menu = installMenu();
+const menu = installMenu({ canNavigate, navigate: navigateHistory });
 
 // Attributes Firefox's tabs carry, so Firefox's own page features (actor
 // matching by messageManagerGroups, process selection, the default
@@ -220,6 +220,10 @@ function discard(b) {
   prompts.remove([...prompts.getNotificationsForBrowser(b)], true);
   if (b.browsingContext) closedPanes.set(b.browsingContext, b);
   b.remove();
+  for (const other of panes.children) {
+    if (other.skinkPopupBack === b) other.skinkPopupBack = null;
+    if (other.skinkPopupForward?.browser === b) other.skinkPopupForward = null;
+  }
 }
 
 // window.open and target=_blank: open a pane in this window, never a
@@ -235,7 +239,7 @@ window.browserDOMWindow = {
     const b = create({ task: taskOf(openWindowInfo), signIn: signInOf(opener) });
     SkinkAgent.localAddresses.popup(b, opener, openWindowInfo);
     b.fixupAndLoadURIString(uri.spec, { triggeringPrincipal });
-    show(b);
+    showPopup(b);
     return b.browsingContext;
   },
   createContentWindow(uri, openWindowInfo, where, flags, triggeringPrincipal) {
@@ -254,7 +258,7 @@ window.browserDOMWindow = {
       task: params.openerBrowser?.skinkTask ?? taskOf(params.openWindowInfo), signIn: signInOf(opener) });
     SkinkAgent.localAddresses.popup(b, opener, params.openWindowInfo);
     if (where != Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND) {
-      show(b);
+      showPopup(b);
     } else {
       render();
     }
@@ -387,12 +391,16 @@ function landed(b, uri) {
 // waits there until that task is viewed. So does one behind a sign-in, until
 // that's closed: the person may be typing a password, and the keyboard would go
 // to the new page. Beside the list, only the person opens pages.
-function show(browser) {
+function show(browser, { pauseCovered = false } = {}) {
   if (browser.skinkTask !== null && !signInOf(browser) && signInOf(front.get(browser.skinkTask))) return render();
   // Switching tasks leaves an approved step alone. Covering its page with
   // another page in the same task (for example a popup) still stops it.
   const previous = front.get(browser.skinkTask);
   if (previous && previous !== browser) {
+    if (pauseCovered) {
+      // An interruption reaches embedded frames too, and doesn't resume on return.
+      previous.browsingContext?.mediaController?.pause("system-permanent");
+    }
     try {
       previous.browsingContext?.currentWindowGlobal?.getActor("SkinkPage").sendAsyncMessage("Skink:ActStop", {});
     } catch {
@@ -415,6 +423,17 @@ function show(browser) {
   }
   render();
   if (here && typing && !browser.skinkCovered) browser.focus();
+}
+
+// A foreground popup is one step from the page it covers. Leave Gecko's opener
+// relationship alone. Dedicated sign-in panes still have their own close flow.
+function showPopup(browser) {
+  const previous = front.get(browser.skinkTask);
+  if (!signInOf(browser) && !signInOf(previous) && previous && previous !== browser) {
+    browser.skinkPopupBack = previous;
+    previous.skinkPopupForward = null;
+  }
+  show(browser, { pauseCovered: !!browser.skinkPopupBack });
 }
 
 // Whether the keyboard is in this page or its find bar, so it goes on to the
@@ -467,7 +486,7 @@ const host = {
   },
   list: () => [...panes.children].map(b => ({ tab: String(b.browserId), url: b.currentURI?.spec, title: b.contentTitle })),
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
-  canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBackIgnoringUserInteraction,
+  canGoBack: () => canNavigate(false),
   goBack: () => navigateHistory(false),
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
@@ -698,10 +717,11 @@ const host = {
       b.skinkChat = null;
     }
     const typing = shown === b && typingIn(b);
+    const back = sameTaskPane(b, b.skinkPopupBack);
     discard(b);
     const wasFront = front.get(b.skinkTask) === b;
     if (wasFront) {
-      const next = lastOf(b.skinkTask);
+      const next = back ?? lastOf(b.skinkTask);
       if (next) front.set(b.skinkTask, next);
       else front.delete(b.skinkTask);
     }
@@ -721,8 +741,68 @@ const host = {
 };
 window.skinkPaneHost = host;
 
-function navigateHistory(forward) {
-  if (shown && !shown.skinkCovered && !signInOf(shown)) moveInHistory(shown, forward);
+function sameTaskPane(browser, other) {
+  return other?.isConnected && other.skinkTask === browser.skinkTask ? other : null;
+}
+
+function popupStep(browser, forward) {
+  if (!forward) return sameTaskPane(browser, browser.skinkPopupBack);
+  const next = browser.skinkPopupForward;
+  return next && next.index === browser.browsingContext?.sessionHistory?.index
+    ? sameTaskPane(browser, next.browser) : null;
+}
+
+// Forward can return to the popup from this history entry, unless a new
+// navigation forks history. Don't close that live window behind the site's back.
+function rememberPopup(opener, popup) {
+  const history = opener.browsingContext?.sessionHistory;
+  if (!history) return;
+  if (!opener.skinkPopupHistory) {
+    opener.skinkPopupHistory = {
+      QueryInterface: ChromeUtils.generateQI(["nsISHistoryListener", "nsISupportsWeakReference"]),
+      OnHistoryNewEntry() { opener.skinkPopupForward = null; },
+      OnHistoryReload() { return true; },
+      OnHistoryGotoIndex() {},
+      OnHistoryPurge() { opener.skinkPopupForward = null; },
+      OnHistoryTruncate() {},
+      OnHistoryReplaceEntry() { opener.skinkPopupForward = null; },
+      OnDocumentViewerEvicted() {},
+      OnHistoryCommit() {},
+      OnEntryUpdated() {},
+    };
+    history.addSHistoryListener(opener.skinkPopupHistory);
+  }
+  opener.skinkPopupForward = { browser: popup, index: history.index };
+}
+
+// These controls are for the page on show. A stale context menu must not
+// navigate a hidden page or one from another task.
+function canNavigate(forward, browser = shown) {
+  return !!browser && browser === shown && !browser.skinkCovered && !signInOf(browser)
+    && (nativeHistory(browser, forward) || !!popupStep(browser, forward));
+}
+
+function nativeHistory(browser, forward) {
+  return forward ? browser.canGoForward : browser.canGoBackIgnoringUserInteraction;
+}
+
+function navigateHistory(forward, browser = shown) {
+  if (!canNavigate(forward, browser)) return;
+  const direction = forward ? "forward" : "back";
+  // Walk native Back entries first. At the opener entry, Forward returns to
+  // the live popup instead of loading an older native Forward entry.
+  const other = forward || !nativeHistory(browser, false) ? popupStep(browser, forward) : null;
+  if (other) {
+    if (!forward) rememberPopup(other, browser);
+    SkinkAgent.userInput(other, direction);
+    show(other, { pauseCovered: true });
+    return;
+  }
+  // The person may never have clicked a page Skink opened. Walk one entry anyway.
+  SkinkAgent.userInput(browser, direction);
+  SkinkAgent.localAddresses.moving(browser);
+  if (forward) browser.goForward(false);
+  else browser.goBack(false);
 }
 
 // Like Find, leave the shortcut to the page first (e.g. indent in an editor).
@@ -760,6 +840,11 @@ window.addEventListener("oop-browser-crashed", e => {
     old.skinkChat = null;
   }
   panes.insertBefore(fresh, old);
+  fresh.skinkPopupBack = old.skinkPopupBack;
+  for (const b of panes.children) {
+    if (b.skinkPopupBack === old) b.skinkPopupBack = fresh;
+    if (b.skinkPopupForward?.browser === old) b.skinkPopupForward.browser = fresh;
+  }
   const wasShown = shown === old;
   if (front.get(old.skinkTask) === old) front.set(old.skinkTask, fresh);
   if (aside.get(old.skinkTask) === old) aside.set(old.skinkTask, fresh);
