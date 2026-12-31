@@ -909,6 +909,7 @@ export function connect(window) {
     let selectionObserver = null;
     const pane = {
       task,
+      pressPages: new Map(),
       // shell.mjs replaces the browser after a crash, so watch whichever is current.
       get browser() {
         return paneBrowser;
@@ -1143,6 +1144,20 @@ export function connect(window) {
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
 
+  // For repeat wording only. The exact address (including query and fragment)
+  // stays here, scoped to this task's pane, and never travels with the key.
+  // A new document at the same address can get the same key after reload.
+  function pressPage(pane, { uri, global }) {
+    if (!pane || uri.spec.length > 2048) return undefined;
+    const address = `${global.documentPrincipal.origin}\n${uri.spec}`;
+    const pages = pane.pressPages;
+    const key = pages.get(address) ?? Services.uuid.generateUUID().toString().slice(1, -1);
+    pages.delete(address);
+    if (pages.size >= 32) pages.delete(pages.keys().next().value);
+    pages.set(address, key);
+    return key;
+  }
+
   // A popup can belong to the same task without owning its references.
   // Never substitute the selected browser for the one the task read.
   function visibleDocument(browser) {
@@ -1172,16 +1187,18 @@ export function connect(window) {
       return { text: "No page is open beside the chat.", isError: true };
     }
     const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
-    if (!found || page()?.global !== shown.global) {
+    const now = page();
+    if (!found || now?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    const key = now.uri.equals(shown.uri) ? pressPage(panes.get(session), shown) : undefined;
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
   }
 
   // One step, already decided by the agent for the document and the target it
   // names in `order`. Anything else about either, and nothing is done.
   async function actOnPage(session, { actions }, order, signal) {
-    const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
+    const result = (ok, reason, key) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok, pressPage: key } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
     const turn = turns.get(session);
@@ -1207,6 +1224,7 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
+    const key = actions[0]?.do === "click" && expect?.role === "button" ? pressPage(pane, shown) : undefined;
     pane.actingAside = !!aside;
     let done;
     try {
@@ -1219,7 +1237,7 @@ export function connect(window) {
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
-    return result(done.ok === true, done.reason);
+    return result(done.ok === true, done.reason, key);
   }
 
   // A cue belongs to one document, not to whatever happens to have the same

@@ -17,6 +17,8 @@ export interface AskedStep {
   text: string;
   key: string;
   role: string;
+  /** The agent confirmed an earlier press on this same button in this task. */
+  repeat: boolean;
   name: string;
   under: string;
   /** How many have its name, which one it is, and the words in its row if
@@ -69,6 +71,7 @@ function readStep(value: unknown): AskedStep | null {
     text: act === "type" ? (step.text as string) : "",
     key: act === "press" ? plain(step.key) : "",
     role: plain(page.role),
+    repeat: act === "click" && page.role === "button" && !!plain(page.name) && step.repeat === true,
     name: plain(page.name),
     under: plain(page.under),
     alike: count(page.alike),
@@ -167,8 +170,13 @@ const keyName = (key: string) => KEYS[key] ?? key;
  * from the next. */
 const under = (step: AskedStep): Part[] => (step.under && !step.near ? ["under ", { quote: step.under }] : []);
 
+const repeatedButton = (step: AskedStep): Part[] => [
+  { quote: step.name }, ...(step.near ? [" for ", { quote: step.near }] : under(step).length ? [" ", ...under(step)] : []),
+];
+
 /** One step on its own, as a sentence. */
 export function sentence({ site, steps: [step] }: PageAsk): Part[] {
+  if (step.repeat) return ["Skink already pressed ", ...repeatedButton(step), ". Press it again?"];
   const doing: Part[] =
     step.act === "type"
       ? ["type ", { quote: step.text }, " in ", ...thing(step)]
@@ -196,6 +204,7 @@ export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do 
 
 /** A step's line in a list, and the quieter line that says where it is. */
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
+  if (step.repeat) return { what: ["Press ", ...repeatedButton(step), " again. Skink already pressed it."], where: [] };
   if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
   const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
   return { what: step.act === "type" ? ["Type ", { quote: step.text, own: true }] : [`Press ${keyName(step.key)}`], where };

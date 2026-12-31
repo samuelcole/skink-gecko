@@ -18564,7 +18564,7 @@ sys.exit(proc.wait())
         self.assertEqual(rung(), 0)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: rung() == 1 and self.held(m, "function_call_output"), "the press, and ChatGPT to go on", timeout=30)
-        # What cut it off in release 5. Now it takes a failure at ChatGPT.
+        # The gateway fails after the page has already taken the press.
         self.memory_ready(m)
         time.sleep(1)
         if not self.held(m, "function_call_output")[0]["aborted"]:
@@ -18577,6 +18577,9 @@ sys.exit(proc.wait())
         self.screenshot(m, f"{self._testMethodName}-asks")
         time.sleep(3)
         self.assertEqual((rung(), asks()), (1, True), "it pressed again without asking")
+        question = m.execute_script("return document.querySelector('[data-testid=page-question]')?.innerText")
+        self.assertIn("Skink already pressed “Ring the bell”", question)
+        self.assertIn("Press it again?", question)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: rung() == 2, "the press they allowed", timeout=30)
 

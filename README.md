@@ -503,6 +503,8 @@ In the new UI, a page you use is yours. Once you click, type, scroll with the wh
 
 The default asks for approval of the whole batch. Guide mode blocks actions. If you allow autonomous actions, declared effects, uncertain effects, line breaks and structurally sensitive clicks or key presses still require approval. For example, pressing Enter to submit a POST form asks even when the agent reports no effect. Stop or take over in the pane to interrupt remaining actions. This cannot reverse a step that already ran.
 
+If Skink recognizes a button it already pressed in the same task, the next question says so. Skink keeps that check only while it’s running; it asks as usual after a restart or when it can’t tell whether it’s the same button.
+
 ## How it works
 
 When Skink asks to use a page’s own tool, the new window shows the site and what Skink would send. The site chooses the tool’s name and description, so Skink leaves both out. A long list says how many values it holds. You can scroll through them or answer without scrolling to the end.
