@@ -128,6 +128,23 @@ test("duplicate tool_call and tool_call_update pushes for the same id do not dou
   assert.equal(view.turns[0]!.toolCalls.length, 1, "a repeated tool_call push must not add a second entry");
 });
 
+test("only a marked retry replaces the preceding question, live and on replay", () => {
+  const ask = (retry = false): AgentEvent => ({ kind: "update", update: {
+    sessionUpdate: "user_message_chunk", content: { type: "text", text: "Where?" },
+    _meta: { skink: { typed: true, ...(retry && { retry }) } },
+  } });
+  const answer = (text: string): AgentEvent => ({ kind: "update", update: {
+    sessionUpdate: "agent_message_chunk", content: { type: "text", text },
+  } });
+  const failed: AgentEvent = { kind: "task", task: { identifier: "id", status: "failed", stopReason: "model_refused" } };
+  for (const refusal of [failed, answer("A saved failure note")]) {
+    const before = [ask(), answer("Here."), ask(), refusal];
+    assert.equal(fold([...before, ask()]).turns.length, 3, "same words are not a retry");
+    const retried = fold([...before, ask(true), refusal, ask(true), answer("There.")]);
+    assert.deepEqual(retried.turns, fold([ask(), answer("Here."), ask(), answer("There.")]).turns);
+  }
+});
+
 test("a second question starts a new turn once the first has agent text", () => {
   const events = eventsOf(splitTranscript("allow.jsonl").liveBeforeReload);
   const secondQuestion: AgentEvent = {
