@@ -2117,6 +2117,11 @@ class UINext(unittest.TestCase):
             self.wait(lambda: windows() == 0, 'the return button closed the player')
             self.wait(lambda: str(m.execute_script(self.PAGE)['id']) == done,
                       'return shows the completed task’s original browser')
+            self.wait(lambda: m.execute_script('''
+                const conversation = document.querySelector('[data-testid=conversation][data-bar]');
+                return conversation?.querySelector('h2')?.textContent.endsWith('?second');
+            '''), 'the completed task’s conversation is selected at narrow width')
+            time.sleep(0.4)  # Let the narrow reply finish moving before the screenshot.
             self.screenshot(m, 'video-returned-to-completed-task-narrow')
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
