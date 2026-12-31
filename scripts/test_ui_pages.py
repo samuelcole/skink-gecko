@@ -15,8 +15,13 @@ Same app, helpers and arguments as test_ui_next.py; needs no model:
   the front, even if its page won't close it, and a page that isn't on show
   can't open one.
 - test_a_download_whose_page_closed: its notice still goes to the task it's from.
+- test_page_keys_do_not_answer_a_pending_question: the page and its inline
+  frame can receive keys without answering Skink's question.
+- test_a_crashed_page_loads_again_with_a_notice: a new pane restores the page.
+- test_http_sign_in_cancel_and_beforeunload: HTTP auth and leave-page dialogs.
 """
 
+import json
 import sys
 import threading
 import time
@@ -26,8 +31,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import e2e
 from test_ui_next import SCRIPTED_AGENT, UINext, executable, take_option
 
 
@@ -59,7 +66,7 @@ class UIPages(UINext):
         m.execute_script("""
             const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
             if (!tip.beginInputTransactionForTests(window)) throw new Error("no keyboard");
-            const codes = {ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9};
+            const codes = {ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9, ' ': 32};
             for (const key of arguments[0]) {
               const event = new KeyboardEvent("", {key, keyCode: codes[key] ?? key.toUpperCase().charCodeAt(0)});
               tip.keydown(event);
@@ -154,6 +161,113 @@ class UIPages(UINext):
 
     def on(self, m: Marionette, title: str) -> None:
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == title, f"the {title} page")
+
+    @unittest.skipIf(e2e.WINDOWS, "needs the Python scripted-agent launcher")
+    def test_page_keys_do_not_answer_a_pending_question(self):
+        url = self.serve(keys=b'''<!doctype html><title>keys</title><input id="top">
+            <iframe title="Inline" srcdoc="<input id='inside'>"></iframe>''') + "/keys"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.on(m, "keys")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"),
+                  "the page-opening turn to finish")
+        self.real_type(m, "[data-testid=composer-input]", "pages__web_search" + Keys.ENTER)
+        allow = "[data-testid=permission-allow]"
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false",
+                                           script_args=[allow]), "the question and its enabled Allow button")
+        reply = self.data_root / "reply"
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        for frame in (False, True):
+            with self.subTest(inline_frame=frame):
+                self.ui_in_pane(m, tab, """
+                    const d = arguments[0] ? document.querySelector('iframe').contentDocument : document;
+                    const field = d.querySelector('input');
+                    field.onkeydown = event => field.dataset.lastKey = event.key;
+                    field.focus();
+                """, frame)
+                for key in ("Enter", " "):
+                    self.press(m, key)
+                    self.wait(lambda: self.ui_in_pane(m, tab, """
+                        const d = arguments[0] ? document.querySelector('iframe').contentDocument : document;
+                        return d.querySelector('input').dataset.lastKey;
+                    """, frame) == key, "the key to reach the intended page input")
+                    self.assertFalse(reply.exists(), "a page key did not answer the question")
+                    self.assertTrue(m.execute_script("return !!document.querySelector(arguments[0])", script_args=[allow]))
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: reply.is_file() and reply.read_text().endswith("\n"),
+                  "only the actual Deny button to answer the question")
+        self.assertEqual(json.loads(reply.read_text())["result"]["outcome"],
+                         {"outcome": "selected", "optionId": "deny"})
+
+    def test_a_crashed_page_loads_again_with_a_notice(self):
+        url = self.serve(recover=b"<!doctype html><title>Recovery page</title><p>Still here</p>") + "/recover"
+        m = self.run_app(ui_next=True, url=url)
+        self.on(m, "Recovery page")
+        remote = m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            const pid = b.browsingContext.currentWindowGlobal.osPid;
+            return b.isRemoteBrowser && pid > 0 && pid !== Services.appinfo.processID;
+        """)
+        if not remote:
+            self.skipTest("needs a separate content process to terminate safely")
+        self.kill_page(m)
+        self.wait(lambda: "127.0.0.1 stopped working, so Skink reloaded it." in self.notices(m),
+                  "the visible reload notice")
+        self.on(m, "Recovery page")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), url)
+
+    def test_http_sign_in_cancel_and_beforeunload(self):
+        class Pages(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/auth":
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="fixture"')
+                    body = b"<!doctype html><title>Unauthorized</title>"
+                else:
+                    self.send_response(200)
+                    body = {
+                        "/": b'<!doctype html><title>Start</title><a href="/auth">Sign in</a> <a href="/leave">Leave test</a>',
+                        "/leave": b'''<!doctype html><title>Leave test</title><button onclick="window.onbeforeunload = e => {e.preventDefault(); e.returnValue = true}">Edit</button> <a href="/away">Leave</a>''',
+                        "/away": b"<!doctype html><title>Destination</title>",
+                    }.get(self.path, b"")
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.stand_in(Pages)
+        url = server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True, url=url + "/", extra_prefs={"dom.disable_beforeunload": False})
+
+        def answer(button):
+            self.wait(lambda: m.execute_script("""
+                const d = [...Services.wm.getEnumerator(null)]
+                  .map(w => w.document.getElementById('commonDialog')).find(d => d?._buttons);
+                const button = arguments[0];
+                if (!d?._buttons[button] || d._buttons[button].disabled) return false;
+                if (button === 'cancel') d.cancelDialog(); else d.acceptDialog();
+                return true;
+            """, script_args=[button]), f"the browser dialog to accept {button}")
+
+        self.on(m, "Start")
+        self.click_page(m, 'a[href="/auth"]')
+        answer("cancel")
+        self.on(m, "Unauthorized")
+        m.execute_script("window.skinkPaneHost.selected().goBack()")
+        self.on(m, "Start")
+        self.click_page(m, 'a[href="/leave"]')
+        self.on(m, "Leave test")
+        self.click_page(m, "button")  # trusted interaction gives beforeunload its user activation
+        self.click_page(m, 'a[href="/away"]')
+        answer("cancel")
+        self.on(m, "Leave test")
+        self.click_page(m, 'a[href="/away"]')
+        answer("accept")
+        self.on(m, "Destination")
 
     def test_pages_server_auth(self):
         """Each task gets its own page server token. Even with it, a web
