@@ -2012,18 +2012,26 @@ class UINext(unittest.TestCase):
                 return self.ui_in_pane(m, tab, '''
                     const v = document.querySelector('video');
                     const button = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
-                    const r = button.getBoundingClientRect();
+                    // Firefox's slide-out wrapper is wider than its visible button.
+                    const r = button.querySelector('.pip-small').getBoundingClientRect();
                     return v.matches(':hover') && !button.hidden && r.width && r.height
                         ? [r.x + r.width / 2, r.y + r.height / 2] : null;
                 ''', sandbox='system')
             self.wait(toggle, 'Firefox video pop-out control appears')
+            point = toggle()
             m.execute_script('''
                 const [x, y] = arguments;
                 const r = window.skinkPaneHost.selected().getBoundingClientRect();
-                for (const type of ['mousemove', 'mousedown', 'mouseup']) {
+                window.synthesizeMouseEvent('mousemove', r.x + x, r.y + y, {}, {});
+            ''', script_args=point)
+            time.sleep(0.5)  # Let Firefox's hover animation finish before pressing.
+            m.execute_script('''
+                const [x, y] = arguments;
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup']) {
                     window.synthesizeMouseEvent(type, r.x + x, r.y + y, {button: 0, clickCount: 1}, {});
                 }
-            ''', script_args=toggle())
+            ''', script_args=point)
             self.wait(lambda: player(tab, "return !!w.document.getElementById('browser').browsingContext;"),
                       'player tracks the source pane')
             self.wait(lambda: self.ui_in_pane(m, tab, '''
