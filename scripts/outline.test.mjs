@@ -1,7 +1,42 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { MAX_ONLINE_BYTES, cardNumber, conceal, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, plain, privateFields, readNode, unbuilt, secretField, stateNames } from "../src/browser/actors/SkinkOutline.sys.mjs";
+import { createContext, runInContext } from "node:vm";
+import * as outline from "../src/browser/actors/SkinkOutline.sys.mjs";
+const { MAX_ONLINE_BYTES, bareSandbox, cardNumber, conceal, documents, formatTree, letGo, linkAddress, outlineIndex, outlineParts, outlineReply, partReply, plain, privateFields, readNode, unbuilt, secretField, stateNames } = outline;
+
+test("the confined reader imports only the two address helpers", t => {
+  const principal = {};
+  const saved = { Cu: globalThis.Cu, Services: globalThis.Services };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.Services = { scriptSecurityManager: { createNullPrincipal: () => principal } };
+  globalThis.Cu = { Sandbox: function (who, options) {
+    assert.equal(who, principal);
+    assert.equal(options.wantComponents, false);
+    assert.equal(options.freshCompartment, true);
+    assert.deepEqual(options.wantGlobalProperties, ["URL", "URLSearchParams"]);
+    return createContext(Object.fromEntries(options.wantGlobalProperties.map(name => [name, globalThis[name]])));
+  } };
+  const box = bareSandbox();
+  assert.equal(runInContext(`new URL('/api?' + new URLSearchParams({titles: 'Ada Lovelace'}), 'https://example.test').href`, box),
+    "https://example.test/api?titles=Ada+Lovelace");
+  assert.equal(runInContext(`JSON.stringify([typeof window, typeof document, typeof fetch, typeof XMLHttpRequest, typeof Components])`, box),
+    '["undefined","undefined","undefined","undefined","undefined"]');
+});
+
+test("a saved tool can show only a normal address on its exact origin", () => {
+  const origin = "https://library.example";
+  const show = value => outline.savedToolShow(JSON.stringify(value), origin)?.url.href ?? null;
+  assert.equal(show({ show: "/books/Ada", title: "Ada" }), origin + "/books/Ada");
+  assert.equal(show({ show: "books/Ada?format=print#summary" }), origin + "/books/Ada?format=print#summary");
+  for (const value of [null, [], "show", { show: 1 }, { show: "" }, { show: "//other.library.example/book" },
+    { show: "https://library.example:444/book" }, { show: "http://library.example/book" },
+    { show: "https://name:pass@library.example/book" }, { show: "blob:https://library.example/id" },
+    { show: "javascript:void(0)" }]) {
+    assert.equal(show(value), null, JSON.stringify(value));
+  }
+  assert.equal(outline.savedToolShow("not JSON", origin), null);
+});
 
 const el = (localName = "div", more = {}) => ({ localName, getAttribute: name => more[name] ?? null, ...more });
 const n = (role, name = "", kids = [], more = {}) => ({ role, name, value: "", states: [], element: el(), kids, ...more });

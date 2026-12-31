@@ -612,15 +612,31 @@ const PRELUDE = `(ask, url, title) => {
   });
 }`;
 
-/** A sandbox with no rights, and nothing in it but JavaScript itself. */
+/** A sandbox with no page or network of its own. */
 export function bareSandbox() {
   const box = new Cu.Sandbox(Services.scriptSecurityManager.createNullPrincipal({}), {
-    freshCompartment: true, sandboxName: "A tool Skink wrote", wantComponents: false, wantGlobalProperties: [], wantXrays: true,
+    freshCompartment: true, sandboxName: "A tool Skink wrote", wantComponents: false,
+    wantGlobalProperties: ["URL", "URLSearchParams"], wantXrays: true,
   });
   // Firefox doesn't let XPCNativeWrapper be deleted. It's no use without an
   // object from outside, and none is given.
   for (const name of ["dump", "debug", "importFunction", "WebAssembly"]) delete box[name];
   return box;
+}
+
+/** A saved tool can ask to show an address at its own origin. All other
+ * results are just data, including an unusable `show`. */
+export function savedToolShow(text, origin) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      !Object.hasOwn(value, "show") || typeof value.show !== "string" || !value.show.trim()) return null;
+  const url = URL.parse(value.show, origin);
+  return url?.protocol === "https:" && url.origin === origin && !url.username && !url.password ? { value, url } : null;
 }
 
 /** What `document` holds that a tool may not see, also as first loaded: a field
