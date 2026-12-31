@@ -23103,6 +23103,16 @@ sys.exit(proc.wait())
         self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('page-aside') && !window.skinkPaneHost.selected()"), "the page put aside")
         return m, server, tab
 
+    def test_several_tasks_as_it_ships(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, SKINK_TEST_SEVERAL=""):
+            m = self.run_app(ui_next=True)
+        self.assertEqual(m.execute_script("""
+            return [Services.prefs.getBoolPref("skink.tasks.several", false),
+                    Services.prefs.prefHasUserValue("skink.tasks.several")];
+        """), [True, False])
+
     def test_work_on_a_page_put_aside(self):
         self.work_aside(False)
 
@@ -23173,7 +23183,13 @@ sys.exit(proc.wait())
         """, [tab]))
 
     def test_show_a_passage_on_a_page_put_aside(self):
-        m, server, tab = self.aside_task(False)
+        self.show_passage_aside(False)
+
+    def test_show_a_passage_on_a_page_put_aside_with_several_tasks(self):
+        self.show_passage_aside(True)
+
+    def show_passage_aside(self, several):
+        m, server, tab = self.aside_task(several)
         server.script = [("webpane_snapshot", {}), ("webpane_point", {"text": "The library opens at nine."}), "Found it."]
         self.real_type(m, "[data-testid=composer-input]", "Show me the hours." + Keys.ENTER)
         self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.innerText === 'Found it.'"), "the answer")
