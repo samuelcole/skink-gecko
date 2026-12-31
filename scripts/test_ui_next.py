@@ -2097,14 +2097,14 @@ class UINext(unittest.TestCase):
 
         with self.subTest('return to a completed task kept behind New task at 390 px'):
             m.set_window_rect(width=390, height=800)
-            self.wait(lambda: any(row['state'] == 'done' and row['name'].endswith('?second') for row in self.rows(m)),
-                      'the completed task is still on the list')
-            m.execute_script('''
-                [...document.querySelectorAll('[data-testid=item] [data-testid=item-open]')]
-                    .find(button => button.textContent.endsWith('?second')).click();
-            ''')
-            self.wait(lambda: any(row['open'] and row['name'].endswith('?second') for row in self.rows(m)),
-                      'reading the completed task')
+            if m.execute_script("return !!document.querySelector('[data-testid=conversation]');"):
+                self.new_task_key(m)
+            self.real_type(m, '[data-testid=add-input]', 'second')
+            self.wait(lambda: m.execute_script(self.FOUND), 'the completed task in search')
+            self.real_click(m, '[data-testid=found] [data-testid=item-open]')
+            self.wait(lambda: m.execute_script('''
+                return document.querySelector('[data-testid=conversation]')?.textContent.includes('?second');
+            '''), 'reading the completed task')
             at = f'{url}?completed'
             m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true});', script_args=[at])
             self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, 'video opened in the completed task')
