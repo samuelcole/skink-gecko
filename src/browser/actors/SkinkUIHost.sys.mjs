@@ -2042,7 +2042,15 @@ export function connect(window) {
               return;
             }
             if (removals.has(parsed.id)) {
-              if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
+              const session = removals.get(parsed.id);
+              if (!parsed.error) {
+                const registry = registries.get(session);
+                if (registry) {
+                  SkinkPagesServer.revoke(registry.token);
+                  registries.delete(session);
+                }
+                forgetChatRoute(session);
+              }
               removals.delete(parsed.id);
             }
             if (initializing !== undefined && parsed.id === initializing) {
