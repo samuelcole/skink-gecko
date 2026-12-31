@@ -33,16 +33,13 @@ export function paneTabs(window, { panes, tabContainer, selected, anchor, sharin
   // Firefox's right-click menu on the video's own pop-out control.
   const menu = document.createXULElement("menupopup");
   menu.id = "pictureInPictureToggleContextMenu";
-  for (const [name, label, run] of [
-    ["Hide", "hide-toggle", () => lazy.PictureInPicture.hideToggle()],
-    ["Move", "move-toggle-left", () => lazy.PictureInPicture.moveToggle()],
-  ]) {
-    const item = document.createXULElement("menuitem");
-    item.id = `context_${name}PictureInPictureToggle`;
-    item.setAttribute("data-l10n-id", `picture-in-picture-${label}`);
-    item.addEventListener("command", run);
-    menu.append(item);
-  }
+  // Unlike Firefox, Skink has no second way to pop a video out or to
+  // restore its hidden control, so don't offer Hide here.
+  const move = document.createXULElement("menuitem");
+  move.id = "context_MovePictureInPictureToggle";
+  move.setAttribute("data-l10n-id", "picture-in-picture-move-toggle-left");
+  move.addEventListener("command", () => lazy.PictureInPicture.moveToggle());
+  menu.append(move);
   document.getElementById("mainPopupSet").append(menu);
   const tabs = new WeakMap();
   return {

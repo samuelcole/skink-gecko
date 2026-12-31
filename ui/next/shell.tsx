@@ -2362,29 +2362,31 @@ function ListScreen({
   useEffect(() => () => {
     if (wire && viewedRef.current !== null) void wire.panes.place(viewedRef.current, null).catch(() => {});
   }, [wire, openId]);
+  const keptCompleted = returningTo ?? (back?.item.state === "archived" ? back.item : null);
   useEffect(() => {
     const host = paneHost();
     if (!host || !list) return;
     host.showTaskForVideo = task => {
       const { items, visiting } = list.getSnapshot();
+      const completed = visiting ?? keptCompleted;
       const item = task === null ? null : items?.find(item => pagesOf(item) === task)
-        ?? (visiting && pagesOf(visiting) === task ? visiting : null);
+        ?? (completed && pagesOf(completed) === task ? completed : null);
       if (task !== null && !item) return false;
-      void list.show(item?.identifier ?? null);
+      void list.show(item?.identifier ?? null, item ?? undefined);
       return true;
     };
     return () => { delete host.showTaskForVideo; };
-  }, [list]);
+  }, [list, keptCompleted]);
   const sessionsRef = useRef<string[]>([]);
   useEffect(() => {
     if (!wire || !state.items) return;
-    const visiting = state.visiting ?? returningTo ?? (back?.item.state === "archived" ? back.item : null);
+    const visiting = state.visiting ?? keptCompleted;
     const sessions = [...state.items, ...(visiting ? [visiting] : [])].map(pagesOf);
     for (const gone of sessionsRef.current.filter(session => !sessions.includes(session))) {
       void wire.panes.close(gone).catch(() => {});
     }
     sessionsRef.current = sessions;
-  }, [wire, state.items, state.visiting, returningTo, back]);
+  }, [wire, state.items, state.visiting, keptCompleted]);
   const motionRef = useRef<{ middle: boolean; arrives: string | undefined; open: string | undefined; rows: Map<string, RowSnap>; box: ReturnType<typeof boxTravels> | null } | null>(null);
   function beforeMoving() {
     const box = document.querySelector<HTMLElement>("[data-testid=add]");
