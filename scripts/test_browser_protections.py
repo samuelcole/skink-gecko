@@ -57,7 +57,8 @@ def proxy():
 
         def do_GET(self):
             url = urlsplit(self.path)
-            if url.hostname == "page.skink.test":
+            # The page and tracker must have different registrable domains.
+            if url.hostname == "page.skink-page.test":
                 self.reply("""<!doctype html><title>waiting</title>
                     <script src='http://tracker.skink.test/control.js'></script>
                     <script src='http://tracker.skink.test/marker.js'
@@ -260,7 +261,7 @@ def check_fixtures(m, requests, screenshot):
             time.sleep(0.2)
         raise AssertionError(f"{url}: {pages}; requests: {requests}")
 
-    navigate("http://page.skink.test/", lambda uri, title: title == "tracker blocked")
+    navigate("http://page.skink-page.test/", lambda uri, title: title == "tracker blocked")
     navigate("http://" + HARMFUL, lambda uri, title: uri.startswith("about:blocked?"))
     print("fixture requests", requests, flush=True)
     assert "tracker.skink.test/control.js" in requests
