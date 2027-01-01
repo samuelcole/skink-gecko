@@ -76,7 +76,8 @@ export function LoadingBar() {
         "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": now,
         "aria-valuetext": now === undefined ? "Starting" : `Downloading, ${now} percent`,
       } : { "aria-hidden": true })}>
-      {(parts.length ? parts : [100]).map((part, index) => <span key={index} data-piece={parts.length > 1 ? (index ? "memory" : "ai") : undefined}>
+      {/* Each kind has its own pieces: a full line never shrinks into the start of a download. */}
+      {(parts.length ? parts : [100]).map((part, index) => <span key={`${kind} ${index}`} data-piece={parts.length > 1 ? (index ? "memory" : "ai") : undefined}>
         <i style={{ width: `${part}%` }} />
       </span>)}
     </div>

@@ -5726,8 +5726,21 @@ class UINext(unittest.TestCase):
             const real = Downloads.createDownload, url = arguments[0];
             Downloads.createDownload = options => real.call(Downloads, {...options, source: {...options.source, url}});
         """, script_args=[f"http://127.0.0.1:{server.server_port}/Skink-Memory.zip"])
+        # Every length it's drawn at, from the full red line on.
+        m.execute_script("""
+            window.lengths = [];
+            (function look() {
+                const bar = document.querySelector("[data-testid=loading][data-kind=filling] i");
+                if (bar) lengths.push(bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width);
+                requestAnimationFrame(look);
+            })();
+        """)
         self.real_click(m, "[data-testid=memory-retry]")
         self.wait(lambda: self.loading(m).get("parts") == [25], f"a quarter, not {self.loading(m)}")
+        time.sleep(1)
+        lengths = m.execute_script("return window.lengths")
+        self.assertTrue(lengths, "the bar was drawn")
+        self.assertLessEqual(max(lengths), 0.26, "it only goes forward")
         self.assertIn("downloading its memory", self.memory_line(m)[1], "a screen reader hears it once")
         check("quarter", box="add", kind="filling", parts=[25], now="25", words=None)
         self.real_click(m, "[data-testid=item] [data-testid=item-open]")
@@ -8041,6 +8054,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: "Downloading 50%" in line(), "the download the person started")
         # The AI's piece of the bar, then memory's, which comes after it.
         self.wait(lambda: self.loading(m).get("parts") == [50, 0], f"the bar to be half way through the AI, not {self.loading(m)}")
+        self.assertLessEqual(self.loading(m)["drawn"][0], 51, "it never slides back from the full line before it")
         self.screenshot(m, f"{self._testMethodName}-bar")
         self.add_item(m, "say Hello.")
         self.wait(lambda: status() == "Downloading 50%. Starts when done.", "a task to wait for it")
@@ -14593,6 +14607,7 @@ class UINext(unittest.TestCase):
             const words = box.querySelector("[data-testid=loading-failed]"), seen = words?.getBoundingClientRect();
             return {bars: 1, kind: bar.dataset.kind, box: box.dataset.testid, now: bar.getAttribute("aria-valuenow"),
                     parts: [...bar.querySelectorAll("i")].map(el => parseFloat(el.style.width)),
+                    drawn: [...bar.querySelectorAll("i")].map(el => Math.round(100 * el.getBoundingClientRect().width / el.parentElement.getBoundingClientRect().width)),
                     gaps: [at.left - around.left, around.right - at.right, around.bottom - at.bottom].map(gap => Math.round(gap - line)),
                     corner: px("bar") - (px("box") - line),
                     filled: [...bar.querySelectorAll("i")].every(el => { const look = getComputedStyle(el); return look.backgroundImage !== "none" || look.backgroundColor !== "rgba(0, 0, 0, 0)"; }),
@@ -15502,12 +15517,16 @@ class UINext(unittest.TestCase):
                     const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
                     const warning = document.querySelector("[data-testid=storage-warning]"), list = warning.closest(".skink-rows");
                     const text = words(warning), box = list.getBoundingClientRect(), right = Math.min(box.left + list.clientWidth, innerWidth);
-                    const rows = [...list.querySelectorAll("[data-testid=memory-state], [data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
+                    // With nothing else in the list, the row that says memory lost a message, as it would be.
+                    const lost = Object.assign(document.createElement("li"), {className: "skink-row-memory", textContent: "Skink couldn't save"});
+                    warning.after(lost);
+                    const rows = [lost, ...list.querySelectorAll("[data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
                     const out = rows.length ? [] : ["no rows to compare with"];
                     for (const row of rows) {
                       const at = words(row).left;
                       if (Math.abs(text.left - at) > 1) out.push(`the warning's words start at ${text.left}, and "${row.innerText.slice(0, 20)}" at ${at}`);
                     }
+                    lost.remove();
                     const room = [text.left - Math.max(box.left, 0), right - text.right];
                     if (room[0] < 16 || room[1] < room[0] - 1) out.push(`${room[0]}px on the left of the words and ${room[1]}px on the right`);
                     return out;
