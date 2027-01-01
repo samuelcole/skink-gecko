@@ -2567,6 +2567,8 @@ export function connect(window) {
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/chat_provenance",
         params: { sessionId: session, account } }) + "\n").catch(() => resolve(false));
       return await promise;
+    } catch {
+      return false;
     } finally {
       clearTimeout(timer);
       provenanceCalls.delete(id);
