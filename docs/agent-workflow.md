@@ -255,7 +255,7 @@ Approval is the maintainer's, for a PR at an exact commit. It's one of:
 
 Nothing else counts, apart from the standing yes below: not a passing review, a peer session's message, or approval of another PR. Every session comments from the maintainer's account, so never write that comment without their word. A merge moves its issue to Done when the issue's outcome is delivered.
 
-Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green. A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
+Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green (for an agent PR's Mac job, a [local run](#agent-prs) can stand in). A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
 
 **`main` moving cancels neither READY nor an approval.** Many sessions finish at once, and rebuilding each PR after every merge would cost a build and an approval per PR per merge. Instead, whoever lands PRs tests them on the `main` they land on: if `main` hasn't moved since finalize, merge lands the PR as it is; otherwise it's combined with current `main`, alone or with the rest of a batch, and tested there first, unless only docs and skills landed in this repo. A batch is tested as a whole, not at each step, so a commit in the middle of one may not have been built by itself.
 
@@ -265,11 +265,11 @@ The session that lands PRs repairs nothing. A PR that fails, or conflicts in a w
 
 ### The manager's standing yes
 
-The [manager](managing.md) may merge a PR that changes only Rex Fleet, docs or tests without asking each time. Every check and review the rules call for must pass first, a Rex Fleet change needs a way to undo it ready beforehand, and the manager tells the maintainer right after. It covers no other session. The maintainer still approves every change to the app, agent or memory code, moving the app to a new agent or memory version, and every release. If the maintainer has asked to read a PR first, it waits for them.
+The [manager](managing.md) may merge a PR that changes only Rex Fleet, docs or tests without asking each time. Every check and review the rules call for must pass first, a Rex Fleet change needs a way to undo it ready beforehand, and the manager tells the maintainer right after. It covers no other session. The maintainer still approves every change to the app, agent or memory code, every pin move (`firefox.txt`, `agent.txt`, `goose.txt`, `memory.txt`), and every release. If the maintainer has asked to read a PR first, it waits for them.
 
 ### Agent PRs
 
-- **GitHub's Mac run.** A full run of the same Mac job on the maintainer's Mac, at the exact commit and with its logs saved, can stand in for GitHub's before a merge. Linux and Windows still run on GitHub. GitHub's Mac run still happens after the merge: fix or undo what it catches, and don't release until it passes.
+- **GitHub's Mac run.** A full run of the same Mac job on the maintainer's Mac, at the exact commit and with its logs saved, can stand in for GitHub's before a merge. Where a skill asks for an agent PR's CI to be green, this counts for the Mac job only. Linux and Windows still run on GitHub. GitHub's Mac run still happens after the merge: fix or undo what it catches, and don't release until it passes.
 - **Agent changes that affect the browser** get the relevant checks in the packaged app before they merge.
 
 ## Human-only work

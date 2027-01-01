@@ -18,7 +18,7 @@ Read this when you write, run or debug a check. The rules that always apply are 
 - The task list is in `#root`, and the open conversation is in `#conversation-root`.
 - Words you send are hidden in the conversation until they've traveled there from the box. Wait for the text, not the element.
 - Text can arrive before the window settles. Wait about a second and a half before a screenshot, or it shows an old status or a half-faded row.
-- A completed task's page stays for 5 seconds because of Undo, and a reopened page can briefly read `about:blank`. Wait for the state, not for a time.
+- A completed task's page stays for 5 seconds because of Undo. The 5 seconds run only while the task isn't open, pointed at or focused, and start again after that. Also, a reopened page can briefly read `about:blank`. Wait for the state, not for a time.
 - With `skink.tasks.several` on, two tasks on the local AI take turns: the second says "Waiting for this Mac's AI". For two at once, use a stand-in online AI, as `errands()` in `scripts/test_ui_next.py` does.
 - A task that began on the local AI asks before it's shared with an online one. A check that switches AI in an existing task must answer that question, or it waits for its full timeout.
 
