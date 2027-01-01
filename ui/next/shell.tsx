@@ -776,6 +776,9 @@ interface PaneHost {
   attentionFor?(task: string): PageAttention | null;
   canGoBack?(): boolean;
   goBack?(): void;
+  pageAction?(): string | null;
+  runPageAction?(expected: string, task: string | null, stopTurn?: () => void): void;
+  stopPageLoad?(task: string): void;
   address?(): PageAddress | null;
   selected?(): HTMLElement | null;
   signingIn?(): boolean;
@@ -894,6 +897,57 @@ function useSigningIn(): boolean {
   );
 }
 
+function usePageAction(): string | null {
+  return useSyncExternalStore(changed => {
+    window.addEventListener("skink-address", changed);
+    window.addEventListener("skink-page-load", changed);
+    return () => {
+      window.removeEventListener("skink-address", changed);
+      window.removeEventListener("skink-page-load", changed);
+    };
+  }, () => paneHost()?.pageAction?.() ?? null);
+}
+
+function PageReload({ action, task, stopTurn }: {
+  action: string | null; task: string | null; stopTurn?: () => void;
+}) {
+  const pressed = useRef<string | null>(null);
+  const key = useRef<string | null>(null);
+  const loading = action?.startsWith("stop:") ?? false;
+  const name = loading ? "Stop loading page" : "Reload page";
+  return <>
+    <button type="button" data-testid="page-reload" className="skink-page-reload" disabled={!action}
+      aria-label={name} title={name}
+      onPointerDown={() => { pressed.current = action; }}
+      onKeyDown={event => {
+        if (event.key === "Enter" || event.key === " ") {
+          if (event.repeat) event.preventDefault();
+          else key.current = action;
+        }
+      }}
+      onKeyUp={() => { window.setTimeout(() => { key.current = null; }, 0); }}
+      onBlur={() => { key.current = null; }}
+      onClick={event => {
+        // An unfinished press must not turn into a different action.
+        const started = event.detail > 0 ? pressed.current : key.current ?? action;
+        pressed.current = key.current = null;
+        if (action && started === action) paneHost()?.runPageAction?.(action, task, stopTurn);
+      }}>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d={loading ? "m4.5 4.5 9 9m0-9-9 9" : "M14.5 5.4a6 6 0 1 0 .25 6.8M14.8 2.4v3.9h-3.9"} />
+      </svg>
+    </button>
+    <span role="status" className="skink-visually-hidden">{loading ? "Page loading" : ""}</span>
+    {loading && <span data-testid="page-loading" className="skink-page-loading" aria-hidden="true" />}
+  </>;
+}
+
+function stopTask(list: TaskList, item: Item) {
+  list.stop(item.identifier);
+  paneHost()?.stopPageLoad?.(pagesOf(item));
+}
+
 function Composer({
   testId = "composer",
   label,
@@ -921,7 +975,11 @@ function Composer({
   onClose,
   foot,
   loading,
+  pageTask = null,
+  stopPageTurn,
 }: {
+  pageTask?: string | null;
+  stopPageTurn?: () => void;
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
   bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
@@ -985,7 +1043,9 @@ function Composer({
   const outRef = useRef({ count: 0, failed: [] as string[] });
   const [sent, setSent] = useState<{ text: string; at: string | null } | null>(null);
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
-  const showBack = useNarrow() ? bar || (address && !at) : address;
+  const narrow = useNarrow();
+  const pageAction = usePageAction();
+  const showBack = (narrow ? bar || (testId === "add" && !at && (address || pageAction)) : testId === "add" && (address || pageAction)) && !paneHost()?.signingIn?.();
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -1149,7 +1209,7 @@ function Composer({
         void submit();
       }}
     >
-      {showBack && !over && !paneHost()?.signingIn?.() && (
+      {showBack && !over && (
         <button type="button" data-testid="page-back" className="skink-page-back" aria-label="Back"
           title={navigator.platform.startsWith("Mac") ? "Back (⌘[)" : "Back (Ctrl+[)"}
           disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.goBack?.()}>
@@ -1158,6 +1218,7 @@ function Composer({
           </svg>
         </button>
       )}
+      {showBack && !over && <PageReload action={pageAction} task={pageTask} stopTurn={stopPageTurn} />}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>
@@ -1378,7 +1439,7 @@ function RunButton({ item, state, list }: { item: Item; state: ListState; list: 
   const name = itemName(item);
   if (state.running.includes(id) || state.queued.includes(id) || state.modelWaiting.includes(id) || state.next[id]) {
     return (
-      <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => list.stop(id)}>
+      <button type="button" data-testid="item-stop" aria-label={`Stop: ${name}`} onClick={() => stopTask(list, item)}>
         Stop
       </button>
     );
@@ -1904,7 +1965,8 @@ function Conversation({
   const canLook = page !== null && !canHandBack && !trouble && !busy && !disabled && item.sessionId !== undefined && item.state === "open" && item.status !== "waiting";
   const [earlier, setEarlier] = useState(initial?.earlier ?? false);
   const [news, setNews] = useState(!yours && !trouble && !!initial?.news);
-  const bar = narrow && page !== null;
+  const pageAction = usePageAction();
+  const bar = narrow && (page !== null || pageAction !== null);
   const aside = usePageAside();
   const asking = busy && item.status === "waiting";
   const working = busy && state.running.includes(id) && !asking && item.status !== "queued";
@@ -1984,11 +2046,11 @@ function Conversation({
       const at = document.activeElement;
       if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || (at && at !== document.documentElement)) return;
       event.preventDefault();
-      list.stop(id);
+      stopTask(list, item);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [asking, list, id]);
+  }, [asking, list, item]);
   usePageEnd(sectionRef, bar, up);
   usePagePress(bar && up, putAway);
   // On return the page can arrive one render after its conversation.
@@ -2058,7 +2120,7 @@ function Conversation({
         event.preventDefault();
         // Words in the box stay there. While Skink waits for an answer there's
         // no Stop, so this is the way to stop it all.
-        if (busy) list.stop(id);
+        if (busy) stopTask(list, item);
         else putAway();
       }}
     >
@@ -2138,7 +2200,9 @@ function Conversation({
         </div>
       </div>
       <Composer
-        bar={bar ? { up, site: page.before + page.site || page.path, doing: working ? underWay(view) : "", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
+        bar={bar ? { up, site: page ? page.before + page.site || page.path : "", doing: working ? underWay(view) : "", trouble: trouble !== "", news: trouble ? null : item.status === "waiting" ? "asks" : news ? "ready" : null, onUp: () => setUp(true) } : null}
+        pageTask={pages}
+        stopPageTurn={busy ? () => list.stop(id) : undefined}
         label="Reply"
         action="Send"
         disabled={disabled || unstarted}
@@ -2147,7 +2211,7 @@ function Conversation({
         onPage={onPage}
         asking={asking}
         place={place}
-        onStop={() => list.stop(id)}
+        onStop={() => stopTask(list, item)}
         onHandBack={canHandBack ? handBack : undefined}
         onLook={canLook ? look : undefined}
         draft={draft}
@@ -2615,6 +2679,9 @@ function ListScreen({
           address={address}
           fresh={fresh}
           at={state.open}
+          pageTask={viewed}
+          stopPageTurn={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
+            state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : undefined}
           loading={!conversationShown && !(narrow && pageShown)}
           foot={nothingOpen ? <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} /> : undefined}
           onSend={text => trySend(text, false)}
@@ -2659,7 +2726,7 @@ function ListScreen({
         needsList={!!asking || !!state.error || !!trouble}
         required={question !== ""}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
-          state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => list.stop(open.identifier) : null} />
+          state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => stopTask(list, open) : null} />
       {
         // Something open: the window's own left corner, as today — never
         // both at once, so model-change/model-progress/model-error never

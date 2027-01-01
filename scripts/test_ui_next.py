@@ -4004,6 +4004,89 @@ class UINext(unittest.TestCase):
             shortcut(True)
             self.wait(lambda: at() == b and enabled(), "Forward from the page")
 
+    def test_page_stop_reload(self):
+        requests, gates = [], {}
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if not self.path.startswith('/page'):
+                    self.send_error(404)
+                    return
+                part = f'<!doctype html><title>Page {self.path}</title><p>First part of the page.</p>'.encode()
+                tail = b'<script>document.title = "Finished";</script>'
+                gate = gates[self.path]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(part) + len(tail)))
+                self.end_headers()
+                self.wfile.write(part)
+                requests.append(self.path)
+                gate.wait(45)
+                try:
+                    self.wfile.write(tail)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        server = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), Site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(lambda: [gate.set() for gate in gates.values()])
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs={'ui.prefersReducedMotion': 1})
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        action = '[data-testid=page-reload]'
+        visible = "[...document.querySelectorAll(arguments[0])].find(b => b.checkVisibility())"
+        def button():
+            return m.execute_script(f"return ({visible})?.getAttribute('aria-label')", [action])
+        def browser(prop):
+            return m.execute_script(f'return window.skinkPaneHost.selected()?.{prop}')
+
+        for i, (width, dark) in enumerate(((1200, False), (1200, True), (320, False), (320, True))):
+            self.look(m, width, 700, dark)
+            if width == 320:
+                m.execute_script("document.querySelector('[data-bar=away] [data-testid=bar]')?.click()")
+                if m.execute_script("return !!document.querySelector('[data-bar=up]')"):
+                    self.real_click(m, '[data-testid=to-list]')
+            route = f'/page{i}'
+            gates[route] = threading.Event()
+            address = f'http://127.0.0.1:{server.server_port}{route}'
+            self.real_type(m, '[data-testid=add-input]', address + Keys.ENTER)
+            self.wait(lambda: route in requests and browser('webProgress.isLoadingDocument'), 'Gecko is loading the held response')
+            self.assertEqual(button(), 'Stop loading page', 'a real load must have a visible Stop button')
+            for zoom in (1, 2):
+                m.execute_script('window.browsingContext.textZoom = arguments[0]', [zoom])
+                geometry = m.execute_script(f"""
+                    const b = {visible};
+                    const back = b.form.querySelector('[data-testid=page-back]');
+                    const {{x, y, width, height}} = b.getBoundingClientRect();
+                    const line = b.form.querySelector('[data-testid=page-loading]');
+                    const work = b.form.querySelector('.skink-work')?.getBoundingClientRect();
+                    return [width, height, back.getBoundingClientRect().right === x,
+                            !work || (x + width <= work.left || y + height <= work.top),
+                            line.checkVisibility(), getComputedStyle(line, '::after').animationName,
+                            b.contains(document.elementFromPoint(x + width / 2, y + height / 2))];
+                """, [action])
+                target = 44 if width == 320 else 32
+                self.assertEqual(geometry, [target, target, True, True, True, 'none', True])
+                self.screenshot(m, f'page-loading-{width}-{dark}-{zoom}')
+            m.execute_script(f"Services.focus.setFocus({visible}, Ci.nsIFocusManager.FLAG_BYKEY)", [action])
+            self.assertTrue(m.execute_script(f"return ({visible}).matches(':focus-visible')", [action]))
+            self.screenshot(m, f'page-stop-focused-{width}-{dark}')
+            m.find_element('css selector', action + ':focus').send_keys(Keys.SPACE)
+            self.wait(lambda: not browser('webProgress.isLoadingDocument') and button() == 'Reload page', 'keyboard Stop to end the load')
+            self.assertTrue(m.execute_script(f'return document.activeElement === ({visible})', [action]))
+            self.assertFalse(m.execute_script(f"return !!({visible}).form.querySelector('[data-testid=page-loading]')", [action]))
+            gates[route].set()
+            self.assertEqual(requests.count(route), 1, 'Stop did not start a reload')
+            self.screenshot(m, f'page-reload-focused-{width}-{dark}')
+            m.find_element('css selector', action + ':focus').send_keys(Keys.ENTER)
+            self.wait(lambda: requests.count(route) == 2 and browser('contentTitle') == 'Finished', 'keyboard Reload to fetch the rest')
+            m.execute_script('window.browsingContext.textZoom = 1')
+
     def test_page_back_paint_stays_inside_its_target(self):
         site = self.two_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
