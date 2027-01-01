@@ -103,7 +103,8 @@ export function LoadingFailed() {
     pressed.current = false;
     const timer = setTimeout(() => {
       const now = document.activeElement;
-      if (now && now !== document.body && now !== document.documentElement) return;
+      // A dialog that has just closed can still be the active element.
+      if (now && now !== document.body && now !== document.documentElement && now.getClientRects().length) return;
       ["composer-input", "add-input"].map(name => document.querySelector<HTMLElement>(`[data-testid=${name}]`)).find(el => el?.getClientRects().length)?.focus();
     });
     return () => clearTimeout(timer);
