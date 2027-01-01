@@ -502,6 +502,15 @@
   --room: var(--loading-room);
 }
 
+/* And a little more, so the AI's name has the same room above and below. */
+[data-testid="add"]:has(> .skink-loading) {
+  --room: calc(var(--loading-room) * 1.25);
+}
+
+:root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
+  --room: var(--loading-room);
+}
+
 /* Across the bottom, against the inside of the box's edge: it belongs to the
    box, so it's Skink speaking and not your words. Its ends follow the box's
    corners (`--corner`), and it keeps inside the heavier edge of a box with
@@ -540,6 +549,10 @@
 /* The one-line box over a page. */
 :root:is([open], [pages]) [data-testid="add"]:not([data-over]) .skink-loading {
   --inset: 12px;
+}
+
+:root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading {
+  --inset: 36px;
 }
 
 :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
@@ -1717,7 +1730,7 @@
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
-  top: calc(var(--open-line) + var(--loading-room) + 12px);
+  top: calc(var(--open-line) + var(--loading-room) * 1.25 + 12px);
   bottom: 0;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -3172,7 +3185,7 @@
     }
 
     & .skink-list {
-      margin-block: 0 calc(124px + var(--loading-room));
+      margin-block: 0 calc(124px + var(--loading-room) * 1.25);
       /* The box is taller with larger text, and the last row still clears it. */
       padding-block-end: 48px;
       scroll-padding-block-end: 48px;
