@@ -117,6 +117,9 @@ def main():
             ADDRESS: f"http://127.0.0.1:{port}/report",
             "network.proxy.http_port": port,
             "network.proxy.ssl_port": port,
+            # Otherwise Firefox retries some refused requests without the proxy.
+            "network.proxy.allow_bypass": False,
+            "network.proxy.failover_direct": False,
             "browser.download.folderList": 2,
             "browser.download.dir": str(saved),
         }

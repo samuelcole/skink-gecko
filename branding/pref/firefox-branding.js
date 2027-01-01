@@ -60,8 +60,8 @@ pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
 pref("datareporting.policy.dataSubmissionEnabled", false);
 // Firefox reports some downloads (disk images, installers, PDFs) to Google:
-// address, name, size and hash. Without a Google key, which Skink doesn't
-// have, nobody is protected by it. The checks against local lists stay on.
+// address, name, size and hash. Skink has no Google key, and we found no
+// protection from it without one. The checks against local lists stay on.
 pref("browser.safebrowsing.downloads.remote.enabled", false);
 
 // Ship feature changes in Skink updates, not through Mozilla experiments.
