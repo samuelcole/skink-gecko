@@ -511,16 +511,6 @@
   --room: var(--loading-room);
 }
 
-/* In a short window the choices of AI can fill the box, and it scrolls. They
-   come first. (Closed ones can stay in the document, inert.) */
-@media (height < 700px) {
-  [data-testid="add"]:has(.skink-answer-options):not(:has(.skink-answer-reveal[inert])) {
-    --room: 0px !important;
-
-    & > .skink-loading { display: none; }
-  }
-}
-
 /* Across the bottom, against the inside of the box's edge: it belongs to the
    box, so it's Skink speaking and not your words. Its ends follow the box's
    corners (`--corner`), and it keeps inside the heavier edge of a box with
@@ -814,7 +804,7 @@
 @media (min-width: 900px) {
   :root .skink-list[data-home] .skink-rows { transition: top var(--move); }
   :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) .skink-rows {
-    top: calc(var(--open-line) + 128px);
+    top: calc(var(--open-line) + var(--loading-room) * 1.25 + 128px);
   }
 }
 
@@ -827,7 +817,7 @@
     box-shadow: inset 0 1px var(--field-line), inset 1px 0 var(--field-line), inset -1px 0 var(--field-line);
   }
   :root .skink-list[data-home] { transition: margin-block-end var(--move); }
-  :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) { margin-block-end: 284px; }
+  :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) { margin-block-end: calc(284px + var(--loading-room) * 1.25); }
 }
 
 [data-testid="add"] .skink-main {

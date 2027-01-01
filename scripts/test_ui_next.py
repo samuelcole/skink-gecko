@@ -5677,6 +5677,51 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "failed", 30)
         self.assertEqual(self.loading(m)["words"], "Skink can’t remember yet. Try again")
 
+    def test_the_choices_of_ai_open_beside_the_bar(self):
+        """Opening them with the bar there, in a short window and with text
+        twice the size too, covers neither, and the box's words stay put. In a
+        wide window they don't cover what's listed below."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        m = self.run_app(ui_next=True, memory=folder / "Skink-Memory.zip")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            fixture.levels = ["low", "medium", "high", "xhigh", "max"];
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT", 30)
+        self.wait(lambda: self.loading(m).get("kind") == "failed", "the bar", 30)
+        measure = lambda: m.execute_script("""
+            const shown = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+            const q = name => [...document.querySelectorAll(name)].find(shown)?.getBoundingClientRect();
+            const meet = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+            const bar = q(".skink-loading[data-kind]"), choices = q(".skink-answer-reveal"), words = q("[data-testid=add-input]");
+            const rows = [...document.querySelectorAll("[data-testid=suggestion]")].filter(shown).map(row => row.getBoundingClientRect());
+            return {bar: !!bar, open: !!choices, top: words.top, over: !!bar && !!choices && meet(bar, choices), covered: !!choices && rows.some(row => meet(row, choices))};
+        """)
+        for width, height, zoom in ((1280, 800, 1), (1280, 800, 2), (1280, 640, 1), (390, 800, 1), (390, 640, 1), (390, 640, 2)):
+            with self.subTest(width=width, height=height, zoom=zoom):
+                self.look(m, width, height)
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                closed = measure()
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the choices")
+                time.sleep(0.8)
+                now = measure()
+                self.screenshot(m, f"{self._testMethodName}-{width}x{height}-{zoom}")
+                self.assertEqual([closed["bar"], closed["open"], now["bar"], now["open"], now["over"]], [True, False, True, True, False], now)
+                self.assertAlmostEqual(closed["top"], now["top"], delta=0.6, msg="the words moved")
+                if width > 390:
+                    self.assertFalse(now["covered"], "a suggestion is under the choices")
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: not measure()["open"], "the choices to close")
+
     def test_the_bar_while_memory_downloads(self):
         """A bar along the bottom of the box says how much of memory is here:
         in What's next?, and in the reply once a task is open, never both. Its
