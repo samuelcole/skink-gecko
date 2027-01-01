@@ -288,6 +288,10 @@ window only shows the question, and never as a system dialog. There are two:
   checks before sending still apply. Browser chrome, not bundle callers, adds
   `_meta.skinkAI` to the prompt. It is recorded by the agent at send time, not
   saved as another window preference. Private windows don't add these facts.
+  An optional `priorOtariNoTraining: true` alongside `fromZero` affects only
+  the wording. If the agent can't verify the serving provider and hosted use
+  for earlier requests, or doesn't know this flag, the question doesn't make
+  a claim about training.
 - When sharing needs an answer, the host pushes
   `shareQuestion` with every open question (`{id, session, provider}`,
   at most one per conversation) and waits. The window shows it

@@ -2527,14 +2527,15 @@ export function connect(window) {
   // window closing are all a no.
   // `instead` asks something else in the same place: whether to use an AI that
   // may store what it's sent.
-  function askToShare(session, route, instead, custom = false, retention) {
+  function askToShare(session, route, instead, custom = false, retention, priorOtariNoTraining) {
     if (several) endQuestion(session, false);
     else endQuestions();
     // Stopped while its route was looked up: there's nothing left to ask about.
     if (turns.get(session)?.cancelled) return false;
     const { promise, resolve } = Promise.withResolvers();
     questions.set(session, { id: ++lastQuestion, session, provider: route.provider, route,
-      ...(instead && { instead, custom }), ...(retention && { retention }), resolve });
+      ...(instead && { instead, custom }), ...(retention && { retention }),
+      ...(priorOtariNoTraining === true && retention === "fromZero" && { priorOtariNoTraining }), resolve });
     tellQuestions();
     return promise;
   }
@@ -2556,8 +2557,8 @@ export function connect(window) {
     for (const [session, { route }] of [...questions]) if (about(route)) endQuestion(session, false);
   }
 
-  const agree = (session, route, byDefault, retention) => agreeToShare(
-    (sid, to) => askToShare(sid, to, undefined, false, retention), session, route, byDefault);
+  const agree = (session, route, byDefault, retention, priorOtariNoTraining) => agreeToShare(
+    (sid, to) => askToShare(sid, to, undefined, false, retention, priorOtariNoTraining), session, route, byDefault);
 
   async function priorUse(session, account, target) {
     if (!proc || !registries.has(session) || typeof account !== "string" || !account) return null;
@@ -2597,7 +2598,8 @@ export function connect(window) {
       current();
       const crossing = result?.retentionCrossing;
       return { verified: result?.priorUse === "online" && (!target || crossing === "none"),
-        retention: ["fromZero", "possiblyFromZero", "unknown"].includes(crossing) ? crossing : null };
+        retention: ["fromZero", "possiblyFromZero", "unknown"].includes(crossing) ? crossing : null,
+        priorOtariNoTraining: !!target && crossing === "fromZero" && result?.priorOtariNoTraining === true };
     };
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
@@ -2625,7 +2627,7 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      const { verified, retention } = await provenance(route);
+      const { verified, retention, priorOtariNoTraining } = await provenance(route);
       if (!same || retention) {
         // A saved route can be written before a storage refusal or other
         // unsent message. Verify use of the account in that route; proof
@@ -2640,7 +2642,7 @@ export function connect(window) {
           saveChatRoute(session, route, true);
         } else {
           current();
-          if (!await agree(session, route, true, retention)) throw new Told(notShared(route));
+          if (!await agree(session, route, true, retention, priorOtariNoTraining)) throw new Told(notShared(route));
         }
       }
       current();
@@ -2649,8 +2651,8 @@ export function connect(window) {
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    const { retention } = await provenance(route);
-    if ((!record.agreed || !sameAccount(record.route, route) || retention) && !await agree(session, route, false, retention)) {
+    const { retention, priorOtariNoTraining } = await provenance(route);
+    if ((!record.agreed || !sameAccount(record.route, route) || retention) && !await agree(session, route, false, retention, priorOtariNoTraining)) {
       throw new Told(notShared(route));
     }
     current();

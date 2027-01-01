@@ -898,6 +898,8 @@ class StandIn(BaseHTTPRequestHandler):
             hold.wait(60)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        for name, value in getattr(self.server, "otari_headers", []):
+            self.send_header(name, value)
         self.end_headers()
         says = getattr(self.server, "says", "Noted.")
         if "You decide whether a message a person typed" in body:
@@ -21564,8 +21566,13 @@ sys.exit(proc.wait())
         # catalog label is not proof of which key served the old request.
         server.catalog = {quick: [("fireworks:flash", True, key)],
                           deep: [("fireworks:kimi", True, key)]}
+        server.otari_headers = [("Otari-Provider", "fireworks"),
+                                ("Otari-Deployment-Paid", "true" if key == "hosted" else "false"),
+                                ("Otari-Attempt-Count", "1"), ("Otari-Fallback", "false")]
         env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
-        m = self.run_app(ui_next=True, extra_env=env, extra_prefs={"ui.prefersReducedMotion": 1})
+        m = self.run_app(ui_next=True, memory="stand-in", extra_env=env,
+                         extra_prefs={"ui.prefersReducedMotion": 1})
+        next(self.data_root.rglob("python3.12")).with_name("judge").touch()
         self.wait_agent_ready(m)
         self.sign_in(m, server, "first-key")
         self.use_otari(m, server)
@@ -21578,10 +21585,18 @@ sys.exit(proc.wait())
             self.real_click(m, '[data-stop="Deep"]')
             self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari Deep")
             self.real_type(m, "[data-testid=composer-input]", "Remember coral too" + Keys.ENTER)
-            self.wait(lambda: len(self.chats(server)) == 2, "the next turn on Deep", 30)
-            self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "fireworks:kimi")
+            self.wait(lambda: any(json.loads(request["body"])["model"] == "fireworks:kimi"
+                                  for request in self.chats(server)), "the next turn on Deep", 30)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText")
+                      .count("Noted.") == 2, "Deep to answer")
             self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
                       "Deep to finish")
+            def memory_records(kind):
+                return sum(path.read_text().count(f'"type":"{kind}"')
+                           for path in self.data_root.rglob("tasks/*.jsonl"))
+            self.wait(lambda: memory_records("otari_memory_done") >= 2, "both memory jobs to finish", 30)
+            self.assertGreaterEqual(memory_records("otari_memory_result"), 2,
+                                    "both real comparison requests leave their own response facts")
             m = self.restart(m, env)
             self.wait_agent_ready(m)
             self.real_click(m, "[data-testid=item-open]")
@@ -21607,7 +21622,8 @@ sys.exit(proc.wait())
         self.assertEqual(len(chatgpt_requests()), 0, "nothing goes to ChatGPT before consent to the retention change")
         asked = self.question(m) or ""
         self.assertIn("Send this chat to ChatGPT?", asked)
-        self.assertIn("Otari says the AI you’ve used here doesn’t store your messages.", asked)
+        prior = "Otari says the AI you’ve used here doesn’t store your messages"
+        self.assertIn(prior + (" or learn from them." if key == "hosted" else "."), asked)
         self.assertIn("ChatGPT stores them, and may learn from them unless you’ve turned that off in its settings.",
                       asked)
         if after_deep_and_restart:

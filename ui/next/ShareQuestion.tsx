@@ -27,10 +27,10 @@ export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: Re
   const { question, what } = asked.instead ? { question: asked.instead, what: "" } : words(asked.provider);
   const heading = asked.retention ? `Send this chat to ${asked.provider}?` : question;
   const fromZero = asked.retention === "fromZero";
-  // Even a hosted offering may use the organization’s key at send time.
-  // The catalog mark and transcript do not establish a no-training policy.
-  // https://docs.otari.ai/reference/api-reference/catalog#get-catalog-model
-  const earlier = "Otari says the AI you’ve used here doesn’t store your messages.";
+  // A catalog mark alone does not establish the earlier AI's training policy.
+  const earlier = asked.priorOtariNoTraining === true ?
+    "Otari says the AI you’ve used here doesn’t store your messages or learn from them." :
+    "Otari says the AI you’ve used here doesn’t store your messages.";
   const destination = asked.provider === "ChatGPT" ?
     `ChatGPT stores ${fromZero ? "them" : "your messages"}, and may learn from them unless you’ve turned that off in its settings.` :
     "Skink can’t tell whether this Otari AI stores your messages or learns from them.";

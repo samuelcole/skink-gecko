@@ -351,6 +351,7 @@ export interface ShareAsked {
   session: string;
   provider: string;
   retention?: "fromZero" | "possiblyFromZero" | "unknown";
+  priorOtariNoTraining?: true;
   /** Not about sharing: what to say of an AI that may store what it's sent.
    * The question is whether to use it anyway. */
   instead?: string;
