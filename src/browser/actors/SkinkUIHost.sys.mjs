@@ -1035,7 +1035,7 @@ export function connect(window) {
     window.skinkPaneHost.reveal(browser);
   }
 
-  async function ensurePaneLoaded(pane, url, signal) {
+  async function ensurePaneLoaded(pane, url, signal, kept) {
     const { browser } = pane;
     let onAbort;
     // Stopped, there may be nothing left that ever loads.
@@ -1043,6 +1043,8 @@ export function connect(window) {
     if (signal) {
       onAbort = () => {
         stopped.resolve();
+        // The old turn can be canceled just after the person starts Reload.
+        if (kept()) return;
         try {
           browser.stop();
         } catch {
@@ -1510,6 +1512,13 @@ export function connect(window) {
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
       const leaves = ["address", "back", "forward", "reload"].includes(input);
+      if (input === "reload") {
+        // The page may have painted while visit() was still waiting for tools.
+        // Its reload belongs to the person even after that change of document.
+        goes = true;
+        taken ??= inUse(session);
+        return;
+      }
       if (savedShow && leaves) goes = true;
       // Scrolling the old page doesn't cancel a quotation click. Once the
       // destination is in use, though, never scroll it out from under them.
@@ -1528,7 +1537,7 @@ export function connect(window) {
     // Stopped with nothing there, or on an error page or one the site says it
     // doesn't have: that goes, as when the page itself fails.
     const stoppedOn = async () => {
-      const ours = () => signal.aborted && browser.isConnected && pane.browser === browser && !pane.onUse;
+      const ours = () => signal.aborted && !kept() && browser.isConnected && pane.browser === browser && !pane.onUse;
       if (webDocument(browser)) {
         if (await isThere(browser)) return true;
         if (!ours() || browser.browsingContext?.currentWindowGlobal === before) return false;
@@ -1668,7 +1677,7 @@ export function connect(window) {
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
       within = url.hash && webDocument(pane.browser)?.uri.specIgnoringRef === url.href.split("#")[0];
-      browser = await ensurePaneLoaded(pane, url.href, signal);
+      browser = await ensurePaneLoaded(pane, url.href, signal, kept);
     } catch {
       return { text: "The page pane isn't ready.", isError: true };
     }

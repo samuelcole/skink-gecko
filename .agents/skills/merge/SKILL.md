@@ -1,6 +1,6 @@
 ---
 name: merge
-description: Land one Skink Gecko PR now, once the maintainer has explicitly approved it (merge-all lands several). Check that the PR is exactly what finalize gated, squash into main with a head guard, reconcile Linear and resources, and bring the root checkout up to date. Only the maintainer's approval starts this.
+description: Land one Skink Gecko PR now, once the maintainer has explicitly approved it (merge-all lands several). Check that the PR is exactly what finalize gated, squash into main with a head guard, reconcile Linear and resources, bring the root checkout up to date, and get the landed session closed. Only the maintainer's approval starts this.
 ---
 
 # Merge
@@ -11,7 +11,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which
 2. **Check the guards.** Fetch without touching the shared root. Every one must hold:
    - The PR is open, not a draft, targets `main` and GitHub reports it mergeable. Its latest verdict is READY. Recheck draft state and the latest verdict under the landing lock immediately before each squash, including dependencies. Stop on withdrawal or uncertainty.
    - Its head is the head finalize recorded as READY, or one merge-all carried it to (a `carried` comment, as [review-all](../review-all/SKILL.md) step 2 reads it). A rerun may instead find the pin commit from step 3 already pushed: accept it only if `git diff --name-only <ready-head> <head>` prints just `agent.txt`, `git rev-list --count <ready-head>..<head>` is 1, and `agent.txt` names the dependency's landed commit.
-   - `origin/main` is the `main` finalize gated on. This guard is the exception to handing back: if it's the only one that fails, the approval still holds. Release the lock if you hold it, and land the PR as a batch of one, with [merge-all](../merge-all/SKILL.md) steps 2 to 9 in place of steps 3 to 7 here.
+   - `origin/main` is the `main` finalize gated on. This guard is the exception to handing back: if it's the only one that fails, the approval still holds. Release the lock if you hold it, and land the PR as a batch of one, with [merge-all](../merge-all/SKILL.md) steps 2 to 9 in place of steps 3 to 8 here.
    - Every PR it depends on is either merged, or open at the head finalize recorded with its CI passed and covered by the maintainer's approval. The approval covers a dependency only if the maintainer's own words name it, or they typed `/merge` after this session said in the same conversation that it would land both. Otherwise ask.
    - The ledger has no unresolved required finding.
 
@@ -26,8 +26,9 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which
    - If `main` moved during the squash, compare the landed change with the gated one (`git diff <landed>^ <landed>` against `git diff <gated-base> <gated-commit>`), release the lock, and rerun the gates on the landed commit in a clean worktree. Until they pass, the PR is merged but not verified. A failure there is a fix on `main`, which you report to the maintainer straight away.
 6. **Reconcile.**
    - Comment on the SKK issue with the approved head, the landed commit, the checks run, and remaining work.
+   - If you're the Fleet manager and the PR is tracked, run `pr-release` now. Its session can't finish pre-close until you do.
    - Make the Linear changes below with the inputs and state IDs in the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls).
-   - Move the issue to Done only when its required outcome is delivered. Partial work stays partial, with next actions recorded.
+   - Move the issue to Done only when its required outcome is delivered. Merged isn't always delivered: an issue that still needs a pin, a packaged check or a signed trial goes to Backlog with the exact next steps. That alone doesn't keep its session open.
    - **Follow the project.** The issue's Linear project is its work stream (see the workflow's [Work streams and filing issues](../../../docs/agent-workflow.md#work-streams-and-filing-issues)). The next session starts fresh from `/start`, so settle what comes next in Linear, not in the chat:
      - **Next:** move the project's next issue to **Todo**, with a comment saying which issue it continues and why. If it needs a decision only the maintainer can make, ask now, while they're here, and record the answer on it. If the obvious next step has no issue, file it in the project, in Todo.
      - **Complete:** if the project's goal is delivered and nothing open is left in it, set the project to **Completed**.
@@ -38,5 +39,13 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which
    - Account for workers, app instances, profiles, data roots, worktrees and their Firefox trees. Remove only clean, integrated work. Before removing a worktree, let the process check stop you: `pgrep -fl <path> && { echo "running in <path>"; exit 1; }`, then `git worktree remove <path>`. If anything is running there, find out whose it is first, and never `--force` past it.
    - Report merged and verified separately.
 7. **Bring the root checkout up to date.** Sessions load skills and the workflow from the root checkout, so it should match `main` after a merge. Find it with `ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`. Run `git fetch origin`, then, only if `git -C "$ROOT" symbolic-ref --short HEAD` is `main` and `git -C "$ROOT" status --porcelain --untracked-files=no` is empty, run `git -C "$ROOT" merge --ff-only origin/main`. Otherwise, or if the fast-forward refuses, leave the root as it is and report its branch and why. The root may hold the maintainer's own work: never stash, reset, switch branches, or commit there.
+8. **Close the landed session.** Merging isn't finished until each session whose PR landed is closed, or the maintainer knows why it's open.
+   - **It's this session:** deal with any others first, then run [pre-close](../pre-close/SKILL.md). Skip this if you're the manager, or already in pre-close.
+   - **You're its Fleet manager:** ask the session to run pre-close, unless `status` already shows it pre-closed. Once `status` does, do every check in [closing a session](../../../docs/managing.md#closing-a-session) and close its tab, without waiting to be asked. Don't mail it in between: that clears its `pre-closed` record.
+   - **Another session in your fleet:** tell the manager what landed. The manager does the rest.
+   - **Outside Fleet:** you can't ask another session to pre-close or close its tab. It may wake by itself when its PR lands. Otherwise, tell the maintainer which tab needs pre-close. They close it.
+   - **Its tab is already closed:** say so. There's nothing to ask it.
+
+   A session with another open PR, unfinished work or a failed pre-close check stays open. Tell the maintainer which one and why.
 
 A merge is the maintainer's judgment. The agent carries it out and records it.

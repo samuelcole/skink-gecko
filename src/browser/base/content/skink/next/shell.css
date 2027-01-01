@@ -552,7 +552,7 @@
 }
 
 :root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading {
-  --inset: 36px;
+  --inset: 68px;
 }
 
 :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
@@ -970,7 +970,7 @@
   pointer-events: none;
 }
 
-.skink-pane-root .skink-page-back {
+.skink-pane-root :is(.skink-page-back, .skink-page-reload) {
   position: absolute;
   z-index: 2;
   top: 0;
@@ -986,43 +986,79 @@
   color: var(--ink);
 }
 
-.skink-page-back:enabled:hover {
+.skink-pane-root .skink-page-reload { left: 32px; }
+
+:is(.skink-page-back, .skink-page-reload):enabled:hover {
   background-color: var(--press);
 }
 
-.skink-pane-root .skink-page-back:focus-visible {
+.skink-pane-root :is(.skink-page-back, .skink-page-reload):focus-visible {
   /* The 2px ring draws outside its offset, so its outer edge is 3px in. */
   outline-offset: -5px;
 }
 
 :root[pages] [data-testid="add"]:has(.skink-page-back) {
-  padding-inline-start: 36px;
+  padding-inline-start: 68px;
 
   & .skink-address {
-    left: 36px;
+    left: 68px;
   }
 }
 
+/* The browser's load, not Skink's turn or the model download below it. */
+.skink-page-loading {
+  position: absolute;
+  inset: auto 5px 1px;
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.skink-page-loading::after {
+  content: "";
+  display: block;
+  width: min(96px, 28%);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tick);
+  margin-inline-start: 16%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skink-page-loading::after { animation: skink-page-load 1.8s ease-in-out infinite alternate; }
+}
+
+@keyframes skink-page-load {
+  from { margin-inline-start: 8%; }
+  to { margin-inline-start: 64%; }
+}
+
 @media (width < 900px) {
-  .skink-pane-root .skink-page-back {
+  .skink-pane-root :is(.skink-page-back, .skink-page-reload) {
     width: 44px;
     height: 44px;
   }
 
+  .skink-pane-root .skink-page-reload { left: 44px; }
+
   :root[pages] [data-testid="add"]:has(.skink-page-back) {
-    padding-inline-start: 54px;
+    padding-inline-start: 98px;
 
-    & .skink-page-back { top: 9px; left: 6px; }
-    & .skink-address { left: 54px; }
+    & :is(.skink-page-back, .skink-page-reload) { top: 9px; }
+    & .skink-page-back { left: 6px; }
+    & .skink-page-reload { left: 50px; }
+    & .skink-address { left: 98px; }
   }
 
-  [data-bar] :is(.skink-bar-site, .skink-bar-note) {
-    left: 56px;
-  }
-
-  .skink-pane-root [data-bar] .skink-bar-open {
-    left: 44px;
-  }
+  :root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading { --inset: 98px; }
+  [data-bar] :is(.skink-bar-site, .skink-bar-note) { left: 56px; }
+  [data-bar]:has(.skink-page-reload) :is(.skink-bar-site, .skink-bar-note) { left: 96px; }
+  .skink-pane-root [data-bar] .skink-bar-open { left: 44px; }
+  .skink-pane-root [data-bar]:has(.skink-page-reload) .skink-bar-open { left: 88px; }
+  [data-bar] .skink-page-loading { right: var(--button); }
+  [data-bar="up"] .skink-page-loading { top: calc(var(--reply-top) - 4px); bottom: auto; }
 }
 
 :root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
@@ -3694,6 +3730,7 @@
         min-height: 56px;
         /* The button's room: the site and the words beside it end before it. */
         --button: 60px;
+        --reply-top: max(46px, calc(12px + 21em / 17));
         transition: min-height var(--move), background var(--move), box-shadow var(--move);
       }
 
@@ -3704,11 +3741,8 @@
       & [data-testid="composer"] .skink-field {
         min-height: 23px;
         max-height: 115px;
-        /* The site's line is above it, and grows with the text: 27px. */
-        --reply-top: calc(6px + 21em / 17);
+        /* The reply starts below both 44px browser targets and the site. */
         margin: var(--reply-top) 12px 6px;
-        /* Beside Back until the site's line puts the reply below its 44px target. */
-        margin-inline-start: calc(12px + 44px * max(0, sign(44px - var(--reply-top))));
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }

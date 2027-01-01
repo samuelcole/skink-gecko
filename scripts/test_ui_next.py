@@ -4004,6 +4004,184 @@ class UINext(unittest.TestCase):
             shortcut(True)
             self.wait(lambda: at() == b and enabled(), "Forward from the page")
 
+    def test_page_stop_reload(self):
+        requests, gates = [], {}
+
+        class Site(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if not self.path.startswith('/page'):
+                    self.send_error(404)
+                    return
+                part = f'<!doctype html><title>Page {self.path}</title><p>First part of the page.</p>'.encode()
+                tail = b'<script>document.title = "Finished";</script>'
+                gate = gates[self.path]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(part) + len(tail)))
+                self.end_headers()
+                self.wfile.write(part)
+                requests.append(self.path)
+                gate.wait(45)
+                try:
+                    self.wfile.write(tail)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        server = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), Site))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(lambda: [gate.set() for gate in gates.values()])
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs={'ui.prefersReducedMotion': 1})
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+        action = '[data-testid=page-reload]'
+        visible = "[...document.querySelectorAll(arguments[0])].find(b => b.checkVisibility())"
+        def button():
+            return m.execute_script(f"return ({visible})?.getAttribute('aria-label')", [action])
+        def browser(prop):
+            return m.execute_script(f'return window.skinkPaneHost.selected()?.{prop}')
+
+        for i, (width, dark) in enumerate(((1200, False), (1200, True), (320, False), (320, True))):
+            self.look(m, width, 700, dark)
+            if width == 320:
+                m.execute_script("document.querySelector('[data-bar=away] [data-testid=bar]')?.click()")
+                if m.execute_script("return !!document.querySelector('[data-bar=up]')"):
+                    self.real_click(m, '[data-testid=to-list]')
+            route = f'/page{i}'
+            gates[route] = threading.Event()
+            address = f'http://127.0.0.1:{server.server_port}{route}'
+            self.real_type(m, '[data-testid=add-input]', address + Keys.ENTER)
+            self.wait(lambda: route in requests and browser('webProgress.isLoadingDocument'), 'Gecko is loading the held response')
+            self.assertEqual(button(), 'Stop loading page', 'a real load must have a visible Stop button')
+            for zoom in (1, 2):
+                m.execute_script('window.browsingContext.textZoom = arguments[0]', [zoom])
+                geometry = m.execute_script(f"""
+                    const b = {visible};
+                    const back = b.form.querySelector('[data-testid=page-back]');
+                    const {{x, y, width, height}} = b.getBoundingClientRect();
+                    const line = b.form.querySelector('[data-testid=page-loading]');
+                    const work = b.form.querySelector('.skink-work')?.getBoundingClientRect();
+                    return [width, height, back.getBoundingClientRect().right === x,
+                            !work || (x + width <= work.left || y + height <= work.top),
+                            line.checkVisibility(), getComputedStyle(line, '::after').animationName,
+                            b.contains(document.elementFromPoint(x + width / 2, y + height / 2))];
+                """, [action])
+                target = 44 if width == 320 else 32
+                self.assertEqual(geometry, [target, target, True, True, True, 'none', True])
+                self.screenshot(m, f'page-loading-{width}-{dark}-{zoom}')
+            m.execute_script(f"Services.focus.setFocus({visible}, Ci.nsIFocusManager.FLAG_BYKEY)", [action])
+            self.assertTrue(m.execute_script(f"return ({visible}).matches(':focus-visible')", [action]))
+            self.screenshot(m, f'page-stop-focused-{width}-{dark}')
+            m.find_element('css selector', action + ':focus').send_keys(Keys.SPACE)
+            self.wait(lambda: not browser('webProgress.isLoadingDocument') and button() == 'Reload page', 'keyboard Stop to end the load')
+            self.assertTrue(m.execute_script(f'return document.activeElement === ({visible})', [action]))
+            self.assertFalse(m.execute_script(f"return !!({visible}).form.querySelector('[data-testid=page-loading]')", [action]))
+            gates[route].set()
+            self.assertEqual(requests.count(route), 1, 'Stop did not start a reload')
+            self.screenshot(m, f'page-reload-focused-{width}-{dark}')
+            m.find_element('css selector', action + ':focus').send_keys(Keys.ENTER)
+            self.wait(lambda: requests.count(route) == 2 and browser('contentTitle') == 'Finished', 'keyboard Reload to fetch the rest')
+            m.execute_script('window.browsingContext.textZoom = 1')
+
+    def test_page_stop_reload_stops_only_its_turn(self):
+        release_page = threading.Event()
+        m, model, _ = self.errands(release_page=release_page)
+        self.addCleanup(release_page.set)
+        conversation = "return document.getElementById('conversation-root').innerText"
+        stop = '#conversation-root [data-testid=item-stop]'
+        page_action = 'button[data-testid=page-reload]:enabled'
+        partial_page = f'{model.site}/loading.html'
+        ann_page = f'{model.site}/ann.html'
+
+        self.run_item(m, 'visit ann')
+        self.wait(lambda: 'ann' in model.thinking, "Ann's first turn")
+        self.let_go(model, 'ann')
+        self.wait(lambda: 'For ann:' in m.execute_script(conversation), 'the first answer')
+        self.add_item(m, 'hold bob')
+        self.wait(lambda: 'bob' in model.thinking, "Bob's turn")
+        self.conversation(m, 'ann')
+
+        def loading():
+            return m.execute_script('return window.skinkPaneHost.selected()?.webProgress.isLoadingDocument')
+
+        def go(to):
+            m.execute_script('''
+                window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], {
+                    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                });
+            ''', [to])
+
+        for control in (page_action, stop):
+            with self.subTest(control=control):
+                model.gates['ann'].clear()
+                self.real_type(m, '[data-testid=composer-input]', 'hold ann' + Keys.ENTER)
+                self.wait(lambda: 'ann' in model.thinking, 'Ann answering without using the page')
+                release_page.clear()
+                go(partial_page)
+                self.wait(lambda: self.showing(m) == partial_page and loading(), 'Ann’s slow page')
+                self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', [control]), 'the Stop control')
+                if control == stop:
+                    # Skink's button deliberately ignores a press in the first
+                    # half-second after it changes from Send to Stop.
+                    time.sleep(0.55)
+                self.real_click(m, control)
+                self.wait(lambda: not loading(), 'page stopped')
+                self.wait(lambda: not m.execute_script('return !!document.querySelector(arguments[0])', [stop]), 'Ann stopped')
+                self.assertIn('bob', model.thinking, 'Bob is untouched')
+                self.let_go(model, 'ann')
+                self.wait(lambda: 'ann' not in model.thinking, 'release the canceled request')
+                release_page.set()
+                go(ann_page)
+                self.wait(lambda: self.showing(m) == ann_page and not loading(), 'back to Ann’s first page')
+
+        model.gates['ann'].clear()
+        self.real_type(m, '[data-testid=composer-input]', 'hold ann' + Keys.ENTER)
+        self.wait(lambda: 'ann' in model.thinking, 'Ann working with a fully loaded page')
+        self.real_type(m, '[data-testid=composer-input]', 'Do not lose this draft')
+        thinking = "return !!document.querySelector('#conversation-root .skink-work[data-thinks]')"
+        self.wait(lambda: m.execute_script(thinking), 'Ann thinking before Reload')
+        self.wait(lambda: m.execute_script('return document.querySelector(arguments[0])?.ariaLabel', [page_action]) == 'Reload page', 'Reload is available during Ann’s turn')
+        self.real_click(m, page_action)
+        self.wait(lambda: not m.execute_script(thinking), 'Reload stops Ann')
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), 'Do not lose this draft')
+        self.assertIn('bob', model.thinking, 'Reload leaves Bob alone, too')
+        self.let_go(model, 'ann')
+        self.let_go(model, 'bob')
+        self.conversation(m, 'bob')
+        self.wait(lambda: 'For bob: done.' in m.execute_script(conversation), 'Bob finishes normally')
+
+    def test_page_reload_outlasts_the_turn_that_opened_it(self):
+        release_page = threading.Event()
+        release_page.set()
+        m, model, _ = self.errands(release_page=release_page)
+        self.addCleanup(release_page.set)
+        action = 'button[data-testid=page-reload]:enabled'
+        url = f'{model.site}/loading.html'
+
+        self.run_item(m, 'visit loading')
+        self.wait(lambda: self.showing(m) == url and m.execute_script(
+            'return document.querySelector(arguments[0])?.ariaLabel', [action]) == 'Reload page', 'first load', 30)
+        self.assertNotIn('loading', model.thinking, 'Skink is still opening the page, not waiting to answer')
+        was = m.execute_script('return String(window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.innerWindowId)')
+        release_page.clear()
+        self.real_click(m, action)
+
+        # Give the old turn's cancellation time to reach Firefox, but keep the
+        # new response held until then. A cancelled reload cannot show its tail.
+        time.sleep(3)
+        self.assertTrue(m.execute_script('return window.skinkPaneHost.selected().webProgress.isLoadingDocument'),
+                        'the old turn must not stop the person’s reload')
+        reloaded = m.execute_script('return String(window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.innerWindowId)')
+        self.assertNotEqual(reloaded, was, 'Reload started a new document')
+        release_page.set()
+        self.wait(lambda: not m.execute_script('return window.skinkPaneHost.selected().webProgress.isLoadingDocument'), 'reload finished')
+        browser = str(m.execute_script('return window.skinkPaneHost.selected().browserId'))
+        self.assertEqual(self.ui_in_pane(m, browser, "return document.querySelector('p:last-of-type')?.textContent"), 'Second')
+
     def test_page_back_paint_stays_inside_its_target(self):
         site = self.two_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
@@ -21554,7 +21732,7 @@ sys.exit(proc.wait())
 
     KEEPS = {"ann": "herons", "bob": "tortoises", "cat": "beetles", "dan": "otters"}
 
-    def errands(self, **options):
+    def errands(self, *, release_page=None, **options):
         """The app with several tasks allowed, an online AI for them, and a page
         for each name. Returns the window, the AI, and what was pressed."""
         pressed = []
@@ -21565,6 +21743,21 @@ sys.exit(proc.wait())
 
             def do_GET(self):
                 name = Path(urlsplit(self.path).path).stem
+                if name == 'loading' and release_page is not None:
+                    part = b'<!doctype html><title>Loading</title><p>First</p>' + b' ' * 9000
+                    rest = b'<p>Second</p>'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html')
+                    self.send_header('Content-Length', str(len(part) + len(rest)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(part)
+                    release_page.wait(60)
+                    try:
+                        self.wfile.write(rest)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
                 change = {
                     "changed": "document.querySelector('button').textContent = 'A different action'",
                     "replaced": "location.replace('/replacement.html')",

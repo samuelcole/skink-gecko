@@ -25,6 +25,12 @@ export function moveInHistory(browser, forward) {
   else browser.goBack(false);
 }
 
+export function reloadPage(browser) {
+  SkinkAgent.localAddresses.moving(browser);
+  const history = browser.browsingContext?.sessionHistory;
+  history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
+}
+
 export function installMenu() {
   const popup = document.createXULElement("menupopup");
   popup.id = "contentAreaContextMenu";
@@ -98,12 +104,7 @@ export function installMenu() {
     const page = [
       item("Back", () => moveInHistory(browser, false), browser.canGoBackIgnoringUserInteraction),
       item("Forward", () => moveInHistory(browser, true), browser.canGoForward),
-      // Marked as the person's, as Firefox marks going back and forward.
-      item("Reload", () => {
-        SkinkAgent.localAddresses.moving(browser);
-        const history = browser.browsingContext?.sessionHistory;
-        history?.count ? history.reload(Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION) : browser.reload();
-      }),
+      item("Reload", () => reloadPage(browser)),
     ];
     return [spelling, link, image, editing, page].filter(group => group.length);
   }
