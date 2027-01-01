@@ -5092,7 +5092,13 @@ class UINext(unittest.TestCase):
         # Nothing on the list yet: box-on-top, and a suggestion with no fill.
         alone = ghost()
         self.assertEqual(alone[0], "rgba(0, 0, 0, 0)")
-        self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
+        # Memory can't download here. The bar that says so goes under the box's
+        # last line, and nothing above it moves.
+        self.wait_memory(m, "failed", 30)
+        time.sleep(0.8)
+        now = self.box_rect(m)
+        for side in ("left", "top", "width"):
+            self.assertAlmostEqual(early[side], now[side], delta=0.5, msg="the box moved once the list arrived, items null until then")
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
         p0 = self.box_rect(m)
         self.assertGreater(p0["width"], 0, "the box must actually be laid out")
@@ -5745,7 +5751,8 @@ class UINext(unittest.TestCase):
             m.execute_script("for (const move of window.held) move.finish()")
             self.rows_settled(m)
 
-        self.wait_memory(m, "failed", 30)  # its line moves nothing from here on
+        self.wait_memory(m, "failed", 30)  # its bar stays from here on
+        time.sleep(0.8)
         self.rows_settled(m)
         middle = look()
         self.hold_rows(m)
@@ -5766,7 +5773,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: look()["height"] >= 100, "the box at its full size over the page")
         self.screenshot(m, f"{self._testMethodName}-over")
         self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
-        self.wait(lambda: look()["height"] < 40, "one line again")
+        self.wait(lambda: look()["height"] < 40 + 28, "one line again")
         self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
@@ -5787,62 +5794,273 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         self.wait_memory(m, "failed", 30)
-        self.assertIn("Try again", self.memory_line(m)[1])
+        self.assertEqual(self.loading(m)["words"], "Skink can’t remember yet. Try again")
 
-    def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
-        """The memory message is its own row in the list, under your tasks
-        and above the suggestions — never a task (no check circle), never
-        filled. A model-state of
-        "ready" here is a local model with no real archive behind it, so
-        memory always settles on "failed": exactly the state and the Try
-        again button this checks, with no need for a real memory-agent."""
+    def test_the_choices_of_ai_open_beside_the_bar(self):
+        """Opening them with the bar there, in a short window and with text
+        twice the size too, covers neither, and the box's words stay put. In a
+        wide window they don't cover what's listed below."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "Skink-Memory.zip").write_bytes(b"the archive")
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        m = self.run_app(ui_next=True, memory=folder / "Skink-Memory.zip")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            const {fixture} = ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+            fixture.levels = ["low", "medium", "high", "xhigh", "max"];
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT", 30)
+        self.wait(lambda: self.loading(m).get("kind") == "failed", "the bar", 30)
+        measure = lambda: m.execute_script("""
+            const shown = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+            const q = name => [...document.querySelectorAll(name)].find(shown)?.getBoundingClientRect();
+            const meet = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+            const bar = q(".skink-loading[data-kind]"), choices = q(".skink-answer-reveal"), words = q("[data-testid=add-input]");
+            const rows = [...document.querySelectorAll("[data-testid=suggestion]")].filter(shown).map(row => row.getBoundingClientRect());
+            return {bar: !!bar, open: !!choices, top: words.top, over: !!bar && !!choices && meet(bar, choices), covered: !!choices && rows.some(row => meet(row, choices))};
+        """)
+        for width, height, zoom in ((1280, 800, 1), (1280, 800, 2), (1280, 640, 1), (390, 800, 1), (390, 640, 1), (390, 640, 2)):
+            with self.subTest(width=width, height=height, zoom=zoom):
+                self.look(m, width, height)
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.8)
+                closed = measure()
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the choices")
+                time.sleep(0.8)
+                now = measure()
+                self.screenshot(m, f"{self._testMethodName}-{width}x{height}-{zoom}")
+                self.assertEqual([closed["bar"], closed["open"], now["bar"], now["open"], now["over"]], [True, False, True, True, False], now)
+                self.assertAlmostEqual(closed["top"], now["top"], delta=0.6, msg="the words moved")
+                if width > 390:
+                    self.assertFalse(now["covered"], "a suggestion is under the choices")
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: not measure()["open"], "the choices to close")
+
+    def test_the_bar_while_memory_downloads(self):
+        """A bar along the bottom of the box says how much of memory is here:
+        in What's next?, and in the reply once a task is open, never both. Its
+        words are inside it, and a failure's too, with Try again. What you're
+        typing stays where it is as the bar comes. None of it is in the list."""
+        content = b"not the archive" * 40000
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        more, end = threading.Event(), threading.Event()
+        self.addCleanup(more.set)
+        self.addCleanup(end.set)
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                quarter = len(content) // 4
+                self.wfile.write(content[:quarter])
+                more.wait(120)
+                self.wfile.write(content[quarter:3 * quarter])
+                end.wait(120)
+                self.wfile.write(content[3 * quarter:])
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Release))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, memory=folder / "Skink-Memory.zip", files={
-            "suggestions": [{"text": "Try something you haven't before."}],
-            "model-state": {"state": "ready"}})
+            "suggestions": [{"text": "Try something you haven't before."}], "model-state": {"state": "ready"}})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "failed", 30)
         self.add_item(m, "fold the laundry")
         self.wait(lambda: len(self.rows(m)) == 1, "the task")
-        row = m.execute_script("""
-            const row = document.querySelector('[data-testid=memory-row]');
-            const list = document.querySelector('[data-testid=list]');
-            const items = [...list.children];
-            return row && {
-                tag: row.tagName, hasCheckbox: !!row.querySelector('input[type=checkbox]'),
-                fill: getComputedStyle(row).backgroundColor, text: row.textContent,
-                index: items.indexOf(row), itemCount: items.filter(el => el.matches('[data-testid=item]')).length,
-            };
-        """)
-        self.assertIsNotNone(row, "a memory row once there's something to say")
-        self.assertEqual(row["tag"], "li", "a real row in the list")
-        self.assertFalse(row["hasCheckbox"], "never a task: no check circle")
-        self.assertIn("Try again", row["text"])
-        self.assertEqual(row["fill"], "rgba(0, 0, 0, 0)", "never filled")
-        # Right after your tasks (there's one here) and before the
-        # suggestions — none offered in this setup, so simply last.
-        self.assertEqual(row["index"], row["itemCount"], "the memory row sits right after your tasks")
-        self.screenshot(m, f"{self._testMethodName}-failed")
 
-        # Beside a task the words take more lines, so Try again changes how
-        # tall the row is, and what's under it eases to its new place.
-        broken = folder / "broken.zip"
-        broken.write_bytes(b"not the archive")
-        self.serve_memory(m, broken)
-        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "open")
-        self.rows_settled(m)
-        self.hold_rows(m)
+        def check(state, **expected):
+            for width, height, dark in ((1280, 800, False), (1280, 800, True), (390, 800, False), (390, 800, True)):
+                self.look(m, width, height, dark)
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{'dark' if dark else 'light'}")
+                seen = self.loading(m)
+                self.assertEqual({key: seen.get(key) for key in expected}, expected, f"{state}, {width}px: {seen}")
+                self.assertEqual([seen["gaps"], seen["corner"], seen["shown"], seen["same"], seen["under"]], [[0, 0, 0], 0, True, True, True], f"{state}, {width}px: {seen}")
+            self.look(m, 1280, 800)
+            self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"), "no row in the list")
+
+        failed = {"kind": "failed", "words": "Skink can’t remember yet. Try again", "now": None}
+        check("failed", box="add", **failed)
+
+        # A page with no task: the bar is in the box at the top, and the page
+        # makes room for it. On a phone there's none over the page.
+        pages = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (pages / "page.html").write_text("<title>A page</title><p>Words.")
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[self.pages_server(pages).rstrip("/") + "/page.html"])
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page")
+        time.sleep(1)
+        hide = lambda on: m.execute_script("document.documentElement.toggleAttribute('tasks-hidden', arguments[0])", script_args=[on])
+        for hidden in (False, True):
+            hide(hidden)
+            time.sleep(0.8)
+            self.screenshot(m, f"{self._testMethodName}-page{'-alone' if hidden else ''}")
+            seen = self.loading(m)
+            self.assertEqual([seen.get(key) for key in ("box", "words", "gaps", "corner", "shown", "under")],
+                             ["add", failed["words"], [0, 0, 0], 0, True, True], seen)
+            room = m.execute_script("return document.getElementById('panes').getBoundingClientRect().top - document.querySelector('[data-testid=add]').getBoundingClientRect().bottom")
+            self.assertGreaterEqual(room, 8, "the box is above the page")
+        hide(False)
+        self.look(m, 390, 800)
+        time.sleep(0.8)
+        self.screenshot(m, f"{self._testMethodName}-page-390")
+        self.assertEqual(self.loading(m)["bars"], 0)
+        self.look(m, 1280, 800)
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
+        m.execute_script("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            const real = Downloads.createDownload, url = arguments[0];
+            Downloads.createDownload = options => real.call(Downloads, {...options, source: {...options.source, url}});
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/Skink-Memory.zip"])
+        # Every length it's drawn at, from the full red line on.
+        m.execute_script("""
+            window.lengths = [];
+            (function look() {
+                const bar = document.querySelector("[data-testid=loading][data-kind=filling] .skink-loading-fill");
+                if (bar) lengths.push(1 - parseFloat(getComputedStyle(bar).clipPath.match(/inset\\(0px ([\\d.]+)%/)?.[1] ?? 0) / 100);
+                requestAnimationFrame(look);
+            })();
+        """)
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installing")
-        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way")
-        m.execute_script("for (const move of window.held) move.finish()")
-        self.rows_settled(m)
-        self.let_memory_through(m)  # and it isn't what was asked for
+        self.wait(lambda: self.loading(m).get("filled") == 25, f"a quarter, not {self.loading(m)}")
+        time.sleep(1)
+        lengths = m.execute_script("return window.lengths")
+        self.assertTrue(lengths, "the bar was drawn")
+        self.assertLessEqual(max(lengths), 0.26, "it only goes forward")
+        self.assertIn("downloading its memory", self.memory_line(m)[1], "a screen reader hears it once")
+        check("quarter", box="add", kind="filling", filled=25, now="25", words="Downloading memory engine 25%")
+
+        # Larger text, and the bar coming and going under words being typed.
+        for width in (1280, 390):
+            self.look(m, width, 800)
+            m.execute_script("window.browsingContext.textZoom = 2")
+            time.sleep(0.8)
+            self.screenshot(m, f"{self._testMethodName}-large-{width}")
+            seen = self.loading(m)
+            self.assertEqual([seen["shown"], seen["same"], seen["under"]], [True, True, True], f"large, {width}px: {seen}")
+            m.execute_script("window.browsingContext.textZoom = 1")
+        self.look(m, 1280, 800)
+        self.real_type(m, "[data-testid=add-input]", "water the plants")
+        time.sleep(0.8)
+        tops = m.execute_async_script("""
+            const done = arguments[0], root = document.documentElement, words = document.querySelector("[data-testid=add-input]"), box = words.form;
+            const room = root.style.getPropertyValue("--loading-room"), seen = [];
+            const watch = async ms => {
+                for (const end = performance.now() + ms; performance.now() < end;) {
+                    await new Promise(requestAnimationFrame);
+                    seen.push([words.getBoundingClientRect().top, box.getBoundingClientRect().height]);
+                }
+            };
+            (async () => {
+                root.removeAttribute("loading"); root.style.removeProperty("--loading-room");
+                await watch(1000);
+                root.style.setProperty("--loading-room", room); root.setAttribute("loading", "");
+                await watch(600);
+                done(seen);
+            })();
+        """)
+        heights = [round(height, 1) for _, height in tops]
+        self.assertGreater(max(heights) - min(heights), 20, "the box made room, and took it back")
+        self.assertGreater(len(set(heights)), 4, "little by little")
+        self.assertLess(max(top for top, _ in tops) - min(top for top, _ in tops), 0.5, "the words stayed where they were")
+        self.real_type(m, "[data-testid=add-input]", Keys.BACK_SPACE * 16)
+
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: self.loading(m).get("box") == "composer", "the bar in the reply")
+        time.sleep(0.8)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add]').getBoundingClientRect().height"), 32, "the box at the top has no room for it")
+        more.set()
+        self.wait(lambda: self.loading(m).get("filled") == 75, f"three quarters, not {self.loading(m)}")
+        check("reply", box="composer", kind="filling", filled=75, now="75", words="Downloading memory engine 75%")
+        end.set()
         self.wait_memory(m, "failed", 30)
-        self.rows_settled(m)
+        check("reply-failed", box="composer", **failed)
+
+        # Try again goes with the failure, so the box gets the keyboard.
+        more.clear()
+        m.execute_script("document.querySelector('[data-testid=composer] [data-testid=memory-retry]').focus()")
+        m.execute_script("document.activeElement.click()")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input", "the reply to have the keyboard")
+
+    def test_memory_says_how_much_has_arrived(self):
+        """While memory downloads, its state has the percent that's here, from
+        Firefox's own count. There's none when the server doesn't say how big
+        the file is, and none once it's all here or has failed."""
+        content = b"not the archive" * 40000
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        parts = {name: threading.Event() for name in ("half", "end", "unsized")}
+        for part in parts.values():
+            self.addCleanup(part.set)
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                sized = self.path == "/sized"
+                self.send_response(200)
+                if sized:
+                    self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                quarter = len(content) // 4
+                self.wfile.write(content[:quarter])
+                if sized:
+                    parts["half"].wait(60)
+                    self.wfile.write(content[quarter:2 * quarter])
+                    parts["end"].wait(60)
+                    self.wfile.write(content[2 * quarter:])
+                else:
+                    parts["unsized"].wait(60)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Release))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, memory=folder / "Skink-Memory.zip")
+        self.wait_agent_ready(m)
+
+        def download(name):
+            (self.root / name).mkdir()
+            m.execute_async_script("""
+                const [url, dir, done] = arguments;
+                (async () => {
+                  const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+                  const {memoryInstaller} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+                  const real = window.realDownload ??= Downloads.createDownload;
+                  Downloads.createDownload = async options => window.memoryFile = await real.call(Downloads, {...options, source: {...options.source, url}});
+                  window.memoryInstall = await memoryInstaller(dir, {}, digest => digest.slice(0, 16));
+                  window.memoryInstall.ensureInstalled();
+                })().then(() => done(), error => done(String(error)));
+            """, script_args=[f"http://127.0.0.1:{server.server_port}/{name}", str(self.root / name)])
+
+        state = lambda: m.execute_script("return {...window.memoryInstall.status()}")
+        arrived = lambda: m.execute_script("return window.memoryFile?.currentBytes ?? 0")
+        quarter = len(content) // 4
+        download("sized")
+        self.wait(lambda: arrived() == quarter, "the first quarter")
+        self.wait(lambda: state() == {"state": "installing", "step": "python", "percent": 25}, f"25 percent, not {state()}", 5)
+        parts["half"].set()
+        self.wait(lambda: arrived() == 2 * quarter, "the second quarter")
+        self.wait(lambda: state() == {"state": "installing", "step": "python", "percent": 50}, f"50 percent, not {state()}", 5)
+        parts["end"].set()
+        self.wait(lambda: state() == {"state": "failed"}, f"a refused file to be just that, not {state()}")
+
+        download("unsized")
+        self.wait(lambda: arrived() == quarter, "the first of a file with no size")
+        self.assertEqual(state(), {"state": "installing", "step": "python"})
+        m.execute_async_script("window.memoryInstall.cancel().then(() => arguments[0]())")
+        self.assertEqual(state(), {"state": "not-installed"})
 
     def test_a_rows_actions_stay_in_it(self):
         """Pointing at a task shows what can be done with it, in its own row:
@@ -8061,20 +8279,33 @@ class UINext(unittest.TestCase):
         self.assertEqual(list(models.iterdir()), [])
         mode["now"] = "break"
 
-        # The same from the line at the bottom, with no task to say it on.
+        # The same in the bar, with no task to say it on.
         line = lambda: self.model_line(m)
         self.complete_item(m)
         self.wait(lambda: self.rows(m) == [], "the task to go")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
-        self.wait(lambda: "didn’t finish" in line() and "Try again" in line(), "the line to say so")
+        self.wait(lambda: self.loading(m).get("words") == "Skink’s AI didn’t download. Try again", "the bar to say so")
         self.screenshot(m, f"{self._testMethodName}-line")
+        # Try again asks again. After a no the button is gone, and the box has the keyboard.
+        m.execute_script("document.querySelector('[data-testid=model-retry]').focus()")
+        self.real_click(m, "[data-testid=model-retry]")
+        self.choose(m, "cancel")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the box to have the keyboard")
+        self.assertEqual(self.loading(m)["bars"], 0)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: self.loading(m).get("words") == "Skink’s AI didn’t download. Try again", "the bar to say so again")
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "couldn’t finish the download" in (m.execute_script(
             "return document.querySelector('[data-testid=choice-error]')?.textContent") or ""), "the question to say why")
         mode["now"] = "hold"
         self.choose(m, "local")
         self.wait(lambda: "Downloading 50%" in line(), "the download the person started")
+        # Memory comes after it, in the same bar.
+        self.wait(lambda: self.loading(m).get("filled") == 46, f"the bar to be half way through the AI, not {self.loading(m)}")
+        self.assertLessEqual(self.loading(m)["filled"], 47, "it never slides back from the full line before it")
+        self.screenshot(m, f"{self._testMethodName}-bar")
         self.add_item(m, "say Hello.")
         self.wait(lambda: status() == "Downloading 50%. Starts when done.", "a task to wait for it")
         self.real_click(m, "[data-testid=item-stop]")
@@ -8682,8 +8913,10 @@ class UINext(unittest.TestCase):
             return m.execute_script("""
                 const form = document.querySelector(`[data-testid=${arguments[0]}]`), f = form.getBoundingClientRect();
                 const b = form.querySelector(".skink-work, button[type=submit]").getBoundingClientRect(), row = (b.top + b.bottom) / 2;
+                // Skink's bar is under it, with a button of its own.
+                const bottom = form.querySelector(".skink-loading[data-kind]")?.getBoundingClientRect().top ?? f.bottom;
                 return {"left of the button": [b.left - 12, row], "the row's start": [f.left + 14, row],
-                        "the bottom edge": [(f.left + f.right) / 2, f.bottom - 4], "under the button": [(b.left + b.right) / 2, f.bottom - 4]};
+                        "the bottom edge": [(f.left + f.right) / 2, bottom - 4], "under the button": [(b.left + b.right) / 2, bottom - 4]};
             """, [box])
         def presses(box):
             for name, (x, y) in places(box).items():
@@ -14759,8 +14992,8 @@ class UINext(unittest.TestCase):
 
     def wait_memory(self, m: Marionette, state: str, timeout=15) -> None:
         self.wait(lambda: (self.memory_line(m) or [None])[0] == state, f"memory to be {state!r}", timeout)
-        if state == "installed":
-            self.assertEqual(self.memory_line(m)[1], "")
+        if state == "installed":  # said only after the line has said otherwise
+            self.assertIn(self.memory_line(m)[1], ("", "Skink can remember now."))
             self.assertEqual(m.execute_script("return document.querySelector('[data-testid=memory-state]').parentElement.getBoundingClientRect().height"), 0)
 
     def wait_memory_without_the_account(self, m) -> None:
@@ -14821,33 +15054,51 @@ class UINext(unittest.TestCase):
         """What's beside the finished services in their folder."""
         return [path.name for path in (self.data_root / "service/runtimes").glob("*") if not (path / "installed").exists()]
 
+    def loading(self, m: Marionette) -> dict:
+        """The bar in the box there is to type in, as drawn: its words, how
+        much is filled, and how it lies against the box's own edge."""
+        return m.execute_script("""
+            const bars = [...document.querySelectorAll("[data-testid=loading][data-kind]")].filter(el => el.getClientRects().length);
+            if (bars.length !== 1) return {bars: bars.length};
+            const bar = bars[0], box = bar.closest("form"), at = bar.getBoundingClientRect(), around = box.getBoundingClientRect();
+            const line = parseFloat(getComputedStyle(box).boxShadow.match(/(\\d+)px inset/)?.[1] ?? 0), px = name => parseFloat(getComputedStyle(name === "box" ? box : bar).borderBottomLeftRadius);
+            const row = bar.querySelector(".skink-loading-row"), fill = bar.querySelector(".skink-loading-fill"), parts = [...row.children];
+            const textOf = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+            const seen = parts.map(textOf), cut = fill && getComputedStyle(fill).clipPath.match(/inset\\(0px ([\\d.]+)%/);
+            const over = [...box.querySelectorAll("textarea, .skink-box-foot > *, .skink-work, .skink-main, .skink-address")].filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect().bottom);
+            return {bars: 1, kind: bar.dataset.kind, box: box.dataset.testid, now: bar.getAttribute("aria-valuenow"),
+                    words: row.innerText.replace(/\\s+/g, " ").trim(), height: at.height,
+                    filled: fill ? (cut ? Math.round(100 - cut[1]) : 100) : null,
+                    same: !fill || fill.innerText === row.innerText && [...fill.children].every((el, i) => Math.abs(textOf(el).left - seen[i].left) < 0.5),
+                    gaps: [at.left - around.left, around.right - at.right, around.bottom - at.bottom].map(gap => Math.round(gap - line)),
+                    corner: px("bar") - (px("box") - line),
+                    under: over.every(bottom => bottom <= at.top + 0.5),
+                    shown: seen.every(text => text.width > 0 && text.left >= at.left && text.right <= at.right && text.top >= at.top && text.bottom <= at.bottom)
+                      && seen.every((text, i) => !i || text.left >= seen[i - 1].right || text.top >= seen[i - 1].bottom)};
+        """)
+
     def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
-        """The memory row is a row of its own in the list now,
-        never sharing a place with Skink's own name: there's nothing left
-        for it to push there, in the box's own footer or the window's
-        corner, wherever that is right now. This instead checks the memory
-        row itself is fully on show, in the list, not pushing a task's own
-        row out from under the box (its place is held for it, under the
-        tasks, the same as any other row's own arrival would)."""
+        """Memory shows in the box alone: a bar along its bottom edge, and for
+        a failure its words inside it. The list has no row about it, and
+        Skink's own name stays where it is."""
+        kind = "filling" if state == "installing" else "failed"
         for width in (1440, 900, 800, 390):
             m.set_window_rect(width=width, height=820)
             self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
             if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
                 self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
                 self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=model-change]').getClientRects().length"), "the list")
-            seen = m.execute_script("""
-                const name = document.querySelector("[data-testid=model-change]");
-                const row = document.querySelector("[data-testid=memory-row]");
-                const at = () => { const {x, y} = name.getBoundingClientRect(); return [x, y]; };
-                const now = at(), box = row.getBoundingClientRect(), was = row.style.display;
-                row.style.display = "none"; // out of the flow, same place in the list, to measure without it
-                const without = at();
-                row.style.display = was;
-                return {now, without, shown: box.height > 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight};
-            """)
-            self.assertEqual(seen["now"], seen["without"], f"the memory row moved Skink's own name at {width}px, {state}")
-            self.assertTrue(seen["shown"], f"{width}px, {state}: {seen}")
+            self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"))
+            time.sleep(0.8)
             self.screenshot(m, f"{self._testMethodName}-{state}-{width}")
+            seen = self.loading(m)
+            if seen["bars"]:  # a narrow window's list has no box for the open task
+                self.assertEqual([seen["kind"], seen["gaps"], seen["corner"], seen["shown"], seen["same"], seen["under"]], [kind, [0, 0, 0], 0, True, True, True], f"{width}px: {seen}")
+            left = lambda: m.execute_script("return document.querySelector('[data-testid=model-change]').getBoundingClientRect().left")
+            now = left()
+            m.execute_script("for (const el of document.querySelectorAll('.skink-loading')) el.style.display = 'none'")
+            self.assertEqual(left(), now, f"Skink's own name moved at {width}px, {state}")
+            m.execute_script("for (const el of document.querySelectorAll('.skink-loading')) el.style.display = ''")
         m.set_window_rect(width=1440, height=820)
 
     REAL_MEMORY = unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT") and os.environ.get("SKINK_MEMORY_ARCHIVE"),
@@ -14863,7 +15114,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
         self.wait_agent_ready(m)
         self.wait_memory(m, "failed", 30)
-        self.assertIn("Nothing is being remembered", self.memory_line(m)[1])
+        self.assertIn("can’t remember yet", self.memory_line(m)[1])
         self.check_memory_line_moves_nothing(m, "failed")
         self.ask_scripted(m, "I like birch spoons.")
         self.assertFalse(self.kept("birch"))
@@ -15061,7 +15312,7 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "installed")
         self.ask_scripted(m, "I like birch spoons.")
         self.wait(lambda: len(self.facts()) == 1, "the first one to be remembered")
-        self.assertEqual(self.memory_line(m), ["installed", ""])
+        self.assertEqual(self.memory_line(m)[0], "installed")
         self.ask_scripted(m, "Forget the full disk.")
         self.wait_memory(m, "saveFailed")
         words = "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget."
@@ -15118,6 +15369,8 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: not m.execute_script(self.FOUND), "deleted before memory started")
         self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
+        self.assertEqual(self.loading(m).get("kind"), "starting")
+        self.screenshot(m, f"{self._testMethodName}-bar")
         self.assertEqual(self.facts(), [])
         self.wait_memory(m, "installed", 60)
         self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
@@ -15343,7 +15596,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "unreadable")
-        self.assertIn("The file is still on your computer, unchanged.", self.memory_line(m)[1])
+        self.assertIn("They’re still on your computer, unchanged.", self.memory_line(m)[1])
         self.screenshot(m, self._testMethodName + "-unreadable")
         python.write_text("#!/bin/sh\nexit 1\n")
         self.real_click(m, "[data-testid=memory-retry]")
@@ -15786,12 +16039,16 @@ class UINext(unittest.TestCase):
                     const words = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
                     const warning = document.querySelector("[data-testid=storage-warning]"), list = warning.closest(".skink-rows");
                     const text = words(warning), box = list.getBoundingClientRect(), right = Math.min(box.left + list.clientWidth, innerWidth);
-                    const rows = [...list.querySelectorAll("[data-testid=memory-state], [data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
+                    // With nothing else in the list, the row that says memory lost a message, as it would be.
+                    const lost = Object.assign(document.createElement("li"), {className: "skink-row-memory", textContent: "Skink couldn't save"});
+                    warning.after(lost);
+                    const rows = [lost, ...list.querySelectorAll("[data-testid=suggestion-accept]")].filter(el => el.innerText.trim());
                     const out = rows.length ? [] : ["no rows to compare with"];
                     for (const row of rows) {
                       const at = words(row).left;
                       if (Math.abs(text.left - at) > 1) out.push(`the warning's words start at ${text.left}, and "${row.innerText.slice(0, 20)}" at ${at}`);
                     }
+                    lost.remove();
                     const room = [text.left - Math.max(box.left, 0), right - text.right];
                     if (room[0] < 16 || room[1] < room[0] - 1) out.push(`${room[0]}px on the left of the words and ${room[1]}px on the right`);
                     return out;
@@ -16194,7 +16451,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
                          memory=Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True))
         self.wait_agent_ready(m)
         self.wait_memory(m, "room", 30)
-        self.assertIn("Free up 2 GB", self.memory_line(m)[1])
+        self.assertIn("needs 2 GB free", self.memory_line(m)[1])
         self.check_memory_line_moves_nothing(m, "room")
         self.ask_scripted(m, "I like birch spoons.")
         self.assertFalse(self.kept("birch"))
@@ -19213,12 +19470,19 @@ sys.exit(proc.wait())
             return [field.value, r.x, r.y, r.width, r.height];
         """)
         before = box()
+
+        def stays():  # the bar for memory can come or go meanwhile, and round it by 1/60px
+            now = box()
+            self.assertEqual(now[0], before[0])
+            for was, is_now in zip(before[1:], now[1:]):
+                self.assertAlmostEqual(was, is_now, delta=0.5)
+
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the three account choices")
-        self.assertEqual(box(), before)
+        stays()
         self.real_type(m, "[role=slider]", Keys.ESCAPE)
         self.wait(lambda: "Deep" not in self.model_line(m), "Escape to close the choices")
-        self.assertEqual(box(), before)
+        stays()
         self.assertTrue(m.execute_script("return document.activeElement.matches('[data-testid=model-change]')"))
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the choices to open again")
@@ -21748,7 +22012,8 @@ sys.exit(proc.wait())
         self.assertEqual(self.row(m, "ann")["status"], "Otari needs you to sign in again.")
         self.real_click(m, "[data-testid=model-change]")
         self.pick_otari(m, server)
-        self.wait(lambda: "Otari" in self.model_line(m), "signed back in", 30)
+        # "Sign in to Otari" has the name too, while it's still signing in.
+        self.wait(lambda: "Otari" in self.model_line(m) and not m.execute_script("return !!document.querySelector('[data-testid=model-progress]')"), "signed back in", 30)
         self.assertEqual(self.row(m, "ann")["run"], "Try again")
         m = self.restart(m)
         self.addCleanup(self.screenshot, m, self._testMethodName)
