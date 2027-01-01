@@ -2315,6 +2315,11 @@
   min-width: 0;
 }
 
+/* Only the words give way. */
+.skink-voice > .skink-dictation {
+  min-width: 44px;
+}
+
 .skink-voice > .skink-dictation + .skink-dictation {
   margin-inline-start: 0;
 }

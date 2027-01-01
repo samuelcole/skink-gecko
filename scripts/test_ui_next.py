@@ -14321,6 +14321,10 @@ while head := sys.stdin.buffer.read(4):
             self.assertAlmostEqual(zoom(), 1.1, places=2)
             self.assertIn("Skink is busy. Say that again when it’s done.", told)
         self.screenshot(m, f"{self._testMethodName}-busy")
+        self.assertGreaterEqual(m.execute_script("""
+            const box = id => document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
+            return box("voice-commands").left - box("dictate").right;
+        """), 0, "the longer words push one button over the other")
 
         def allow():
             self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
