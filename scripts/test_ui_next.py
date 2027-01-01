@@ -228,6 +228,7 @@ absolute paths:
 import base64
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -242,6 +243,7 @@ import threading
 import time
 import unittest
 import urllib.request
+import wave
 import zlib
 from collections import Counter
 from functools import partial
@@ -14171,6 +14173,201 @@ class UINext(unittest.TestCase):
         self.assertEqual(used, [], "the tool still needs permission after the check")
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: used == ["/used"], "the page's tool to run", timeout=30)
+
+    # Stands in for the recognizer's helper: for each phrase it's sent, the next
+    # line of a file.
+    HEARD = """#!PYTHON
+import struct, sys
+print("ready", flush=True)
+first = True
+while head := sys.stdin.buffer.read(4):
+    sys.stdin.buffer.read(4 * struct.unpack("<I", head)[0])
+    lines = [] if first else open("WORDS").read().splitlines()
+    if lines:
+        open("WORDS", "w").write("\\n".join(lines[1:]))
+    print(lines[0] if lines else "", flush=True)
+    first = False
+"""
+    # A microphone with a tone each time it's told to make one. Never quite
+    # silent otherwise, like a real one: Firefox passes on no samples at all then.
+    MICROPHONE = """
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => {
+          const ctx = new AudioContext({ sampleRate: 16000 });
+          const out = ctx.createMediaStreamDestination(), gain = new GainNode(ctx, { gain: 0.0001 });
+          const tone = new OscillatorNode(ctx, { frequency: 300 });
+          tone.connect(gain).connect(out);
+          gain.connect(new GainNode(ctx, { gain: 0 })).connect(ctx.destination);
+          tone.start();
+          await ctx.resume();
+          window.sayIt = () => {
+            gain.gain.setValueAtTime(0.3, ctx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime + 0.5);
+          };
+          return out.stream;
+        } });
+    """
+
+    @unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT"), "needs a Mac and SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_spoken_commands_control_the_page(self):
+        """Words said to the window let its AI scroll, zoom, go back and play,
+        for that one message. The same words typed don't, and Play asks."""
+        sound = io.BytesIO()
+        with wave.open(sound, "wb") as out:
+            out.setnchannels(1), out.setsampwidth(2), out.setframerate(8000)
+            out.writeframes(bytes(2 * 8000 * 60))
+
+        class Player(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                audio = self.path == "/sound.wav"
+                body = sound.getvalue() if audio else (
+                    f"<!doctype html><title>top quiet</title><audio src=/sound.wav></audio>"
+                    "<script>const a = document.querySelector('audio'); setInterval(() => "
+                    "document.title = (scrollY > 50 ? 'down' : 'top') + (a.paused ? ' quiet' : ' playing'), 50)</script>"
+                    f"<p>{self.path}</p><p style='height:9000px'>Shelves").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav" if audio else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Player))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        prefs = {"media.navigator.streams.fake": True, "media.navigator.permission.fake": True, "skink.voice.commands": True}
+        words = Path(self.enterContext(tempfile.TemporaryDirectory())) / "words"
+
+        # The helper goes in after the copy is made, and before the app starts.
+        launch = self.launch
+
+        def with_helper(url=None):
+            helper = resources(self.root / APP_NAME) / "bin/parakeet/recognize"
+            helper.unlink()
+            helper.write_text(self.HEARD.replace("PYTHON", sys.executable).replace("WORDS", str(words)))
+            helper.chmod(0o755)
+            return launch(url)
+
+        self.launch = with_helper
+        m = self.run_app(ui_next=True, scripted_model=True, extra_prefs=prefs)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        m.execute_script(self.MICROPHONE)
+
+        count = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn]').length")
+        busy = lambda: m.execute_script("return !!document.querySelector('[data-testid=item-stop]')")
+        asks = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt] p')?.innerText ?? null")
+        control = lambda action: " CALL " + json.dumps([dict(name="pages__browser_control", arguments=dict(action=action))])
+        at = lambda: m.execute_script("return window.skinkPaneHost.selected()?.currentURI.spec")
+
+        # The page tells where it is through its title.
+        title = lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle")
+        zoom = lambda: m.execute_script("return window.skinkPaneHost.selected().fullZoom")
+
+        def typed(text):
+            before = count()
+            self.real_type(m, "[data-testid=composer-input]", text + Keys.ENTER)
+            self.wait(lambda: count() > before and not busy(), "the typed turn to end", timeout=30)
+
+        def say(text, question=False):
+            before = count()
+            words.write_text(text)
+            m.execute_script("window.sayIt()")
+            self.wait(lambda: count() > before, f"{text} to be sent", timeout=20)
+            self.wait(lambda: asks() if question else not busy(), "the spoken turn to end or ask", timeout=30)
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=url + "one"))]))
+        self.wait(lambda: title() == "top quiet" and not busy(), "the page", timeout=30)
+
+        typed("Scroll down." + control("scroll_down_page"))
+        self.assertEqual(title(), "top quiet", "typed words scrolled the page")
+
+        self.real_type(m, "[data-testid=composer-input]", "half a thought")
+        self.real_click(m, "[data-testid=voice-commands]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=commands-status]').textContent")
+                  == "Listening for commands", "the microphone")
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=dictate]').getAttribute('aria-disabled')"), "true")
+        self.screenshot(m, f"{self._testMethodName}-listening")
+        say("Scroll down." + control("scroll_down_page"))
+        self.wait(lambda: title() == "down quiet", "the page to scroll")
+        say("Zoom in." + control("zoom_in"))
+        self.assertAlmostEqual(zoom(), 1.1, places=2)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), "half a thought")
+
+        # Play asks each time. No keeps it quiet.
+        say("Play it." + control("play"), question=True)
+        self.assertEqual(asks(), f"Skink wants to play what’s on {url[:-1]}.")
+        self.screenshot(m, f"{self._testMethodName}-play")
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: not busy(), "the turn to end", timeout=30)
+        self.assertEqual(title(), "down quiet")
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not busy(), "the turn to end", timeout=30)
+
+        say("Play it." + control("play"), question=True)
+        allow()
+        self.wait(lambda: title() == "down playing", "the sound")
+        say("Pause." + control("pause"))
+        self.wait(lambda: title() == "down quiet", "the sound to stop")
+
+        # Stop while it asks is a no, and so is using the page yourself.
+        say("Play it." + control("play"), question=True)
+        self.real_click(m, "[data-testid=item-stop]")
+        self.wait(lambda: not busy() and not asks(), "the turn to stop", timeout=30)
+        say("Play it." + control("play"), question=True)
+        m.execute_script("""
+            const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+            for (const type of ["mousedown", "mouseup"])
+              window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});
+        """)
+        time.sleep(0.3)  # the page's process reports it
+        if asks():
+            allow()
+        self.wait(lambda: not busy(), "the turn to end", timeout=30)
+        time.sleep(1)
+        self.assertEqual(title(), "down quiet", "played after Stop, or while the person used the page")
+
+        # A yes is for the page it was asked about, not the one there now.
+        say("Play it." + control("play"), question=True)
+        m.execute_script("window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], "
+                         "{triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()})", script_args=[url + "two"])
+        self.wait(lambda: at() == url + "two" and title() == "top quiet", "the other page")
+        if asks():
+            allow()
+        self.wait(lambda: not busy(), "the turn to end", timeout=30)
+        time.sleep(1)
+        self.assertEqual(title(), "top quiet", "a yes about one page played another")
+
+        say("Go back." + control("back"))
+        self.wait(lambda: at() == url + "one", "the page before")
+
+        # Both buttons, the words and Send fit in a narrow window.
+        m.set_window_rect(width=390, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 390, "the narrow window")
+        time.sleep(1)  # the conversation slides up
+        self.screenshot(m, f"{self._testMethodName}-narrow")
+        gap, room = m.execute_script("""
+            const box = id => document.querySelector(`[data-testid=${id}]`).getBoundingClientRect();
+            return [box("voice-commands").left - box("dictate").right, box("composer-send").left - box("commands-status").right];
+        """)
+        self.assertLess(gap, 12, "the two buttons are apart")
+        self.assertGreaterEqual(room, 0, "Send covers the words")
+        m.set_window_rect(width=1280, height=800)
+        self.wait(lambda: m.execute_script("return innerWidth") == 1280, "the wide window")
+
+        # What was said gave those turns the controls, and no later one.
+        before = zoom()
+        m.execute_script("document.querySelector('[data-testid=voice-commands]').click()")
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.wait(lambda: not busy(), "the turn to end", timeout=30)
+        typed("Zoom in." + control("zoom_in"))
+        self.assertEqual(zoom(), before, "typed words zoomed the page")
 
     def add_memory(self, app: Path, data: Path) -> None:
         """Installs a stand-in memory service the way a download leaves it.

@@ -60,10 +60,10 @@ test("only the agent's web search can say it looked in completed tasks", () => {
   assert.deepEqual(from("pages__web_search", true, page), { page });
 });
 
-test("only the agent's own click, type and level questions bring their own details", () => {
+test("only the agent's own click, type, level and Play questions bring their own details", () => {
   const ask = { kind: "actions" }, page = { site: "shop.example", tool: "buy", documentId: 7 };
   const from = (title, page) => questionMeta({ title, _meta: { skink: { ask, page: "forged" }, other: 1 } }, page);
-  for (const title of ["pages__webpane_act", "pages__set_site_level"]) assert.deepEqual(from(title), { skink: { page: null, ask } });
+  for (const title of ["pages__webpane_act", "pages__set_site_level", "pages__browser_control"]) assert.deepEqual(from(title), { skink: { page: null, ask } });
   for (const title of ["shop__buy", "pages__webpane_act2", "other__webpane_act", "pages__webpane_open", undefined])
     assert.deepEqual(from(title), { skink: { page: null } }, title);
   // A page's tool never does, whatever it's called.

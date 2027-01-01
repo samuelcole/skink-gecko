@@ -35,7 +35,7 @@ export function ComposerDictation({ source, visible, draft, replace, submit, inp
     }
   }} />;
   if (!source.commands || !command) return dictation;
-  return <>
+  return <div className="skink-voice">
     {dictation}
     <DictationButton mode="commands" source={source} disabled={using === "dictation"} note={missed ? "Skink is busy. Say that again when it’s done." : ""}
       onActive={on => {
@@ -48,7 +48,7 @@ export function ComposerDictation({ source, visible, draft, replace, submit, inp
         // The next one waits for this one's answer.
         if (await command(words.trim()) === null && !signal.aborted) setMissed(true);
       }} />
-  </>;
+  </div>;
 }
 
 function ownsKeyboard(field: HTMLTextAreaElement | null): boolean {

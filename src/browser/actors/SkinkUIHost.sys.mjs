@@ -646,6 +646,9 @@ export function connect(window) {
     if (!uri || !["http", "https"].includes(uri.scheme)) return tools;
     const global = browser.browsingContext?.currentWindowGlobal;
     if (!global || global.documentPrincipal?.originNoSuffix !== uri.prePath) return tools;
+    const documentId = String(global.innerWindowId);
+    // Any page has these, with tools of its own or not.
+    if (turns.get(pane.task)?.spoken) tools.push(browserControl(uri.prePath, documentId));
     const record = SkinkAgent.page(browser);
     if (!record || record.actor.manager !== global) return tools;
     let hostPort;
@@ -656,8 +659,6 @@ export function connect(window) {
     }
     const prefix = sanitizeHostPort(hostPort);
     if (!prefix) return tools;
-    const documentId = String(global.innerWindowId);
-    if (turns.get(pane.task)?.spoken) tools.push(browserControl(uri.prePath, documentId));
     const seen = new Set(tools.map(tool => tool.name));
     for (const tool of record.tools) {
       if (!tool || typeof tool.name !== "string" || !RAW_TOOL_NAME.test(tool.name)) continue;
