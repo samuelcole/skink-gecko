@@ -4,7 +4,7 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 
 **start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge, apart from the manager's [standing yes](#the-managers-standing-yes) for docs and tests. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session, and a merge leads straight to it. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
 
-A session resolves one ticket, then closes. Record decisions, reasons and next steps as you go, on the ticket, in the PR or in the docs, so that closing costs nothing. If you find new work, file a ticket for a new session. Don't take it on yourself. Fixes that [Leave it better](#leave-it-better-than-you-found-it) allows still belong in your change. This is for sessions that own a ticket. The [manager](managing.md) and a standing reviewer stay open longer, and write their decisions onto tickets too.
+A session resolves one ticket, then closes. Record decisions, reasons and next steps as you go, on the ticket, in the PR or in the docs, so that closing costs nothing. If you find new work, file a ticket for a new session. Don't take it on yourself. Fixes that [Leave it better](#leave-it-better-than-you-found-it) allows still belong in your change. This is for sessions that own a ticket. Only the [manager](managing.md) stays open longer, and it writes its decisions onto tickets too.
 
 | Skill | Outcome |
 | --- | --- |
@@ -160,6 +160,8 @@ Every worker brief carries these invariants:
 - *max*: broad, high-risk work.
 
 These areas are deep at minimum, whatever the diff size: what pages can reach (page actors, page tools, page text sent to a model), permissions and tool approval, the agent's link to the browser, memory, and secrets. The standard finder's first angle is **correctness**; copy, docs, test coverage and effects in other files come second. Self-review is called self-review.
+
+Each PR, or set of companion PRs, gets a fresh reviewer session, because a long-lived one resends its old reviews with every new one. It stays for that PR's rechecks, then runs pre-close and closes when the PR merges, closes or is dropped, even though it owns no PR.
 
 **Coverage is reviewed, not assumed.** Map each required outcome and each changed behavior to a test at the right boundary. Add missing edge, failure and regression cases. Material gaps block readiness unless the maintainer accepts the risk.
 
