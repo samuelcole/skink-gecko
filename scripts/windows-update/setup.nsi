@@ -44,4 +44,10 @@ Section
     Sleep 600000
   ${EndIf}
   CopyFiles /SILENT "$EXEDIR\core\*.*" "$INSTDIR"
+  ; Mozilla's installer starts this list again too.
+  RMDir /r "$INSTDIR\uninstall"
+  CreateDirectory "$INSTDIR\uninstall"
+  FileOpen $0 "$INSTDIR\uninstall\shortcuts_log.ini" w
+  FileWrite $0 "new list"
+  FileClose $0
 SectionEnd

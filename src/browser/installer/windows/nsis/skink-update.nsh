@@ -276,6 +276,12 @@ Function SkinkUpdate
       ${OrIf} $0 <> 0
         StrCpy $SkinkResult "installer failed"
       ${Else}
+        ; The installer starts this list again without the shortcuts it was told to skip,
+        ; and the uninstaller removes only the ones listed.
+        ${If} ${FileExists} "$INSTDIR.old\uninstall\shortcuts_log.ini"
+          CopyFiles /SILENT "$INSTDIR.old\uninstall\shortcuts_log.ini" "$INSTDIR\uninstall"
+        ${EndIf}
+        ClearErrors
         StrCpy $SkinkCore "$EXEDIR\core"
         ${Locate} "$SkinkCore" "/L=F /M=*.* /S=0B" "SkinkCheckFile"
         ${If} ${Errors}

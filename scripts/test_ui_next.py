@@ -13647,6 +13647,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.chats(server), "the outstanding request", 30)
         press("Restart to update")
         self.assertEqual(bar(), [0, "Skink is still working. Restarting now stops it.", "Restart now", "Later"])
+        self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "the rows to be there")
         self.screenshot(m, self._testMethodName)
         press("Later")
         self.assertEqual(bar(), ready)

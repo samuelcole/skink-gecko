@@ -66,7 +66,8 @@ function OldApp($Folder) {
   StopAll
   Remove-Item "$Folder*", "$work\opened.txt", "$work\installed.txt", "$work\hanging" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-ItemProperty $run SkinkUpdate -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory "$Folder\bin" | Out-Null
+  New-Item -ItemType Directory "$Folder\bin", "$Folder\uninstall" | Out-Null
+  Set-Content "$Folder\uninstall\shortcuts_log.ini" 'old list'
   Copy-Item "$work\old.exe" "$Folder\skink.exe"
   Set-Content "$Folder\bin\agent.txt" 'old agent'
   Set-Content "$Folder\kept.txt" 'a file the installer does not know'
@@ -151,6 +152,7 @@ Test 'an update waits for Skink, installs and reopens it' {
   Check 'the new version is complete' (Is $app 'new')
   WaitFor 'Skink to reopen' { @(Opened).Count -eq 2 }
   Check 'the new version opened once' (@(Opened)[1] -eq 'new')
+  Check 'the uninstaller still knows every shortcut' ((Get-Content "$app\uninstall\shortcuts_log.ini") -eq 'old list')
   Check 'nothing is left beside it' (Clean $app)
   Check 'the retry is gone' (-not (Retry))
 }

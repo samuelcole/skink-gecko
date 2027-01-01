@@ -8,9 +8,10 @@ if ($setup.Count -ne 1) { throw "Want one installer in dist, found $($setup.Coun
 $installer = "$env:PUBLIC\skink-setup.exe"
 Copy-Item $setup[0].FullName $installer
 
+$failed = @()
 function Check($what, $ok) {
-  if (-not $ok) { throw "FAIL $what" }
-  Write-Output "ok   $what"
+  if ($ok) { Write-Output "ok   $what" }
+  else { $script:failed += $what; Write-Output "FAIL $what" }
 }
 function Programs($Folder) { @(Get-Process skink -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Folder\*" }) }
 function Close($Folder) {
@@ -18,7 +19,8 @@ function Close($Folder) {
   Start-Sleep 2
 }
 function Files($Folder) {
-  Get-ChildItem $Folder -Recurse -File | ForEach-Object { "$($_.FullName.Substring($Folder.Length)) $($_.Length)" }
+  # The installer's own log and its record of the install differ each time.
+  Get-ChildItem $Folder -Recurse -File | Where-Object { $_.Name -notin 'install.log', 'installation_telemetry.json' } | ForEach-Object { "$($_.FullName.Substring($Folder.Length)) $($_.Length)" }
 }
 function Update($Folder, $Options = @{}) {
   # Stand in for an older version: one changed file, and one this version doesn't have.
@@ -72,3 +74,4 @@ try {
   Remove-LocalUser skinkperson
   Remove-Item $installer
 }
+if ($failed) { throw "$($failed.Count) failed" }
