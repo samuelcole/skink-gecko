@@ -507,6 +507,11 @@
   --thick: 3px;
 }
 
+/* The one-line box over a page. */
+:root:is([open], [pages]) [data-testid="add"]:not([data-over]) .skink-loading {
+  --thick: 2px;
+}
+
 :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
   --edge-line: 2px;
 }
@@ -594,6 +599,11 @@
   .skink-loading * {
     forced-color-adjust: none;
   }
+
+  /* The box's edge is a real one here, and focus is a line outside it. */
+  :is([data-testid="add"], [data-testid="composer"]) .skink-loading {
+    --edge-line: 0px;
+  }
 }
 
 /* A failure's words, at the end of the line under yours. */
@@ -622,6 +632,15 @@
 
 :root[open]:not([beside]) .skink-composer-buttons > .skink-loading-failed {
   margin-inline-start: 14px;
+}
+
+/* With a page and no task they're by the AI's name, at the window's end. */
+.skink-model:has(.skink-loading-failed) {
+  padding-block-end: 12px;
+}
+
+.skink-model .skink-loading-failed {
+  margin-inline-start: 0;
 }
 
 /* Choosing an answer needs the line to itself. */
@@ -826,6 +845,7 @@
    no room above it, so more words grow down over the page while you type them,
    and are one line again when you leave the box. */
 :root:is([open], [pages]) [data-testid="add"] {
+  --corner: 8px;
   left: var(--list-width);
   width: calc(100vw - var(--list-width) - var(--talk-width));
   top: 8px;
@@ -876,6 +896,7 @@
 
 /* A new task over a page: its full size again, on top of the page. */
 :root:is([open], [pages]) [data-testid="add"][data-over] {
+  --corner: 12px;
   min-height: 104px;
   padding: 18px 14px 12px 24px;
   border-radius: 12px;
@@ -1593,11 +1614,6 @@
   margin-block-start: 14px;
 }
 
-.skink-pane-root .skink-row-memory button {
-  color: var(--ink);
-  font-weight: 500;
-}
-
 /* --- Suggestions ------------------------------------------------------- */
 
 /* A task that hasn't happened yet: in the tasks' own columns, as faint as
@@ -1905,9 +1921,7 @@
   font-weight: 600;
 }
 
-/* Always there, so a download's progress moves nothing. The memory line
-   used to live here too; it's its own row in the list now (below), under
-   your tasks and above the suggestions. */
+/* Always there, so a download's progress moves nothing. */
 .skink-model {
   flex: none;
   display: flex;
@@ -3207,6 +3221,18 @@
 
     & .skink-composer-buttons > .skink-loading-failed {
       margin-inline-start: 6px;
+    }
+
+    /* 44px to press, without taking that much room. */
+    & .skink-pane-root .skink-loading-failed button {
+      margin-block: -9px;
+      padding-block: 13px;
+    }
+
+    & .skink-pane-root .skink-model-coming button {
+      width: 44px;
+      height: 44px;
+      margin-block: -9px;
     }
 
     & .skink-rows > .skink-may-store {

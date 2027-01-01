@@ -139,7 +139,7 @@ function useTaskAI(item: Item, state: ListState) {
   const corner = useContext(ModelName).split(" · ")[0];
   const provider = item.sessionId && state.providers.get(item.sessionId);
   if (!state.together || !provider || (provider === "Local" && item.status === "queued")) return null;
-  const name = provider === "Local" ? (navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device")
+  const name = provider === "Local" ? (navigator.platform.startsWith("Mac") ? "On this Mac" : "On this computer")
     : provider === "ChatGPT" || provider === "Otari" ? provider : null;
   if (!name || name === corner) return null;
   return provider === "Local" ? `Using ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI` : `Using ${name}`;
@@ -919,6 +919,7 @@ function Composer({
   bar = null,
   onClose,
   foot,
+  loading,
 }: {
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
   bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
@@ -934,6 +935,8 @@ function Composer({
    * in its own flex column (skink-box-body), whether or not this is ever
    * passed, so gaining or losing it never remounts the textarea under it. */
   foot?: ReactNode;
+  /** The bar that shows a download is in this box. A reply has it anyway. */
+  loading?: boolean;
   /** The list's "add an item" box and a conversation's reply box can both
    * be on screen at once, so each needs its own test-id; "composer" stays
    * the default for the reply box. */
@@ -1276,8 +1279,8 @@ function Composer({
           />
         </div>
       )}
-      {/* In the box there is to type in: this one, unless it's only an address or a page's bar. */}
-      {(foot || (onStop && !bar)) && <LoadingBar />}
+      {/* In the box there is to type in: the reply, or this one with no task open. */}
+      {(loading || (onStop && !bar)) && <LoadingBar />}
     </form>
     {onDone && (
       <button
@@ -2321,7 +2324,7 @@ function ListScreen({
   setDraft: Dispatch<SetStateAction<string>>;
   permissionRequests: Record<string, PermissionRequest>;
   shareAsked: ShareAsked[];
-  /** The chrome-host connection, for the memory row: it reads straight off
+  /** The chrome-host connection, for how memory is doing: it reads straight off
    * the host, so it has something to say even before any agent connects. */
   hostWire: SkinkWireClient;
   memoryAbout: string;
@@ -2349,6 +2352,7 @@ function ListScreen({
   // with none gives its suggestions a fill.
   const pageShown = usePageShown();
   const pageAside = usePageAside();
+  const narrow = useNarrow();
   const signingIn = useSigningIn();
   const openView = useTaskView(open && list ? list.conversation(open.identifier) : null);
   const question = open ? asks(open, openView, shareAsked.find(({ session }) => session === open.sessionId)) : "";
@@ -2596,13 +2600,14 @@ function ListScreen({
           address={address}
           fresh={fresh}
           at={state.open}
+          loading={!conversationShown && !(narrow && pageShown)}
           foot={nothingOpen ? <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} /> : undefined}
           onSend={text => trySend(text, false)}
           onStay={text => trySend(text, true)}
         />
         {
           // Nothing open: the box is on top, your tasks under it, then the
-          // memory row, then suggestions — whether there are 0, 1 or 30
+          // word that memory lost a message, then suggestions — whether there are 0, 1 or 30
           // tasks. With a task open, this wrapper carries no layout of its
           // own: the list is the narrow column it always was.
         }
@@ -2648,6 +2653,8 @@ function ListScreen({
       {!nothingOpen && (
         <p className="skink-model">
           <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} />
+          {/* A page with no task: the box at the top has no room for words. */}
+          {!conversationShown && <LoadingFailed />}
         </p>
       )}
       {open &&
@@ -2694,6 +2701,7 @@ function MemoryRow({ memory: { word }, saveFailed, hidden }: { memory: MemorySta
   // That it works is news only to someone who heard that it didn't yet.
   const missed = useRef(false);
   if (status && status !== "installed" && status !== "checking") missed.current = true;
+  else if (!status && word === "installed") missed.current = false; // heard, before another AI was chosen
   const said = state === "saveFailed" || (status === "installed" && !missed.current) ? "" : MEMORY_WORDS[status];
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
@@ -2750,7 +2758,7 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   // The bar shows a download, so its words are only read out.
   return choosing.working === "local" ? (
     <span className="skink-model-coming">
-      {navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device"}
+      {navigator.platform.startsWith("Mac") ? "On this Mac" : "On this computer"}
       <span data-testid="model-progress" className="skink-visually-hidden">{progress}</span>
       <button type="button" data-testid="model-cancel" aria-label="Cancel the download" title="Cancel the download" onClick={() => choice.cancel()}>
         <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" /></svg>

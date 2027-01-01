@@ -3319,7 +3319,7 @@ export function connect(window) {
     if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
     const liveProc = proc;
     const service = await memoryDownload();
-    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
+    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null, follows: service.status().state !== "installed" };
     service.ensureInstalled();
     const install = service.status();
     if (install.state !== "installed" || memoryWorks) return { enabled: true, asking: memoryStarting, install };

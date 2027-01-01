@@ -23,6 +23,9 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
   const [saveFailed, setSaveFailed] = useState(false);
   useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
   const [tries, setTries] = useState(0);
+  // The AI's piece stays until memory has come, or hasn't. Only once all of
+  // the AI is here: a download that's stopped leaves nothing behind.
+  const afterAI = useRef(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let over = false;
@@ -39,7 +42,8 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
       }
       if (over) return;
       setMemory(was => (was.word === next.word && was.percent === next.percent && was.follows === next.follows ? was : next));
-      if (next.word === "installing" || next.word === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
+      const between = next.follows && afterAI.current;
+      if (next.word === "installing" || next.word === "checking" || asking || between) timer = setTimeout(() => void look(false), 1000);
       if (next.word === "waiting") void replaceAgent().catch(() => {});
     };
     void look(true);
@@ -49,9 +53,7 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
     };
   }, [wire, about, tries]);
 
-  // The AI's piece stays until memory has come, or hasn't.
-  const afterAI = useRef(false);
-  if (choosing.working) afterAI.current = choosing.working === "local" && memory.follows;
+  if (choosing.working) afterAI.current = choosing.working === "local" && memory.follows && choosing.percent === 100;
   else if (choosing.error || (memory.word !== "" && memory.word !== "installing")) afterAI.current = false;
   const loading = loadingOf(choosing, memory, afterAI.current);
   const tryAgain = () => {
@@ -88,13 +90,30 @@ export function LoadingBar() {
  * reader hears memory's from the line in the list. */
 export function LoadingFailed() {
   const { loading, tryAgain } = useContext(LoadingContext);
+  // The button goes with the failure. If it had the keyboard, or the question
+  // it opened gives the keyboard back to it, the box gets it instead.
+  const pressed = useRef(false);
+  const there = !!loading?.words;
+  useEffect(() => {
+    if (there || !pressed.current) return;
+    pressed.current = false;
+    const timer = setTimeout(() => {
+      const now = document.activeElement;
+      if (now && now !== document.body && now !== document.documentElement) return;
+      ["composer-input", "add-input"].map(name => document.querySelector<HTMLElement>(`[data-testid=${name}]`)).find(el => el?.getClientRects().length)?.focus();
+    });
+    return () => clearTimeout(timer);
+  }, [there]);
   if (!loading?.words) return null;
   const [words, again] = loading.words;
   const ai = loading.of === "ai";
   return (
     <span className="skink-loading-failed" data-testid="loading-failed">
       <span {...(ai ? { role: "alert", "data-testid": "model-error" } : { "aria-hidden": true })}>{words}</span>{" "}
-      <button type="button" data-testid={ai ? "model-retry" : "memory-retry"} aria-label="Try again" aria-describedby={ai ? undefined : "skink-memory-state"} onClick={tryAgain}>
+      <button type="button" data-testid={ai ? "model-retry" : "memory-retry"} aria-label="Try again" aria-describedby={ai ? undefined : "skink-memory-state"} onClick={() => {
+        pressed.current = true;
+        tryAgain();
+      }}>
         {again}
       </button>
     </span>

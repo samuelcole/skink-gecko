@@ -24,15 +24,17 @@ test("memory alone fills one piece, then starts, then is gone", () => {
 test("the local AI comes first, and the bar never goes back", () => {
   const follows = memoryState({ enabled: false, install: null, follows: true });
   const ai = (percent: number | null) => ({ ...idle, working: "local" as const, percent });
-  assert.equal(loadingOf(ai(null), follows, true)?.kind, "starting");
   const steps = [
+    loadingOf(ai(null), follows, false),
     loadingOf(ai(0), follows, true),
     loadingOf(ai(60), follows, true),
     loadingOf(ai(100), follows, true),
+    loadingOf(idle, follows, true),
     loadingOf(idle, memory({ state: "installing", step: "python" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python", percent: 50 }), true),
   ];
-  assert.deepEqual(steps.map(step => step?.parts), [[0, 0], [60, 0], [100, 0], [100, 0], [100, 50]]);
+  assert.deepEqual(steps.map(step => step?.parts), [[0, 0], [0, 0], [60, 0], [100, 0], [100, 0], [100, 0], [100, 50]]);
+  assert.equal(loadingOf(idle, follows, false), null, "an AI that was never downloaded has no piece");
   // With memory here already, there's only the AI to wait for.
   assert.deepEqual(loadingOf(ai(60), NO_MEMORY, false)?.parts, [60]);
 });

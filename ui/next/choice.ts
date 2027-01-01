@@ -158,7 +158,7 @@ export class ModelChoice {
     this.#at = null;
     this.#unmarked = null;
     this.#forTasks = this.#answer !== null;
-    // A download takes a while and shows in the list, and Otari's sign-in is
+    // A download takes a while and shows in the box, and Otari's sign-in is
     // a page in this window, so for those the question goes. ChatGPT's goes when
     // there's word that its page is in this window too.
     this.#set({ asking: place === "chatgpt", working: place, progress: null, percent: null, error: null });

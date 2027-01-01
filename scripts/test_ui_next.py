@@ -5721,6 +5721,25 @@ class UINext(unittest.TestCase):
 
         failed = {"kind": "failed", "words": "Skink can’t remember yet. Try again", "now": None}
         check("failed", box="add", **failed)
+
+        # A page with no task: the bar is in the box at the top, and the words
+        # are by the AI's name. On a phone there's neither, over the page.
+        pages = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (pages / "page.html").write_text("<title>A page</title><p>Words.")
+        m.execute_script("window.skinkPaneHost.open(arguments[0], {})", script_args=[self.pages_server(pages).rstrip("/") + "/page.html"])
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page")
+        time.sleep(1)
+        self.screenshot(m, f"{self._testMethodName}-page")
+        seen = self.loading(m)
+        self.assertEqual([seen.get("box"), seen.get("gaps"), seen.get("corner")], ["add", [0, 0, 0], 0], seen)
+        self.assertEqual(m.execute_script("return [...document.querySelectorAll('.skink-model [data-testid=memory-retry]')].filter(el => el.getClientRects().length).length"), 1, "a way to try again")
+        self.look(m, 390, 800)
+        time.sleep(0.8)
+        self.screenshot(m, f"{self._testMethodName}-page-390")
+        self.assertEqual(self.loading(m)["bars"], 0)
+        self.look(m, 1280, 800)
+        m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
+        self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
         m.execute_script("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             const real = Downloads.createDownload, url = arguments[0];
@@ -5751,6 +5770,12 @@ class UINext(unittest.TestCase):
         end.set()
         self.wait_memory(m, "failed", 30)
         check("reply-failed", box="composer", **failed)
+
+        # Try again goes with the failure, so the box gets the keyboard.
+        more.clear()
+        m.execute_script("document.querySelector('[data-testid=composer] [data-testid=memory-retry]').focus()")
+        m.execute_script("document.activeElement.click()")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "composer-input", "the reply to have the keyboard")
 
     def test_memory_says_how_much_has_arrived(self):
         """While memory downloads, its state has the percent that's here, from

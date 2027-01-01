@@ -61,16 +61,16 @@ const FAILED: Partial<Record<MemoryWord, [string, string]>> = {
   unreadable: ["Memory won’t open. Restart and", "try again"],
 };
 
-/** `afterAI`: the local AI came just before, so its piece stays, full. */
+/** `afterAI`: the local AI was downloaded just before, so its piece stays, full. */
 export function loadingOf({ working, error, asking, percent }: ChoiceState, memory: MemoryState, afterAI: boolean): Loading | null {
-  if (working === "local") {
-    return percent === null ? { of: "ai", kind: "starting", parts: [] }
-      : { of: "ai", kind: "filling", parts: memory.follows ? [percent, 0] : [percent] };
-  }
+  // Empty until the first of it is here: a full line would drop back to nothing.
+  if (working === "local") return { of: "ai", kind: "filling", parts: memory.follows ? [percent ?? 0, 0] : [percent ?? 0] };
   if (working) return null;
   if (error && !asking) return { of: "ai", kind: "failed", parts: [], words: ["Skink’s AI didn’t download.", "Try again"] };
   const words = FAILED[memory.word];
   if (words) return { of: "memory", kind: "failed", parts: [], words };
+  // Between the two, until the host says how memory is doing.
+  if (memory.word === "" && afterAI && memory.follows) return { of: "memory", kind: "filling", parts: [100, 0] };
   if (memory.word === "" || memory.word === "installed") return null;
   if (memory.percent === null) return { of: "memory", kind: "starting", parts: [] };
   return { of: "memory", kind: "filling", parts: afterAI ? [100, memory.percent] : [memory.percent] };
