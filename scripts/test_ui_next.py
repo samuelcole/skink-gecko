@@ -20598,6 +20598,103 @@ sys.exit(proc.wait())
         self.assertEqual(cut_off(), [], "a long name")
         self.screenshot(m, f"{self._testMethodName}-390-long")
 
+    def test_an_online_conversation_continues_on_another_server(self):
+        """The new AI gets the selected chat after a restart, without asking again."""
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.run_item(m, "My code word is marigold")
+        answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
+        self.wait(lambda: answers() == 1, "the first answer")
+        before = len(self.chats(first))
+
+        self.choose_in_old_ui(m, second)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.chats(second), [], "choosing an AI does not send the chat")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: answers() == 1, "the conversation from the first server")
+        self.real_type(m, "[data-testid=composer-input]", "Go on" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new AI")
+        if self.question(m):
+            self.wait(lambda: m.execute_script('return document.querySelector("[data-testid=share-no]")?.disabled === false'),
+                      "the question to settle")
+            self.screenshot(m, self._testMethodName)
+        self.assertIsNone(self.question(m), "a known online conversation should not ask again")
+        self.wait(lambda: answers() == 2, "the second answer")
+        self.screenshot(m, self._testMethodName)
+        sent = self.chats(second)[0]
+        self.assertEqual(sent["key"], "Bearer second-key")
+        self.assertIn("marigold", sent["body"])
+        self.assertIn("Go on", sent["body"])
+        self.assertEqual(len(self.chats(first)), before)
+
+    def test_sharing_yes_without_an_online_send_does_not_count_as_online_use(self):
+        """The first server's storage warning can stop a send after Share."""
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        def connect_fixture(m):
+            self.wait_agent_ready(m)
+            # One agent owns this temporary store. Use a separate ACP client
+            # to set up the chat without starting a real model.
+            for line in self.agents():
+                os.kill(int(line.split()[0]), signal.SIGTERM)
+            self.wait(lambda: not self.agents(), "the shell's agent to stop")
+            self.connect(m)
+            self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        connect_fixture(m)
+        session = self.new_session(m)
+        # Start with a local route. No real model is needed: the important
+        # property is that this conversation hasn't been sent anywhere.
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveChatRoute(arguments[0], p.LOCAL_ROUTE, true);
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        """, script_args=[session])
+        sent = self.say(m, session, "Keep these words on this computer")
+        self.wait(lambda: self.question(m), "the first sharing question")
+        asked = lambda: m.execute_script("return window.onlineTest.asked ?? null")
+        share = asked()
+        self.assertNotIn("instead", share)
+        self.request(m, "answerShare", share["id"], True)()
+        self.wait(lambda: (asked() or {}).get("instead"), "the separate storage warning")
+        self.assertIn("may store", asked()["instead"])
+        self.request(m, "answerShare", asked()["id"], False)()
+        self.assertIn("Not sent", sent()["error"]["message"])
+        self.assertEqual(self.chats(first), [])
+
+        # Save a choice for the next window; the original shell's agent is
+        # shut down, so choose_in_old_ui cannot wait for that shell to start.
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [api] = arguments;
+            p.saveGateway({api, model: "fixture"});
+            p.saveYes({provider: "Otari", destination: api, account: p.gatewayIdentity(api)});
+            p.useServerAnyway(new URL(api).origin);
+        """, script_args=[second.api])
+        m = self.restart(m)
+        connect_fixture(m)
+        self.new_session(m)
+        cwd = m.execute_script('return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").paths().cwd')
+        self.assertIn("result", self.rpc(m, "session/load", {"sessionId": session, "cwd": cwd, "mcpServers": []})())
+        sent = self.say(m, session, "Try on the second server")
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the second server")
+        self.assertEqual(self.chats(second), [], "no online AI has seen this conversation")
+        self.assertIsNotNone(asked(), "the second server must ask to share")
+        self.assertNotIn("instead", asked())
+        self.answer_question(m, False)
+        self.assertIn("chose not to share", sent()["error"]["message"])
+        self.assertEqual((self.chats(first), self.chats(second)), ([], []))
+
     def test_a_conversation_outlives_its_server(self):
         """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
         first, second = self.stand_in(), self.stand_in()
