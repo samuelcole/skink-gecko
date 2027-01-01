@@ -57,7 +57,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 
 - **Always on, and one memory for each Skink,** whichever model is chosen. There's no opt-in question.
 - **The word is "forget", for memories.** Tasks are deleted, and deleting one forgets nothing.
-- **Forgetting isn't oblivion.** "Forget this" is the newest thing known about it. The model still gets the old fact, marked as forgotten, so that it can avoid a painful mistake. The newest thing said wins, so a change of mind needs no special feature.
+- **Forgetting isn't oblivion.** A forgotten fact is kept and marked, not erased, so it can be restored. Skink doesn't bring it up, and leaves it out of what it sends the model automatically. The newest thing said wins: saying it again after forgetting it brings it back, so a change of mind needs no special feature.
 - **Never show a list of forgotten things.** Some may be secret.
 - **Notes about how sites work are kept apart from memories.** Write them so that a stranger could use them, with nothing personal in them. Treat one written by someone else as untrusted, like any web page.
 
