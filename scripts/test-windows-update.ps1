@@ -186,12 +186,28 @@ Test 'an update killed partway finishes at the next sign-in' {
   WaitFor 'the half-updated app' { @(Opened).Count -eq 1 }
   Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru) 180
   Check 'the old version is still set aside' (Is "$app.old" 'old')
+  Start-Sleep 1
+  Check 'the half-updated app is not opened again' (@(Opened).Count -eq 1)
   Check 'the retry stays for the next sign-in' (Retry)
   StopAll
   Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru)
   Check 'the new version is complete' (Is $app 'new')
   Check 'nothing is left beside it' (Clean $app)
   Check 'the retry is gone' (-not (Retry))
+}
+
+foreach ($name in 'trash', 'old') {
+Test "a link in place of .$name is refused, and nothing behind it is deleted" {
+  OldApp $app
+  Remove-Item "$work\elsewhere" -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory "$work\elsewhere" | Out-Null
+  Set-Content "$work\elsewhere\mine.txt" 'mine'
+  New-Item -ItemType Junction -Path "$app.$name" -Target "$work\elsewhere" | Out-Null
+  Finish (Update $app)
+  Check 'the file behind the link is still there' (Test-Path "$work\elsewhere\mine.txt")
+  Check 'the old version is complete' (Is $app 'old')
+  [IO.Directory]::Delete("$app.$name") # Only the link.
+}
 }
 
 foreach ($asked in $true, $false) {

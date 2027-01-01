@@ -196,7 +196,9 @@ export class Updater {
       return;
     }
     await this.prepare();
-    await this.#restore();
+    if (!(await this.unfinished())) {
+      await this.#restore();
+    }
     this.#timers = timers;
     this.#schedule(DAY);
   }
@@ -205,6 +207,11 @@ export class Updater {
     this.watchQuit();
     // Left behind if an install was cut short.
     await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
+  }
+
+  /** Whether an update was cut short and will start again by itself. */
+  async unfinished() {
+    return false;
   }
 
   #schedule(seconds) {
@@ -522,6 +529,11 @@ export class WindowsUpdater extends Updater {
   }
 
   async prepare() {}
+
+  // The next sign-in runs the downloaded installer again, so it has to stay.
+  unfinished() {
+    return IOUtils.exists(`${this.app}.old\\skink.exe`);
+  }
 
   // What's checked is a fresh copy, which then takes the file's place.
   async verify(installer, offered, digest) {

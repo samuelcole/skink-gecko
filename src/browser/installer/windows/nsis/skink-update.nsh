@@ -128,6 +128,18 @@ Function SkinkCanReplace
   ${EndIf}
 FunctionEnd
 
+; The update deletes what's in $0. Stop if it's a link to another folder.
+Function SkinkRefuseLink
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+  ${If} $1 <> -1
+    IntOp $1 $1 & 0x400 ; FILE_ATTRIBUTE_REPARSE_POINT
+    ${If} $1 <> 0
+      SetErrorLevel 3
+      Quit
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; Move $0 to $1, trying for $SkinkTries half seconds. Leaves the error flag set if it can't.
 Function SkinkMove
   ${Do}
@@ -194,6 +206,11 @@ Function SkinkUpdate
   ${IfNot} ${Errors}
     StrCpy $SkinkElevated "1"
   ${EndIf}
+
+  StrCpy $0 "$INSTDIR.trash"
+  Call SkinkRefuseLink
+  StrCpy $0 "$INSTDIR.old"
+  Call SkinkRefuseLink
 
   ; With permission given, ElevateUAC runs this program again as an
   ; administrator, waits for it, and never returns here.
@@ -275,7 +292,12 @@ Function SkinkUpdate
       StrCpy $0 "$INSTDIR.old"
       Call SkinkMove
       ${If} ${Errors}
-        RMDir /r "$INSTDIR.old"
+        ; Without its program it no longer counts as a version to go back to.
+        ClearErrors
+        Delete "$INSTDIR.old\${FileMainEXE}"
+        ${IfNot} ${Errors}
+          RMDir /r "$INSTDIR.old"
+        ${EndIf}
       ${EndIf}
     ${Else}
       StrCpy $0 "$INSTDIR"
@@ -305,9 +327,10 @@ Function SkinkUpdate
       System::Call 'kernel32::CloseHandle(p r0)'
     ${EndIf}
     ${If} $1 <> 258 ; WAIT_TIMEOUT: it's running.
+    ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}" ; Then what's in the folder isn't whole.
       !insertmacro SkinkAsPerson SkinkOpen
     ${EndIf}
-  ${ElseIf} $SkinkResult != "not restored" ; Then what's in the folder isn't whole.
+  ${ElseIf} $SkinkResult != "not restored" ; Nor here.
     !insertmacro SkinkAsPerson SkinkOpen
   ${EndIf}
   ${If} $SkinkResult == "ok"

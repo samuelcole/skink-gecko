@@ -186,6 +186,23 @@ class WindowsUpdate(unittest.TestCase):
         self.assertFalse((self.site / "opened.txt").exists(), "Skink is open already")
         m.execute_script("window.browserDOMWindow = ownWindow")
 
+    def test_an_unfinished_update_keeps_its_installer(self):
+        """The next sign-in runs it again. Once the update is finished, it goes."""
+        m = self.open_app()
+        old = self.root / "skink.old"
+        old.mkdir()
+        (old / "skink.exe").write_bytes(b"old")
+        start = """
+            await testUpdater.identify();
+            const folder = PathUtils.join(testUpdater.folder, `build-${testUpdater.build}`);
+            await IOUtils.makeDirectory(folder);
+            await testUpdater.start({registerTimer() {}, unregisterTimer() {}});
+            return IOUtils.exists(folder);
+        """
+        self.assertTrue(self.run_async(m, start))
+        shutil.rmtree(old)
+        self.assertFalse(self.run_async(m, start))
+
     def test_refuses_a_file_other_than_the_published_one(self):
         self.refused(self.signed, "it isn't the file that was published", inside=99, digest="0" * 64)
 
