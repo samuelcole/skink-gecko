@@ -8041,7 +8041,7 @@ class UINext(unittest.TestCase):
 
     def choose(self, m: Marionette, answer: str) -> None:
         """Answers the question of where Skink's AI should run."""
-        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]')"):
+        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]:not([inert] *)')"):
             self.real_click(m, "[data-testid=change-provider]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.real_click(m, f"[data-testid=choice-{answer}]")
@@ -15374,15 +15374,63 @@ class UINext(unittest.TestCase):
         for width in (390, 1280):
             for dark in (True, False):
                 self.look(m, width, 844, dark)
-                self.screenshot(m, f"{provider}-{width}-{'dark' if dark else 'light'}")
+                mode = 'dark' if dark else 'light'
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: m.execute_script("return getComputedStyle(document.querySelector('.skink-answer-reveal')).visibility === 'hidden'"),
+                          "the choices to be hidden")
+                self.screenshot(m, f"{provider}-{width}-{mode}-closed")
+                self.real_click(m, "[data-testid=model-change]")
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the choices to be ready")
+                self.wait(lambda: m.execute_script("""
+                    const reveal = document.querySelector('.skink-answer-reveal');
+                    return reveal.offsetHeight === reveal.querySelector('.skink-answer-options').offsetHeight;
+                """), "the choices to finish opening")
+                self.screenshot(m, f"{provider}-{width}-{mode}-open")
                 self.assertTrue(m.execute_script("""
-                    const buttons = [...document.querySelectorAll('.skink-answer-options button')];
+                    const options = document.querySelector('.skink-answer-options');
+                    const buttons = [...options.querySelectorAll('button')];
+                    const track = options.querySelector('[role=slider]');
+                    if (innerWidth < 900 && [track, ...buttons].some(control => control.getBoundingClientRect().height < 44)) return false;
                     return buttons.length >= 3 && buttons.every(button => {
                       const r = button.getBoundingClientRect();
                       return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
                         button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
                     });
                 """))
+
+    def record_answer_choice(self, m):
+        """Optional visual evidence from the real window, not a timing gate."""
+        if not os.environ.get("SKINK_TEST_PICKER_CLIP"):
+            return
+        frames = m.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            const form = document.querySelector('[data-testid=add]');
+            const toggle = document.querySelector('[data-testid=model-change]');
+            const rect = form.getBoundingClientRect();
+            const x = Math.ceil(rect.x) - 8, y = Math.ceil(rect.y) - 8;
+            const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+            canvas.width = Math.ceil(rect.width) + 16;
+            canvas.height = Math.min(innerHeight - y, Math.ceil(rect.height) + 124);
+            const ctx = canvas.getContext('2d');
+            const clips = [];
+            function frame() {
+              ctx.drawWindow(window, x, y, canvas.width, canvas.height, '#fff');
+              clips.push(canvas.toDataURL('image/png').split(',')[1]);
+            }
+            let start;
+            function shoot(now) {
+              start ??= now;
+              const elapsed = now - start;
+              frame();
+              if (clips.length === 1 || (elapsed >= 650 && toggle.getAttribute('aria-expanded') === 'true')) toggle.click();
+              if (elapsed >= 1100) done(clips);
+              else setTimeout(() => requestAnimationFrame(shoot), 25);
+            }
+            requestAnimationFrame(shoot);
+        """)
+        import base64
+        for index, frame in enumerate(frames):
+            (self.output / f"picker-frame-{index:03}.png").write_bytes(base64.b64decode(frame))
 
     def test_otari_picker_rechecks_the_actual_offering(self):
         deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
@@ -15396,12 +15444,26 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "both Otari choices")
         self.assertTrue(self.model_line(m).startswith("Otari · Quick"))
-        self.assertIn("For most things. This is where you start.", self.model_line(m))
+        self.assertNotIn("For most things", self.model_line(m))
+        self.assertNotIn("Which AI is it?", self.model_line(m))
+        self.assertTrue(m.execute_script("return !!document.querySelector('[role=slider][aria-valuetext=Quick]')"))
         self.photograph_answer_choices(m, "Otari")
-        self.real_click(m, '[data-stop="Deep"]')
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"),
+                  "the chrome window to receive the motion preference")
+        self.assertEqual(m.execute_script("""
+            return getComputedStyle(document.querySelector('.skink-answer-reveal')).transitionDuration;
+        """), "0s, 0s")
+        m.execute_script("""
+            const r = document.querySelector('[role=slider]').getBoundingClientRect();
+            const x = r.right - 2, y = r.top + r.height / 2;
+            window.synthesizeMouseEvent('mousedown', r.left + 2, y, {button: 0}, {});
+            window.synthesizeMouseEvent('mousemove', x, y, {button: 0}, {});
+            window.synthesizeMouseEvent('mouseup', x, y, {button: 0}, {});
+        """)
         self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "the chosen Deep offering")
-        self.assertNotIn("This is where you start.", self.model_line(m))
-        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=model-change]').getAttribute('aria-expanded') == 'false'"),
+                  "the chooser to close after the selection")
         server.catalog[deep] = [("old:kimi", False), ("new:kimi", True)]
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: m.execute_script('return JSON.parse(Services.prefs.getStringPref("skink.agent.gateway")).model') == "new:kimi",
@@ -15435,7 +15497,6 @@ class UINext(unittest.TestCase):
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"), "the checked Deep offering")
         self.real_click(m, '[data-stop="Deep"]')
         self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari · Deep")
-        self.real_click(m, "[data-testid=model-change]")
         before = len(self.chats(server))
         self.real_type(m, "[data-testid=composer-input]", "Which tree?" + Keys.ENTER)
         self.wait(lambda: len(self.chats(server)) > before, "the next turn", 30)
@@ -18989,12 +19050,35 @@ sys.exit(proc.wait())
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "chatgpt")
         self.wait(lambda: self.model_line(m).startswith("ChatGPT · Everyday"), "the Everyday default", 30)
+        self.assertNotIn("Deep", self.model_line(m))
+        self.record_answer_choice(m)
+        field = "[data-testid=add-input]"
+        self.real_type(m, field, "A draft that stays in place")
+        box = lambda: m.execute_script("""
+            const field = document.querySelector('[data-testid=add-input]');
+            const r = field.getBoundingClientRect();
+            return [field.value, r.x, r.y, r.width, r.height];
+        """)
+        before = box()
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the three account choices")
-        self.photograph_answer_choices(m, "ChatGPT")
-        self.real_click(m, '[data-stop="Quick"]')
-        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Quick"), "the Quick choice")
+        self.assertEqual(box(), before)
+        self.real_type(m, "[role=slider]", Keys.ESCAPE)
+        self.wait(lambda: "Deep" not in self.model_line(m), "Escape to close the choices")
+        self.assertEqual(box(), before)
+        self.assertTrue(m.execute_script("return document.activeElement.matches('[data-testid=model-change]')"))
         self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Deep" in self.model_line(m), "the choices to open again")
+        self.real_click(m, field)
+        self.wait(lambda: "Deep" not in self.model_line(m), "a click away to close the choices")
+        self.real_type(m, field, Keys.COMMAND + "a" + Keys.NULL + Keys.BACK_SPACE)
+        self.real_click(m, "[data-testid=model-change]")
+        self.wait(lambda: "Deep" in self.model_line(m), "the three choices to reappear")
+        self.photograph_answer_choices(m, "ChatGPT")
+        self.real_type(m, "[role=slider]", Keys.ARROW_LEFT)
+        self.assertEqual(m.execute_script("return document.querySelector('[role=slider]').getAttribute('aria-valuetext')"), "Quick")
+        self.real_type(m, "[role=slider]", Keys.ENTER)
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT · Quick"), "the Quick choice")
         self.run_item(m, "Name a tree")
         sent = lambda: m.execute_script("""
             const {fixture} = ChromeUtils.importESModule('resource://skink-test/ChatGPTFixture.sys.mjs');
@@ -19008,9 +19092,11 @@ sys.exit(proc.wait())
         self.wait(lambda: "Deep" in self.model_line(m), "the choices after the first reply")
         self.real_click(m, '[data-stop="Deep"]')
         self.wait(lambda: self.model_line(m).startswith("ChatGPT · Deep"), "the Deep choice")
-        self.real_click(m, ".skink-answer-links button:first-child")
-        self.wait(lambda: "GPT Test" in self.model_line(m), "the model behind Deep")
         self.real_click(m, "[data-testid=model-change]")
+        self.real_click(m, "[data-testid=change-provider]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-exact-model]')?.textContent.trim()") == "Deep · fixture",
+                  "the exact model ID on the current provider card")
+        self.real_click(m, "[data-testid=choice-cancel]")
         self.run_item(m, "Name a bird")
         self.wait(lambda: len(sent()) == 2, "the Deep request", 30)
         self.assertEqual(sent()[1], ["fixture", "high", True])
@@ -19048,10 +19134,10 @@ sys.exit(proc.wait())
         self.wait(lambda: "Name a flower" in sent(), "the task to start by itself")
         self.wait(lambda: self.model_named(m) == ["ChatGPT · Everyday", "", "Skink’s AI: ChatGPT · Everyday. Change", 1], "the line to name the stop")
         self.real_click(m, "[data-testid=model-change]")
-        self.wait(lambda: "Which AI is it?" in self.model_line(m), "the account’s choices")
-        self.real_click(m, ".skink-answer-links button:first-child")
-        self.wait(lambda: "GPT Test" in self.model_line(m), "the name behind Everyday")
-        self.real_click(m, "[data-testid=model-change]")
+        self.real_click(m, "[data-testid=change-provider]")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-exact-model]')?.textContent.trim()") == "Everyday · fixture",
+                  "the exact model ID on the current provider card")
+        self.real_click(m, "[data-testid=choice-cancel]")
         self.assertIsNone(self.question(m))
 
         # Signed in already: one click is the choice, and the yes.

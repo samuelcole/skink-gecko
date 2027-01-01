@@ -2741,13 +2741,15 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   if (wire && provider && (provider === "Otari" || provider === "ChatGPT") &&
       label && ["Quick", "Everyday", "Deep", "Unavailable"].includes(label) && !choosing.working && !choosing.error) {
     const load = async (stop?: AnswerStop) => {
-      if (busy) return;
+      if (busy) return false;
       setBusy(true);
       setError("");
       try {
         setValue(await wire.providers.answerChoices(provider, stop));
+        return true;
       } catch {
         setError(stop ? "That choice isn’t available. Try another." : "Couldn’t check the choices. Try again.");
+        return false;
       } finally {
         setBusy(false);
       }
@@ -2898,7 +2900,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
           choice.change();
         }}
       />
-      <ChoiceScreen choice={choice} model={model} accounts={wire.page.accounts}
+      <ChoiceScreen choice={choice} model={model} accounts={wire.page.accounts} activeModel={wire.providers.activeModel}
         servers={() => wire.otariSearch.chatServers() as Promise<string[]>} />
     </div>
   );
