@@ -21469,6 +21469,77 @@ sys.exit(proc.wait())
         self.assertIn("Go on", sent["body"])
         self.assertEqual(len(self.chats(first)), before)
 
+    def test_a_conversation_continues_from_chatgpt_to_otari_and_back(self):
+        server = self.stand_in()
+        server.issues = "stand-in-key"
+        m = self.run_app(ui_next=True, extra_prefs={"ui.prefersReducedMotion": 1})
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+
+        def open_ai_picker():
+            self.real_click(m, "[data-testid=model-change]")
+            # Connected providers can show answer depth before the global picker.
+            change = '[data-testid=change-provider]'
+            state = lambda: m.execute_script("""
+                if (document.querySelector('[data-testid=choice]')?.open) return 'picker';
+                if (document.querySelector('[data-testid=model-change]')?.getAttribute('aria-expanded') === 'true')
+                  return 'answer depth';
+            """)
+            self.wait(state, "the AI choice or the answer-depth control")
+            if state() == "answer depth":
+                self.real_click(m, change)
+            self.wait(lambda: state() == "picker", "the global AI picker")
+
+        def choose_chatgpt():
+            open_ai_picker()
+            self.choose(m, "chatgpt")
+            self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+
+        def chatgpt_requests():
+            return m.execute_script('return ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests')
+
+        def answer_count(words):
+            return m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count(words)
+
+        def reply_to(provider, words, sent):
+            self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+            self.wait(lambda: self.question(m) or sent(), f"a question or a send to {provider}")
+            self.assertIsNone(self.question(m), f"a known online conversation should not ask again on {provider}")
+
+        choose_chatgpt()
+        self.run_item(m, "My code word is marigold")
+        self.wait(lambda: answer_count("An orchid.") == 1, "ChatGPT's first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
+        self.assertIn("marigold", json.dumps(chatgpt_requests()[0]))
+        self.assertEqual(self.chats(server), [])
+
+        open_ai_picker()
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be chosen", timeout=30)
+        reply_to("Otari", "Remember coral too", lambda: self.chats(server))
+        self.wait(lambda: answer_count("Noted.") == 1, "Otari's answer")
+        sent = self.chats(server)[0]
+        self.assertEqual(sent["key"], "Bearer stand-in-key")
+        self.assertIn("marigold", sent["body"])
+        self.assertIn("Remember coral too", sent["body"])
+        self.assertEqual(len(chatgpt_requests()), 1)
+
+        choose_chatgpt()
+        reply_to("ChatGPT", "Remember indigo too", lambda: len(chatgpt_requests()) == 2)
+        self.wait(lambda: answer_count("An orchid.") == 2, "ChatGPT's second answer")
+        sent = json.dumps(chatgpt_requests()[-1])
+        for words in ("marigold", "coral", "indigo"):
+            self.assertIn(words, sent)
+        self.assertEqual(len(self.chats(server)), 1)
+        self.screenshot(m, self._testMethodName)
+
     def test_sharing_yes_without_an_online_send_does_not_count_as_online_use(self):
         """The first server's storage warning can stop a send after Share."""
         first, second = self.stand_in(), self.stand_in()
