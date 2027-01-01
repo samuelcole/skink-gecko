@@ -13,17 +13,18 @@
 # has closed. The ordinary installer then runs on a copy, as a child process,
 # and the old folder comes back unless every file of the new version arrived.
 #
-#   <folder>.old   the whole old version. While it exists, the update isn't finished
-#   <folder>.trash a folder being deleted
+#   <folder>.before-update  the whole old version. While it exists, the update isn't finished
+#   <folder>.update-trash   a folder being deleted
 #
 # After a power cut, Windows starts the same update again at each sign-in until
-# it finishes. It finds <folder>.old and starts over from that. (RunOnce would
+# it finishes. It finds <folder>.before-update and starts over from that. (RunOnce would
 # forget it after one try, even if the person said no.)
 
 !ifndef SkinkProgressText
 !define SkinkProgressText "Updating Skink${U+2026}"
 !endif
-!define SKINK_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+!include skink-cleanup.nsh
+!insertmacro SkinkCleanup ""
 
 Var SkinkPid
 Var SkinkInstaller
@@ -89,12 +90,8 @@ Function SkinkOption
   Exch $0
 FunctionEnd
 
-; These three run as the person who started the update, not as the administrator
+; These, and SkinkForget, run as the person who started the update, not as the administrator
 ; who approved it. UAC.dll gives them that process's own variables.
-Function SkinkForget
-  DeleteRegValue HKCU "${SKINK_RUN}" "SkinkUpdate"
-FunctionEnd
-
 ; Windows reads at most 260 characters here, so it's kept short.
 Function SkinkRemember
   WriteRegStr HKCU "${SKINK_RUN}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR"'
@@ -118,12 +115,12 @@ FunctionEnd
 ; The update renames the folder, so it needs to write beside it.
 Function SkinkCanReplace
   ClearErrors
-  CreateDirectory "$INSTDIR.trash\test"
+  CreateDirectory "$INSTDIR.update-trash\test"
   ${If} ${Errors}
     Push "false"
   ${Else}
-    RMDir "$INSTDIR.trash\test"
-    RMDir "$INSTDIR.trash"
+    RMDir "$INSTDIR.update-trash\test"
+    RMDir "$INSTDIR.update-trash"
     Push "true"
   ${EndIf}
 FunctionEnd
@@ -192,8 +189,14 @@ Function SkinkUpdate
   ${If} $0 == "\"
     StrCpy $INSTDIR "$INSTDIR" -1
   ${EndIf}
-  ${IfNot} ${FileExists} "$INSTDIR\${FileMainEXE}"
-  ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+  ; A retry has nothing to do once the old version is gone: the update finished,
+  ; or someone installed or removed Skink by hand.
+  StrCpy $0 "$INSTDIR.before-update\${FileMainEXE}"
+  ${If} $SkinkInstaller != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${FileMainEXE}"
+    StrCpy $0 "$INSTDIR\${FileMainEXE}"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$0"
     Call SkinkForget
     SetErrorLevel 2
     Quit
@@ -207,9 +210,9 @@ Function SkinkUpdate
     StrCpy $SkinkElevated "1"
   ${EndIf}
 
-  StrCpy $0 "$INSTDIR.trash"
+  StrCpy $0 "$INSTDIR.update-trash"
   Call SkinkRefuseLink
-  StrCpy $0 "$INSTDIR.old"
+  StrCpy $0 "$INSTDIR.before-update"
   Call SkinkRefuseLink
 
   ; With permission given, ElevateUAC runs this program again as an
@@ -225,7 +228,7 @@ Function SkinkUpdate
   ${If} $0 == "false"
     ; Keep the retry if an interrupted update left no working copy.
     ${If} ${FileExists} "$INSTDIR\${FileMainEXE}"
-    ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+    ${AndIfNot} ${FileExists} "$INSTDIR.before-update\${FileMainEXE}"
       !insertmacro SkinkAsPerson SkinkForget
     ${EndIf}
     SetErrorLevel 3
@@ -240,19 +243,20 @@ Function SkinkUpdate
     FileClose $0
   ${EndIf}
   Banner::show /NOUNLOAD "${SkinkProgressText}"
-  RMDir /r "$INSTDIR.trash"
-  ${IfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
-    RMDir /r "$INSTDIR.old" ; What a finished update couldn't delete.
+  StrCpy $0 "$INSTDIR.update-trash"
+  Call SkinkDelete
+  ${IfNot} ${FileExists} "$INSTDIR.before-update\${FileMainEXE}"
+    Call SkinkDropOld ; What a finished update couldn't delete.
   ${EndIf}
 
   StrCpy $SkinkResult "ok"
   StrCpy $SkinkTries 240 ; Two minutes for Skink to close.
   StrCpy $0 "$INSTDIR"
-  ${If} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+  ${If} ${FileExists} "$INSTDIR.before-update\${FileMainEXE}"
     ; An earlier update was cut short. What's in the folder now may be half of one.
-    StrCpy $1 "$INSTDIR.trash"
+    StrCpy $1 "$INSTDIR.update-trash"
   ${Else}
-    StrCpy $1 "$INSTDIR.old"
+    StrCpy $1 "$INSTDIR.before-update"
   ${EndIf}
   ${If} ${FileExists} "$INSTDIR\*.*"
     Call SkinkMove
@@ -266,20 +270,20 @@ Function SkinkUpdate
     ; The installer updates this copy, so it treats files it doesn't know as it always has.
     ClearErrors
     CreateDirectory "$INSTDIR"
-    CopyFiles /SILENT "$INSTDIR.old\*.*" "$INSTDIR"
+    CopyFiles /SILENT "$INSTDIR.before-update\*.*" "$INSTDIR"
     ${If} ${Errors}
       StrCpy $SkinkResult "no copy"
     ${Else}
       ; The person's shortcuts stay as they are.
-      ExecWait '"$EXEPATH" /S /InstallDirectoryPath="$INSTDIR" /DesktopShortcut=false /StartMenuShortcut=false /TaskbarShortcut=false /PrivateBrowsingShortcut=false' $0
+      ExecWait '"$EXEPATH" /S /InstallDirectoryPath="$INSTDIR" /DesktopShortcut=false /StartMenuShortcut=false /TaskbarShortcut=false /PrivateBrowsingShortcut=false /SkinkPart=1' $0
       ${If} ${Errors}
       ${OrIf} $0 <> 0
         StrCpy $SkinkResult "installer failed"
       ${Else}
         ; The installer starts this list again without the shortcuts it was told to skip,
         ; and the uninstaller removes only the ones listed.
-        ${If} ${FileExists} "$INSTDIR.old\uninstall\shortcuts_log.ini"
-          CopyFiles /SILENT "$INSTDIR.old\uninstall\shortcuts_log.ini" "$INSTDIR\uninstall"
+        ${If} ${FileExists} "$INSTDIR.before-update\uninstall\shortcuts_log.ini"
+          CopyFiles /SILENT "$INSTDIR.before-update\uninstall\shortcuts_log.ini" "$INSTDIR\uninstall"
         ${EndIf}
         ClearErrors
         StrCpy $SkinkCore "$EXEDIR\core"
@@ -291,24 +295,20 @@ Function SkinkUpdate
     ${EndIf}
 
     StrCpy $SkinkTries 60
-    StrCpy $1 "$INSTDIR.trash"
-    RMDir /r "$INSTDIR.trash"
+    StrCpy $1 "$INSTDIR.update-trash"
+    StrCpy $0 "$INSTDIR.update-trash"
+    Call SkinkDelete
     ${If} $SkinkResult == "ok"
       ; From this rename on, the new version is the one that counts.
-      StrCpy $0 "$INSTDIR.old"
+      StrCpy $0 "$INSTDIR.before-update"
       Call SkinkMove
       ${If} ${Errors}
-        ; Without its program it no longer counts as a version to go back to.
-        ClearErrors
-        Delete "$INSTDIR.old\${FileMainEXE}"
-        ${IfNot} ${Errors}
-          RMDir /r "$INSTDIR.old"
-        ${EndIf}
+        Call SkinkDropOld
       ${EndIf}
     ${Else}
       StrCpy $0 "$INSTDIR"
       Call SkinkMove
-      StrCpy $0 "$INSTDIR.old"
+      StrCpy $0 "$INSTDIR.before-update"
       StrCpy $1 "$INSTDIR"
       StrCpy $SkinkTries 60
       Call SkinkMove
@@ -319,10 +319,11 @@ Function SkinkUpdate
   ${EndIf}
 
   ; Until the old version is back or replaced, keep trying at each sign-in.
-  ${IfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+  ${IfNot} ${FileExists} "$INSTDIR.before-update\${FileMainEXE}"
     !insertmacro SkinkAsPerson SkinkForget
   ${EndIf}
-  RMDir /r "$INSTDIR.trash"
+  StrCpy $0 "$INSTDIR.update-trash"
+  Call SkinkDelete
   Banner::destroy
   ${If} $SkinkResult == "in use"
     ; The Skink that started this may still be open, if a window didn't close.
@@ -333,7 +334,7 @@ Function SkinkUpdate
       System::Call 'kernel32::CloseHandle(p r0)'
     ${EndIf}
     ${If} $1 <> 258 ; WAIT_TIMEOUT: it's running.
-    ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}" ; Then what's in the folder isn't whole.
+    ${AndIfNot} ${FileExists} "$INSTDIR.before-update\${FileMainEXE}" ; Then what's in the folder isn't whole.
       !insertmacro SkinkAsPerson SkinkOpen
     ${EndIf}
   ${ElseIf} $SkinkResult != "not restored" ; Nor here.
@@ -345,4 +346,15 @@ Function SkinkUpdate
     SetErrorLevel 4
   ${EndIf}
   Quit
+FunctionEnd
+
+; The ordinary installer calls this when it has finished. An install by hand ends
+; an update that was cut short. An update's own install must not: it isn't over.
+Function SkinkInstalled
+  Push $0
+  ${SkinkOption} SkinkPart $0
+  ${If} $0 == ""
+    Call SkinkEndUpdate
+  ${EndIf}
+  Pop $0
 FunctionEnd

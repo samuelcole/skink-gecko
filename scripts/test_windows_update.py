@@ -189,7 +189,7 @@ class WindowsUpdate(unittest.TestCase):
     def test_an_unfinished_update_keeps_its_installer(self):
         """The next sign-in runs it again. Once the update is finished, it goes."""
         m = self.open_app()
-        old = self.root / "skink.old"
+        old = self.root / "skink.before-update"
         old.mkdir()
         (old / "skink.exe").write_bytes(b"old")
         start = """

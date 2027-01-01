@@ -1,8 +1,18 @@
 diff --git a/browser/installer/windows/nsis/installer.nsi b/browser/installer/windows/nsis/installer.nsi
-index bdae08d..5d09175 100644
+index bdae08d..9be9aa5 100644
 --- a/browser/installer/windows/nsis/installer.nsi
 +++ b/browser/installer/windows/nsis/installer.nsi
-@@ -1555,11 +1555,17 @@ FunctionEnd
+@@ -854,6 +854,9 @@ Section "-InstallEndCleanup"
+ 
+   Call WriteInstallationTelemetryData
+ 
++  ; Skink: an install by hand ends an update that was cut short.
++  Call SkinkInstalled
++
+   StrCpy $InstallResult "success"
+ 
+   ; When we're using the GUI, .onGUIEnd sends the ping, but of course that isn't
+@@ -1555,11 +1558,17 @@ FunctionEnd
  ################################################################################
  # Initialization Functions
  
@@ -20,14 +30,38 @@ index bdae08d..5d09175 100644
    ; Initialize the variables used for telemetry
    StrCpy $SetAsDefault true
    StrCpy $HadOldInstall false
+diff --git a/browser/installer/windows/nsis/uninstaller.nsi b/browser/installer/windows/nsis/uninstaller.nsi
+index 7a39e2f..367e847 100644
+--- a/browser/installer/windows/nsis/uninstaller.nsi
++++ b/browser/installer/windows/nsis/uninstaller.nsi
+@@ -133,6 +133,8 @@ VIAddVersionKey "OriginalFilename" "helper.exe"
+ 
+ !include shared.nsh
+ !include uninstaller_helpers.nsh
++!include skink-cleanup.nsh
++!insertmacro SkinkCleanup "un."
+ 
+ ; Helper macros for ui callbacks. Insert these after shared.nsh
+ !insertmacro OnEndCommon
+@@ -712,6 +714,9 @@ Section "Uninstall"
+   ; Remove the installation directory if it is empty
+   RmDir "$INSTDIR"
+ 
++  ; Skink: an update that was cut short must not bring it back.
++  Call un.SkinkEndUpdate
++
+   ; If firefox.exe was successfully deleted yet we still need to restart to
+   ; remove other files create a dummy firefox.exe.moz-delete to prevent the
+   ; installer from allowing an install without restart when it is required
 diff --git a/python/mozbuild/mozbuild/nsis.py b/python/mozbuild/mozbuild/nsis.py
-index d4f72c1..ea3eb5d 100644
+index d4f72c1..3649658 100644
 --- a/python/mozbuild/mozbuild/nsis.py
 +++ b/python/mozbuild/mozbuild/nsis.py
-@@ -24,6 +24,7 @@ _INSTALLER_BASE_FILES = (
+@@ -24,6 +24,8 @@ _INSTALLER_BASE_FILES = (
      "nsis/stub_helpers.nsh",
      "nsis/stub_shared_defs.nsh",
      "nsis/shared.nsh",
++    "nsis/skink-cleanup.nsh",
 +    "nsis/skink-update.nsh",
      "nsis/control_utils.nsh",
      "nsis/postupdate_helper.nsh",

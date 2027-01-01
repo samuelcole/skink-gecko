@@ -532,7 +532,7 @@ export class WindowsUpdater extends Updater {
 
   // The next sign-in runs the downloaded installer again, so it has to stay.
   unfinished() {
-    return IOUtils.exists(`${this.app}.old\\skink.exe`);
+    return IOUtils.exists(`${this.app}.before-update\\skink.exe`);
   }
 
   // What's checked is a fresh copy, which then takes the file's place.

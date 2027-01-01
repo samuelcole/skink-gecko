@@ -16,7 +16,9 @@ Name "Skink"
 !insertmacro Locate
 !include "${WORK}\elevate.nsh"
 !insertmacro ElevateUAC
-!include "${UPDATE}"
+!addincludedir "${UPDATE}"
+!include skink-update.nsh
+!insertmacro SkinkCleanup "un."
 
 Function .onInit
   Call SkinkUpdate
@@ -50,10 +52,12 @@ Section
   FileOpen $0 "$INSTDIR\uninstall\shortcuts_log.ini" w
   FileWrite $0 "new list"
   FileClose $0
+  Call SkinkInstalled
   WriteUninstaller "$INSTDIR\uninstall\helper.exe"
 SectionEnd
 
 Section "Uninstall"
   GetFullPathName $INSTDIR "$INSTDIR\.." ; It's in the uninstall folder.
   Delete "$INSTDIR\${FileMainEXE}"
+  Call un.SkinkEndUpdate
 SectionEnd

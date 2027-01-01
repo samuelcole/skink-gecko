@@ -32,7 +32,7 @@ function Nsis([string[]]$Arguments) {
 Nsis "/DOUT=$work\old.exe", '/DVERSION=old', "$here\app.nsi"
 Nsis "/DOUT=$work\setup\core\skink.exe", '/DVERSION=new', "$here\app.nsi"
 Nsis "/DOUT=$work\setup\setup.exe", "/DWORK=$work", "/DPLUGINS=$work\plugins",
-  "/DUPDATE=$repo\src\browser\installer\windows\nsis\skink-update.nsh", "$here\setup.nsi"
+  "/DUPDATE=$repo\src\browser\installer\windows\nsis", "$here\setup.nsi"
 Set-Content "$work\setup\core\bin\agent.txt" 'new agent'
 Set-Content "$work\setup\core\last.txt" 'new last file'
 # The updater reads the build number that packaging puts in the installer, so Windows must find it.
@@ -152,7 +152,7 @@ Test 'an update waits for Skink, installs and reopens it' {
   $setup = Update $app $skink.Id
   WaitFor 'the ready file' { Test-Path "$app.ready-$($skink.Id)" }
   Start-Sleep 2
-  Check 'nothing changes while Skink is open' ((Is $app 'old') -and -not (Test-Path "$app.old"))
+  Check 'nothing changes while Skink is open' ((Is $app 'old') -and -not (Test-Path "$app.before-update"))
   Check 'a retry is set for the next sign-in' (Retry)
   Remove-Item "$work\hold"
   Finish $setup
@@ -184,7 +184,7 @@ Test 'an update killed partway finishes at the next sign-in' {
   Update $app | Out-Null
   WaitFor 'the install to start' { Test-Path "$work\hanging" }
   StopAll
-  Check 'the whole old version is set aside' (Is "$app.old" 'old')
+  Check 'the whole old version is set aside' (Is "$app.before-update" 'old')
   $retry = (Retry).Value
   Check 'a retry is set' $retry
   $env:SKINK_TEST_INSTALL = ''
@@ -194,7 +194,7 @@ Test 'an update killed partway finishes at the next sign-in' {
   Start-Process "$app\skink.exe"
   WaitFor 'the half-updated app' { @(Opened).Count -eq 1 }
   Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru) 180
-  Check 'the old version is still set aside' (Is "$app.old" 'old')
+  Check 'the old version is still set aside' (Is "$app.before-update" 'old')
   Start-Sleep 1
   Check 'the half-updated app is not opened again' (@(Opened).Count -eq 1)
   Check 'the retry stays for the next sign-in' (Retry)
@@ -205,7 +205,7 @@ Test 'an update killed partway finishes at the next sign-in' {
   Check 'the retry is gone' (-not (Retry))
 }
 
-foreach ($beside in 'trash', 'old') {
+foreach ($beside in 'update-trash', 'before-update') {
 Test "a link in place of .$beside is refused, and nothing behind it is deleted" {
   OldApp $app
   Remove-Item "$work\elsewhere" -Recurse -Force -ErrorAction SilentlyContinue
@@ -220,7 +220,7 @@ Test "a link in place of .$beside is refused, and nothing behind it is deleted" 
 }
 }
 
-foreach ($place in "$app.trash", "$app.old", $app) {
+foreach ($place in "$app.update-trash", "$app.before-update", $app) {
 Test "a link inside $(Split-Path -Leaf $place) is removed without touching what it points to" {
   OldApp $app
   Remove-Item "$work\elsewhere" -Recurse -Force -ErrorAction SilentlyContinue
