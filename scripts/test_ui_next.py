@@ -4087,6 +4087,69 @@ class UINext(unittest.TestCase):
             self.wait(lambda: requests.count(route) == 2 and browser('contentTitle') == 'Finished', 'keyboard Reload to fetch the rest')
             m.execute_script('window.browsingContext.textZoom = 1')
 
+    def test_page_stop_reload_stops_only_its_turn(self):
+        release_page = threading.Event()
+        m, model, _ = self.errands(release_page=release_page)
+        self.addCleanup(release_page.set)
+        conversation = "return document.getElementById('conversation-root').innerText"
+        stop = '#conversation-root [data-testid=item-stop]'
+        page_action = 'button[data-testid=page-reload]:enabled'
+        partial_page = f'{model.site}/loading.html'
+        ann_page = f'{model.site}/ann.html'
+
+        self.run_item(m, 'visit ann')
+        self.wait(lambda: 'ann' in model.thinking, "Ann's first turn")
+        self.let_go(model, 'ann')
+        self.wait(lambda: 'For ann:' in m.execute_script(conversation), 'the first answer')
+        self.add_item(m, 'hold bob')
+        self.wait(lambda: 'bob' in model.thinking, "Bob's turn")
+        self.conversation(m, 'ann')
+
+        def loading():
+            return m.execute_script('return window.skinkPaneHost.selected()?.webProgress.isLoadingDocument')
+
+        def go(to):
+            m.execute_script('''
+                window.skinkPaneHost.selected().fixupAndLoadURIString(arguments[0], {
+                    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                });
+            ''', [to])
+
+        for control in (page_action, stop):
+            with self.subTest(control=control):
+                model.gates['ann'].clear()
+                self.real_type(m, '[data-testid=composer-input]', 'hold ann' + Keys.ENTER)
+                self.wait(lambda: 'ann' in model.thinking, 'Ann answering without using the page')
+                release_page.clear()
+                go(partial_page)
+                self.wait(lambda: self.showing(m) == partial_page and loading(), 'Ann’s slow page')
+                self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', [control]), 'the Stop control')
+                self.real_click(m, control)
+                self.wait(lambda: not loading(), 'page stopped')
+                self.wait(lambda: not m.execute_script('return !!document.querySelector(arguments[0])', [stop]), 'Ann stopped')
+                self.assertIn('bob', model.thinking, 'Bob is untouched')
+                self.let_go(model, 'ann')
+                self.wait(lambda: 'ann' not in model.thinking, 'release the canceled request')
+                release_page.set()
+                go(ann_page)
+                self.wait(lambda: self.showing(m) == ann_page and not loading(), 'back to Ann’s first page')
+
+        model.gates['ann'].clear()
+        self.real_type(m, '[data-testid=composer-input]', 'hold ann' + Keys.ENTER)
+        self.wait(lambda: 'ann' in model.thinking, 'Ann working with a fully loaded page')
+        self.real_type(m, '[data-testid=composer-input]', 'Do not lose this draft')
+        thinking = "return !!document.querySelector('#conversation-root .skink-work[data-thinks]')"
+        self.wait(lambda: m.execute_script(thinking), 'Ann thinking before Reload')
+        self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).ariaLabel', [page_action]), 'Reload page')
+        self.real_click(m, page_action)
+        self.wait(lambda: not m.execute_script(thinking), 'Reload stops Ann')
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), 'Do not lose this draft')
+        self.assertIn('bob', model.thinking, 'Reload leaves Bob alone, too')
+        self.let_go(model, 'ann')
+        self.let_go(model, 'bob')
+        self.conversation(m, 'bob')
+        self.wait(lambda: 'For bob: done.' in m.execute_script(conversation), 'Bob finishes normally')
+
     def test_page_back_paint_stays_inside_its_target(self):
         site = self.two_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
@@ -21548,7 +21611,7 @@ sys.exit(proc.wait())
 
     KEEPS = {"ann": "herons", "bob": "tortoises", "cat": "beetles", "dan": "otters"}
 
-    def errands(self, **options):
+    def errands(self, *, release_page=None, **options):
         """The app with several tasks allowed, an online AI for them, and a page
         for each name. Returns the window, the AI, and what was pressed."""
         pressed = []
@@ -21559,6 +21622,21 @@ sys.exit(proc.wait())
 
             def do_GET(self):
                 name = Path(urlsplit(self.path).path).stem
+                if name == 'loading' and release_page is not None:
+                    part = b'<!doctype html><title>Loading</title><p>First</p>' + b' ' * 9000
+                    rest = b'<p>Second</p>'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html')
+                    self.send_header('Content-Length', str(len(part) + len(rest)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(part)
+                    release_page.wait(60)
+                    try:
+                        self.wfile.write(rest)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
                 change = {
                     "changed": "document.querySelector('button').textContent = 'A different action'",
                     "replaced": "location.replace('/replacement.html')",

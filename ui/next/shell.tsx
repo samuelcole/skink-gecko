@@ -925,7 +925,12 @@ function PageReload({ action, task, stopTurn }: {
           else key.current = action;
         }
       }}
-      onKeyUp={() => { window.setTimeout(() => { key.current = null; }, 0); }}
+      onKeyUp={event => {
+        if (event.key === "Enter" || event.key === " ") {
+          // Space activates as the default action of keyup.
+          window.setTimeout(() => { key.current = null; }, 0);
+        }
+      }}
       onBlur={() => { key.current = null; }}
       onClick={event => {
         // An unfinished press must not turn into a different action.
@@ -1045,7 +1050,8 @@ function Composer({
   const held = sent !== null && sent.at === at && draft === "" ? sent.text : "";
   const narrow = useNarrow();
   const pageAction = usePageAction();
-  const showBack = (narrow ? bar || (testId === "add" && !at && (address || pageAction)) : testId === "add" && (address || pageAction)) && !paneHost()?.signingIn?.();
+  const inAddress = testId === "add" && (!narrow || !at) && (address !== null || pageAction !== null);
+  const showPageButtons = (inAddress || (narrow && bar)) && !paneHost()?.signingIn?.();
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // In the box, with nothing written in it, over a page: its address is there
@@ -1209,7 +1215,7 @@ function Composer({
         void submit();
       }}
     >
-      {showBack && !over && (
+      {showPageButtons && !over && (
         <button type="button" data-testid="page-back" className="skink-page-back" aria-label="Back"
           title={navigator.platform.startsWith("Mac") ? "Back (⌘[)" : "Back (Ctrl+[)"}
           disabled={!paneHost()?.canGoBack?.()} onClick={() => paneHost()?.goBack?.()}>
@@ -1218,7 +1224,7 @@ function Composer({
           </svg>
         </button>
       )}
-      {showBack && !over && <PageReload action={pageAction} task={pageTask} stopTurn={stopPageTurn} />}
+      {showPageButtons && !over && <PageReload action={pageAction} task={pageTask} stopTurn={stopPageTurn} />}
       <label htmlFor={`skink-${testId}-input`} className="skink-visually-hidden">
         {label}
       </label>

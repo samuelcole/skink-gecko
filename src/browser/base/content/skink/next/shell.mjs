@@ -183,6 +183,8 @@ function create({ openWindowInfo, name, remoteType, task = viewing, signIn = nul
         if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
       }
       if (webProgress.isTopLevel) {
+        // An old Reload press doesn't apply after even a same-document move.
+        if (!b.skinkLoading) b.skinkLoadChange = (b.skinkLoadChange ?? 0) + 1;
         if (b === shown) tellAddress();
         b.skinkChat?.report();
       }
@@ -489,7 +491,7 @@ const host = {
     if (page?.skinkLoading && !signInOf(page)) page.stop();
   },
   runPageAction(expected, name, stopTurn) {
-    if (viewing !== now(name) || expected !== host.pageAction()) return;
+    if (!expected || viewing !== now(name) || expected !== host.pageAction()) return;
     const page = shown;
     if (page.skinkLoading) {
       stopTurn?.();

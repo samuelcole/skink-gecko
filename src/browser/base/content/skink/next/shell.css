@@ -1052,8 +1052,11 @@
     & .skink-address { left: 98px; }
   }
 
-  [data-bar] :is(.skink-bar-site, .skink-bar-note) { left: 96px; }
-  .skink-pane-root [data-bar] .skink-bar-open { left: 88px; }
+  :root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading { --inset: 98px; }
+  [data-bar] :is(.skink-bar-site, .skink-bar-note) { left: 56px; }
+  [data-bar]:has(.skink-page-reload) :is(.skink-bar-site, .skink-bar-note) { left: 96px; }
+  .skink-pane-root [data-bar] .skink-bar-open { left: 44px; }
+  .skink-pane-root [data-bar]:has(.skink-page-reload) .skink-bar-open { left: 88px; }
   [data-bar] .skink-page-loading { right: var(--button); }
   [data-bar="up"] .skink-page-loading { top: calc(var(--reply-top) - 4px); bottom: auto; }
 }
