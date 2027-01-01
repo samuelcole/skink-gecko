@@ -1,0 +1,32 @@
+name: Check the Windows update mode
+
+# Minutes, not hours: it builds a stand-in app and installer, not Firefox.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-update.yml
+      - firefox.txt
+      - scripts/test-windows-update.ps1
+      - scripts/windows-update/**
+      - src/browser/installer/windows/**
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /VERSION
+      - name: Check updates
+        shell: pwsh
+        run: scripts/test-windows-update.ps1

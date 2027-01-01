@@ -1,0 +1,201 @@
+# Check the installer's update mode (src/browser/installer/windows/nsis/skink-update.nsh)
+# without building Firefox: real NSIS and Mozilla's real permission code, around a
+# stand-in app and installer. Run it on a throwaway Windows machine as an administrator.
+# It needs makensis, and makes a standard user to check what happens without permission.
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot
+$here = "$PSScriptRoot\windows-update"
+$makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+$failed = @()
+
+$work = Join-Path $env:PUBLIC 'skink-update-test'
+if (Test-Path $work) { throw "$work already exists" }
+New-Item -ItemType Directory "$work\plugins", "$work\setup\core\bin" | Out-Null
+
+# Mozilla's own files, from the Firefox release Skink is built from.
+$commit = (Select-String -Path "$repo\firefox.txt" -Pattern '^FIREFOX_COMMIT=(\w+)').Matches[0].Groups[1].Value
+$raw = "https://raw.githubusercontent.com/mozilla-firefox/firefox/$commit"
+curl.exe -fsSL --retry 3 "$raw/other-licenses/nsis/Plugins/UAC.dll" -o "$work\plugins\UAC.dll"
+if ($LASTEXITCODE) { throw 'No UAC.dll' }
+curl.exe -fsSL --retry 3 "$raw/toolkit/mozapps/installer/windows/nsis/common.nsh" -o "$work\common.nsh"
+if ($LASTEXITCODE) { throw 'No common.nsh' }
+$elevate = [regex]::Match((Get-Content -Raw "$work\common.nsh"), '(?ms)^!macro ElevateUAC\r?\n.*?^!macro ElevateUACCall\r?\n.*?^!macroend')
+if (-not $elevate.Success) { throw 'No ElevateUAC in common.nsh' }
+Set-Content "$work\elevate.nsh" $elevate.Value
+
+function Nsis([string[]]$Arguments) {
+  & $makensis /V2 /INPUTCHARSET UTF8 @Arguments
+  if ($LASTEXITCODE) { throw "makensis failed: $Arguments" }
+}
+Nsis "/DOUT=$work\old.exe", '/DVERSION=old', "$here\app.nsi"
+Nsis "/DOUT=$work\setup\core\skink.exe", '/DVERSION=new', "$here\app.nsi"
+Nsis "/DOUT=$work\setup\setup.exe", "/DWORK=$work", "/DPLUGINS=$work\plugins",
+  "/DUPDATE=$repo\src\browser\installer\windows\nsis\skink-update.nsh", "$here\setup.nsi"
+Set-Content "$work\setup\core\bin\agent.txt" 'new agent'
+Set-Content "$work\setup\core\last.txt" 'new last file'
+icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+
+$runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$env:SKINK_TEST_FOLDER = $work
+
+function Check($What, $Ok) {
+  if (-not $Ok) { throw $What }
+  Write-Output "     $What"
+}
+function Opened { if (Test-Path "$work\opened.txt") { @(Get-Content "$work\opened.txt") } else { @() } }
+function WaitFor($What, [scriptblock]$Test, $Seconds = 30) {
+  $end = (Get-Date).AddSeconds($Seconds)
+  while (-not (& $Test)) {
+    if ((Get-Date) -gt $end) { throw "Timed out waiting for $What" }
+    Start-Sleep -Milliseconds 100
+  }
+}
+function StopAll {
+  Remove-Item "$work\hold" -ErrorAction SilentlyContinue
+  Get-Process | Where-Object { $_.Path -like "$work\*" -or $_.Path -like "$app*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 300
+}
+function OldApp($Folder) {
+  StopAll
+  Remove-Item "$Folder*", "$work\opened.txt", "$work\installed.txt", "$work\hanging" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-ItemProperty $runOnce SkinkUpdate -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory "$Folder\bin" | Out-Null
+  Copy-Item "$work\old.exe" "$Folder\skink.exe"
+  Set-Content "$Folder\bin\agent.txt" 'old agent'
+  Set-Content "$Folder\kept.txt" 'a file the installer does not know'
+  $env:SKINK_TEST_INSTALL = ''
+}
+function Is($Folder, $Version) {
+  $exe = if ($Version -eq 'old') { "$work\old.exe" } else { "$work\setup\core\skink.exe" }
+  (Test-Path "$Folder\skink.exe") -and
+    (Get-FileHash "$Folder\skink.exe").Hash -eq (Get-FileHash $exe).Hash -and
+    (Get-Content "$Folder\bin\agent.txt") -eq "$Version agent" -and
+    (Test-Path "$Folder\last.txt") -eq ($Version -eq 'new') -and
+    (Test-Path "$Folder\kept.txt")
+}
+function Clean($Folder) { @(Get-Item "$Folder.*" -ErrorAction SilentlyContinue).Count -eq 0 }
+function Retry { (Get-ItemProperty $runOnce -ErrorAction SilentlyContinue).PSObject.Properties['SkinkUpdate'] }
+function Update($Folder, $Id = 0, $More = @()) {
+  Start-Process "$work\setup\setup.exe" -PassThru -WorkingDirectory $work -ArgumentList (
+    @('/S', "/SkinkUpdate=$Id", "`"/InstallDirectoryPath=$Folder`"", "`"/SkinkInstaller=$work\setup\setup.exe`"") + $More)
+}
+function Finish($Process, $Seconds = 60) {
+  if (-not $Process.WaitForExit($Seconds * 1000)) { throw 'The installer did not finish' }
+}
+function Test($Name, [scriptblock]$Body) {
+  try { & $Body; Write-Output "ok   $Name" }
+  catch { $script:failed += $Name; Write-Output "FAIL ${Name}: $_" }
+}
+
+$app = "$env:ProgramFiles\Skink Update Test"
+
+Test 'an update waits for Skink, installs and reopens it' {
+  OldApp $app
+  Set-Content "$work\hold" ''
+  $skink = Start-Process "$app\skink.exe" -PassThru
+  WaitFor 'the old app' { (Opened).Count -eq 1 }
+  $setup = Update $app $skink.Id
+  WaitFor 'the ready file' { Test-Path "$app.ready-$($skink.Id)" }
+  Start-Sleep 2
+  Check 'nothing changes while Skink is open' ((Is $app 'old') -and -not (Test-Path "$app.old"))
+  Check 'a retry is set for the next sign-in' (Retry)
+  Remove-Item "$work\hold"
+  Finish $setup
+  Check 'the new version is complete' (Is $app 'new')
+  WaitFor 'Skink to reopen' { (Opened).Count -eq 2 }
+  Check 'the new version opened once' ((Opened)[1] -eq 'new')
+  Check 'nothing is left beside it' (Clean $app)
+  Check 'the retry is gone' (-not (Retry))
+}
+
+Test 'an update on quitting does not reopen Skink' {
+  OldApp $app
+  Finish (Update $app 0 '/SkinkReopen=false')
+  Check 'the new version is complete' (Is $app 'new')
+  Start-Sleep 1
+  Check 'nothing opened' ((Opened).Count -eq 0)
+}
+
+foreach ($how in 'partial', 'error') {
+  Test "a failed install ($how) puts the old version back" {
+    OldApp $app
+    $env:SKINK_TEST_INSTALL = $how
+    Finish (Update $app)
+    Check 'the install was tried' (Test-Path "$work\installed.txt")
+    Check 'the old version is complete' (Is $app 'old')
+    WaitFor 'Skink to reopen' { (Opened).Count -eq 1 }
+    Check 'the old version opened' ((Opened)[0] -eq 'old')
+    Check 'nothing is left beside it' (Clean $app)
+    Check 'the retry is gone' (-not (Retry))
+  }
+}
+
+Test 'an update killed partway finishes at the next sign-in' {
+  OldApp $app
+  $env:SKINK_TEST_INSTALL = 'hang'
+  Update $app | Out-Null
+  WaitFor 'the install to start' { Test-Path "$work\hanging" }
+  StopAll
+  Check 'the whole old version is set aside' (Is "$app.old" 'old')
+  $retry = (Retry).Value
+  Check 'a retry is set' $retry
+  $env:SKINK_TEST_INSTALL = ''
+  $parts = [regex]::Match($retry, '^"([^"]+)" (.*)$')
+  Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru)
+  Check 'the new version is complete' (Is $app 'new')
+  Check 'nothing is left beside it' (Clean $app)
+  Check 'the retry is gone' (-not (Retry))
+}
+
+Test 'a copy that stays open stops the update before anything changes' {
+  OldApp $app
+  Set-Content "$work\hold" ''
+  Start-Process "$app\skink.exe"
+  WaitFor 'the old app' { (Opened).Count -eq 1 }
+  Finish (Update $app) 180
+  Check 'the old version is complete' (Is $app 'old')
+  Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
+  Check 'nothing is left beside it' (Clean $app)
+}
+
+# A standard user, whose requests for an administrator Windows refuses by itself.
+$policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+Write-Output "EnableLUA: $((Get-ItemProperty $policy).EnableLUA)"
+$before = (Get-ItemProperty $policy).ConsentPromptBehaviorUser
+Set-ItemProperty $policy ConsentPromptBehaviorUser 0
+$password = "Sk1nk-$([guid]::NewGuid())"
+$secret = ConvertTo-SecureString $password -AsPlainText -Force
+New-LocalUser skinktest -Password $secret | Out-Null
+Add-LocalGroupMember -SID S-1-5-32-545 -Member skinktest
+$person = [pscredential]::new("$env:COMPUTERNAME\skinktest", $secret)
+function UpdateAsPerson($Folder) {
+  Start-Process "$work\setup\setup.exe" -PassThru -Credential $person -LoadUserProfile -WorkingDirectory $work -ArgumentList (
+    '/S', '/SkinkUpdate=1', "`"/InstallDirectoryPath=$Folder`"", "`"/SkinkInstaller=$work\setup\setup.exe`"")
+}
+try {
+  Test 'without permission nothing changes, and there is no second copy' {
+    OldApp $app
+    Finish (UpdateAsPerson $app)
+    Check 'the old version is complete' (Is $app 'old')
+    Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
+    Check 'nothing says Skink may close' (Clean $app)
+  }
+  Test 'an install in the person''s own folder needs no permission' {
+    $script:app = "$work\own folder\Skink"
+    OldApp $app
+    icacls "$work\own folder" /grant 'skinktest:(OI)(CI)F' | Out-Null
+    Finish (UpdateAsPerson $app)
+    Check 'the new version is complete' (Is $app 'new')
+    Check 'nothing is left beside it' (Clean $app)
+  }
+} finally {
+  StopAll
+  Set-ItemProperty $policy ConsentPromptBehaviorUser $before
+  Remove-LocalUser skinktest
+  Remove-Item "$env:ProgramFiles\Skink Update Test*" -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failed) { Write-Output "$($failed.Count) failed"; exit 1 }
+Write-Output 'All passed'
