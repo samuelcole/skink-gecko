@@ -19105,12 +19105,19 @@ sys.exit(proc.wait())
             return [field.value, r.x, r.y, r.width, r.height];
         """)
         before = box()
+
+        def stays():  # the bar for memory can come or go meanwhile, and round it by 1/60px
+            now = box()
+            self.assertEqual(now[0], before[0])
+            for was, is_now in zip(before[1:], now[1:]):
+                self.assertAlmostEqual(was, is_now, delta=0.5)
+
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the three account choices")
-        self.assertEqual(box(), before)
+        stays()
         self.real_type(m, "[role=slider]", Keys.ESCAPE)
         self.wait(lambda: "Deep" not in self.model_line(m), "Escape to close the choices")
-        self.assertEqual(box(), before)
+        stays()
         self.assertTrue(m.execute_script("return document.activeElement.matches('[data-testid=model-change]')"))
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the choices to open again")
