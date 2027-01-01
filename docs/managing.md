@@ -84,6 +84,7 @@ Once a month, trace one recently changed operation across Gecko, Agent and Memor
 - **Line up app runs.** Many copies starting at once slow each other into false failures.
 - **Give each branch of the memory tests its own Python virtual environment.**
 - **Put long tests in the night,** as scripts that need no session: absolute paths, results in a file, safe to start again. Rehearse each at least as far as its first real step.
+- **Near a usage limit,** tell every session to commit and hand over about ten minutes before you expect to run out. Work out what's left from the maintainer's real readings.
 - **List your background helpers in the handoff.** They stop when your session closes. Make watchers read-only, and replace a running script by renaming a new file over it, because bash reads it as it goes.
 
 ## Landing a batch
