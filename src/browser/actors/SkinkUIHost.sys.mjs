@@ -2591,15 +2591,20 @@ export function connect(window) {
     const record = chatRoute(session);
     const provenance = async route => {
       if (route.provider === "Local") return {};
-      const ai = turn.ai = isPrivate() ? null : retentionSnapshot(route);
+      const privateWindow = isPrivate();
+      const ai = turn.ai = privateWindow ? null : retentionSnapshot(route);
       if (fresh.has(session)) return {};
       const target = ai && { ...ai, account: route.account };
       const result = await priorUse(session, record?.route.account ?? route.account, target);
       current();
-      const crossing = result?.retentionCrossing;
-      return { verified: result?.priorUse === "online" && (!target || crossing === "none"),
-        retention: ["fromZero", "possiblyFromZero", "unknown"].includes(crossing) ? crossing : null,
-        priorOtariNoTraining: !!target && crossing === "fromZero" && result?.priorOtariNoTraining === true };
+      const crossing = target ? result?.retentionCrossing : undefined;
+      // No classification is not evidence that we can continue in place: the
+      // same account may now serve a different model. Private windows do not
+      // make retention claims and keep their existing account check.
+      const retention = privateWindow || crossing === "none" ? null :
+        crossing === "fromZero" || crossing === "possiblyFromZero" ? crossing : "unknown";
+      return { verified: result?.priorUse === "online" && (privateWindow || crossing === "none"),
+        retention, priorOtariNoTraining: crossing === "fromZero" && result?.priorOtariNoTraining === true };
     };
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen

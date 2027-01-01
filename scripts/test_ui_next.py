@@ -21678,6 +21678,111 @@ sys.exit(proc.wait())
         self.wait(lambda: self.question(m) or len(self.chats(server)) == 3, "the continuation on the same model", 30)
         self.assertIsNone(self.question(m), "continuing in place isn't another crossing")
 
+    def retention_chatgpt_fixture(self, m):
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        return lambda: m.execute_script('return ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests')
+
+    def choose_chatgpt_for_retention(self, m):
+        self.real_click(m, "[data-testid=model-change]")
+        def picker():
+            return m.execute_script("""
+                if (document.querySelector('[data-testid=choice]')?.open) return 'picker';
+                if (document.querySelector('[data-testid=model-change]')?.getAttribute('aria-expanded') === 'true') return 'depth';
+            """)
+        self.wait(picker, "the AI picker or depth selector")
+        if picker() == "depth":
+            self.real_click(m, "[data-testid=change-provider]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", 30)
+
+    def retention_page(self):
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = b"<title>A page</title><p>Some words about tulips.</p>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        return self.stand_in(Page).api.removesuffix("/v1")
+
+    def retention_otari_chat(self):
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick]
+        server.catalog = {quick: [("safe:flash", True)]}
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "My code word is marigold")
+        return m, server
+
+    def test_a_retaining_answer_with_tools_clears_the_crossing(self):
+        m, _ = self.retention_otari_chat()
+        requests = self.retention_chatgpt_fixture(m)
+        site = self.retention_page()
+        self.choose_chatgpt_for_retention(m)
+        for n in range(3):
+            before = len(requests())
+            m.execute_script('ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.script = arguments[0]',
+                             script_args=[[f"{site}/page-{n}.html", f"Answer {n}"]])
+            self.real_type(m, "[data-testid=composer-input]", f"Open page {n} and tell me about it" + Keys.ENTER)
+            self.wait(lambda: self.question(m) or len(requests()) > before, "a question or a ChatGPT send", 30)
+            if n == 0:
+                self.assertEqual(len(requests()), before, "the first turn must wait for consent")
+                self.answer_question(m, True, "Send this chat to ChatGPT?")
+            else:
+                self.assertIsNone(self.question(m), "a retaining AI that already had the chat doesn't ask again")
+            self.wait(lambda: len(requests()) >= before + 2, "ChatGPT to use the page tool and answer", 30)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                      "the page turn to finish", 30)
+
+    def test_opening_an_address_without_ai_does_not_cross_retention(self):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        requests = self.retention_chatgpt_fixture(m)
+        self.choose_chatgpt_for_retention(m)
+        self.run_item(m, "open " + self.retention_page() + "/page.html")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened 127.0.0.1')"),
+                  "the direct opening without AI", 30)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the address turn to finish", 30)
+        self.assertEqual(requests(), [], "the address must not go to ChatGPT")
+        self.real_type(m, "[data-testid=composer-input]", "What is a flower?" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or requests(), "a question or the first ChatGPT send", 30)
+        self.assertIsNone(self.question(m), "no AI has had this chat, and it did not switch accounts")
+        self.assertTrue(any('"noAISend":true' in log.read_text() for log in self.data_root.rglob("tasks/*.jsonl")))
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP"), "needs POSIX process suspension")
+    def test_a_slow_agent_does_not_skip_retention_on_the_same_account(self):
+        m, server = self.retention_otari_chat()
+        m.execute_script("""
+            const {saveGateway, savedGateway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            saveGateway({api: savedGateway().api, model: "plain-model", unmarked: true, anyway: true});
+        """)
+        pid, = self.agent_pids()
+        before = len(self.chats(server))
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
+            time.sleep(3.5)  # past the host's two-second provenance deadline
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) > before, "a question or a send", 30)
+        self.assertEqual(len(self.chats(server)), before, "no reply is not evidence that it may send")
+        self.assertIn("Send this chat to Otari?", self.question(m) or "")
+        self.assertNotIn("Otari says", self.question(m) or "", "a timeout provides no source facts")
+        self.answer_question(m, False)
+
     def forged_retention_snapshot(self, private=False):
         server = self.stand_in()
         m = self.run_app(ui_next=True)
