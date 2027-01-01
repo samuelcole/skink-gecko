@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowLabel, heading, listed, longSentence, longText, moreBelow, readAsk, readLevel, sentence, stillEmpty, warnings, type Part, siteSearch } from "./pageAsk.ts";
+import { allowLabel, heading, listed, longSentence, longText, moreBelow, playAsk, readAsk, readLevel, sentence, stillEmpty, warnings, type Part, siteSearch } from "./pageAsk.ts";
 
 // As skink-agent's question() builds one.
 const step = (over: Record<string, unknown> = {}, page = {}, agent = {}, alwaysAsks: unknown = []) => ({
@@ -204,4 +204,11 @@ test("a search on a site is asked about in words, and says exactly what goes whe
   for (const raw of [{ url: "https://shop.example/" }, { url: "https://shop.example/", search: " " }, { url: "https://shop.example/", search: 4 }, { url: "shop.example", search: "oak" },
     { url: "javascript:alert(1)", search: "oak" }, { url: "https://me@shop.example/", search: "oak" }, { url: "https://shop.example/", search: "oak", show: "more" }, null, "x"]) assert.equal(ask(raw), null, JSON.stringify(raw));
   assert.equal(ask({ url: "https://shop.example/", search: "oak" }, "pages__web_search"), null);
+});
+
+test("playing what's on a page is asked about in words", () => {
+  const ask = (browser: unknown, kind = "control") => playAsk({ title: "pages__browser_control", _meta: { skink: { ask: { kind, browser } } } });
+  assert.deepEqual(ask({ origin: "https://video.example", action: "play" }), ["Skink wants to play what’s on video.example."]);
+  for (const wrong of [{ origin: "https://video.example", action: "pause" }, { origin: "https://video.example/x y", action: "play" }, { action: "play" }, null]) assert.equal(ask(wrong), null);
+  assert.equal(ask({ origin: "https://video.example", action: "play" }, "actions"), null);
 });

@@ -80,6 +80,8 @@ export interface PromptParams {
   /** True only if the person typed all of it here. Memory is looked up and
    * saved only for these; anything else may carry a page's words. */
   typed?: boolean;
+  /** This window heard them say it just now, as a command. Never kept. */
+  spoken?: true;
   /** The person handed the page back, by pressing a button: the prompt isn't
    * words of theirs, and the conversation shows none for it. */
   handBack?: boolean;

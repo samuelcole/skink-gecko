@@ -34,7 +34,7 @@ import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
 import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
-import { allowLabel, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
+import { allowLabel, playAsk, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
@@ -711,7 +711,7 @@ function PermissionPrompt({
   const saved = _meta?.skink?.saved;
   const ask = readAsk(request.toolCall);
   const level = readLevel(request.toolCall);
-  const search = page ? null : siteSearch(request.toolCall);
+  const search = page ? null : playAsk(request.toolCall) ?? siteSearch(request.toolCall);
 
   function answer(allow: boolean) {
     // The prompt disappears only once TaskView's own `waiting` clears, so a
@@ -922,9 +922,12 @@ function Composer({
   onClose,
   foot,
   canDictate = false,
+  onCommand,
 }: {
   /** Only the current reply or the new-task box, never the address field. */
   canDictate?: boolean;
+  /** Sends what the person said, apart from what's in the box. */
+  onCommand?: (text: string) => Promise<Sent>;
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
   bar?: { up: boolean; site: string; doing: string; trouble: boolean; news: string | null; onUp: () => void } | null;
   /** The page under this box, named in it while it isn't in use. */
@@ -1111,6 +1114,7 @@ function Composer({
   const mic = dictation && canDictate && !disabled && !away && (
     <ComposerDictation key={at ?? testId} source={dictation} visible={dictationVisible} draft={draft}
       input={() => inputRef.current}
+      command={onCommand}
       replace={text => { setSent(null); setDraft(text); }}
       submit={() => { if (!composingRef.current) void submit(); }} />
   );
@@ -2151,6 +2155,7 @@ function Conversation({
         label="Reply"
         action="Send"
         canDictate={item.state !== "archived"}
+        onCommand={text => list.command(id, text)}
         disabled={disabled || unstarted}
         busy={busy}
         working={working}
@@ -2604,6 +2609,7 @@ function ListScreen({
           label="What’s next?"
           action="Go"
           canDictate={nothingOpen && !signingIn}
+          onCommand={list ? text => list.ask(text) : undefined}
           disabled={false}
           draft={draft}
           setDraft={setDraftTracked}

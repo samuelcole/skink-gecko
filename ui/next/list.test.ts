@@ -1609,6 +1609,43 @@ test("a look at the page isn't something the person typed", async () => {
     [[false, undefined, undefined], [false, true, undefined]]);
 });
 
+test("a spoken command is marked on its own message only", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "compare them", sessionId: "s8" }]);
+  await list.start();
+  await list.show("i1");
+  const said = list.command("i1", "Scroll down");
+  await settle();
+  finish("Scrolled.");
+  assert.equal(await said, true);
+  // The same words typed, and trying them again, aren't spoken.
+  void list.run("i1", "Scroll down");
+  await settle();
+  finish("No.");
+  await settle();
+  void list.again("i1");
+  await settle();
+  const prompts = sent.filter(m => m.method === "session/prompt").map(m => m.params);
+  assert.deepEqual(prompts.map(p => p.spoken), [true, undefined, undefined]);
+  assert.equal(prompts[0].typed, true); // their own words, like any they write
+});
+
+test("a spoken command that can't start at once isn't sent, or kept for later", async () => {
+  const { list, sent, finish } = fakeAgent([{ text: "a", sessionId: "s8" }, { text: "b", sessionId: "s9" }]);
+  await list.start();
+  assert.equal(await list.command("i1", "Scroll down"), null, "its task isn't open");
+  await list.show("i1");
+  void list.run("i1", "first");
+  await settle();
+  assert.equal(await list.command("i1", "Scroll down"), null, "Skink is busy with it");
+  void list.show("i2"); // loads once the first is done
+  assert.equal(await list.command("i2", "Scroll down"), null, "or with another");
+  finish("ok");
+  await settle();
+  void list.run("i1", "Scroll down");
+  await settle();
+  assert.deepEqual(sent.filter(m => m.method === "session/prompt").map(m => m.params.spoken), [undefined, undefined]);
+});
+
 const walden = { text: "What's Walden about?", state: "archived" as const, sessionId: "s9", finished_at: "2026-12-02T10:00:00Z" };
 const names = (items: Item[]) => items.map(item => item.text);
 

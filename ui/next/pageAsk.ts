@@ -100,6 +100,14 @@ export function readLevel(toolCall: unknown): LevelAsk | null {
   return { site: origin.replace(/^https:\/\//, ""), from: LEVELS[from]!, to: LEVELS[to]!, why: plain(record(ask.agent).why) };
 }
 
+/** Playing what's on the page, which Skink asks about every time. Or null. */
+export function playAsk(toolCall: unknown): Part[] | null {
+  const ask = record(record(record(record(toolCall)._meta).skink).ask);
+  const { origin, action } = record(ask.browser);
+  if (ask.kind !== "control" || action !== "play" || typeof origin !== "string" || !SITE.test(origin)) return null;
+  return [`Skink wants to play what’s on ${origin.replace(/^https:\/\//, "")}.`];
+}
+
 /** The question before a site's own search, in a task that used memory: the
  * words, all of them, and the site they go to. Null for anything else. */
 export function siteSearch(toolCall: unknown): Part[] | null {

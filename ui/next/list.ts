@@ -204,6 +204,7 @@ export class TaskList {
   #next = new Map<string, Waiting>();
   // Replies on their way to the agent, by item id, until it says it has them.
   #sending = new Map<string, string>();
+  #spoken = new Map<string, string>(); // a spoken command on its way, by item id
   /** Told of words in `next` that Skink didn't take, so they can go back in
    * the box they came from. `shown`: the conversation has them already. */
   returned: ((id: string, text: string, shown: boolean) => void) | null = null;
@@ -838,6 +839,20 @@ export class TaskList {
     return this.#enqueue(id, followUp, choice);
   }
 
+  /** A command the person spoke to this window, for an item that's open now.
+   * Said of this message alone, and never kept for later: a command means the
+   * page as it is, so one that can't start at once isn't sent. */
+  async command(id: string, text: string): Promise<Sent> {
+    if (!this.#modelReady || this.#choice === NEXT_AI || this.#state.open !== id || this.#going(id)) return null;
+    if (!this.#state.together && this.#state.running.length + this.#state.queued.length) return null;
+    this.#spoken.set(id, text);
+    try {
+      return await this.run(id, text);
+    } finally {
+      this.#spoken.delete(id);
+    }
+  }
+
   #wait(entry: ModelWaitingEntry): void {
     if (this.#disposed) return entry.resolve(null);
     const { id } = entry;
@@ -1028,6 +1043,8 @@ export class TaskList {
     const retry = followUp === AGAIN; // before resolving the unanswered words
     let unopened = ""; // the words, if `again` couldn't know them yet
     if (followUp === AGAIN && this.#unanswered.has(id)) followUp = this.#unanswered.get(id);
+    const spoken = typeof followUp === "string" && this.#spoken.get(id) === followUp;
+    this.#spoken.delete(id);
     const known = this.#stores.has(this.#item(id)?.sessionId ?? "");
     if (typeof followUp === "string") this.#sending.set(id, followUp);
     this.#set({ queued: this.#state.queued.filter(other => other !== id), next: this.#line(), running: [...this.#state.running, id], unseen: this.#state.unseen.filter(other => other !== id) });
@@ -1067,7 +1084,7 @@ export class TaskList {
       prompted = !this.#client.closed;
       if (!handBack && !look) this.#words.set(id, text);
       try {
-        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}), ...(closes && this.#state.together ? { reply: true } : {}) })) ?? {};
+        const { _meta } = (await this.#client.prompt({ sessionId, prompt: [{ type: "text", text }], typed, choice, ...(spoken && typed ? { spoken: true as const } : {}), ...(retry && !handBack && !look ? { retry } : {}), ...(handBack ? { handBack } : {}), ...(look ? { look } : {}), ...(closes && this.#state.together ? { reply: true } : {}) })) ?? {};
         if (_meta?.skink?.notSent) prompted = false;
       } catch (error) {
         // The browser kept it from the agent, so no conversation has it.

@@ -1,6 +1,8 @@
 import { DICTATION_RATE, type CaptureDictation, type RecognizeDictation } from "./dictation.ts";
 
 export type LocalDictation = {
+  /** Whether this window also takes spoken commands. */
+  commands?: boolean;
   open: (signal: AbortSignal) => Promise<RecognizeDictation>;
   preferredMic?: () => string | undefined;
   setPreferredMic?: (id: string | null) => void;
