@@ -4124,6 +4124,10 @@ class UINext(unittest.TestCase):
                 go(partial_page)
                 self.wait(lambda: self.showing(m) == partial_page and loading(), 'Ann’s slow page')
                 self.wait(lambda: m.execute_script('return !!document.querySelector(arguments[0])', [control]), 'the Stop control')
+                if control == stop:
+                    # Skink's button deliberately ignores a press in the first
+                    # half-second after it changes from Send to Stop.
+                    time.sleep(0.55)
                 self.real_click(m, control)
                 self.wait(lambda: not loading(), 'page stopped')
                 self.wait(lambda: not m.execute_script('return !!document.querySelector(arguments[0])', [stop]), 'Ann stopped')
@@ -4140,7 +4144,7 @@ class UINext(unittest.TestCase):
         self.real_type(m, '[data-testid=composer-input]', 'Do not lose this draft')
         thinking = "return !!document.querySelector('#conversation-root .skink-work[data-thinks]')"
         self.wait(lambda: m.execute_script(thinking), 'Ann thinking before Reload')
-        self.assertEqual(m.execute_script('return document.querySelector(arguments[0]).ariaLabel', [page_action]), 'Reload page')
+        self.wait(lambda: m.execute_script('return document.querySelector(arguments[0])?.ariaLabel', [page_action]) == 'Reload page', 'Reload is available during Ann’s turn')
         self.real_click(m, page_action)
         self.wait(lambda: not m.execute_script(thinking), 'Reload stops Ann')
         self.assertEqual(m.execute_script("return document.querySelector('[data-testid=composer-input]').value"), 'Do not lose this draft')
