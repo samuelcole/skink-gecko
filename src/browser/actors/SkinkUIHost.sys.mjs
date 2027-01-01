@@ -233,10 +233,12 @@ const WEBPANE_ACT = {
   inputSchema: { type: "object", required: ["actions"], properties: { actions: { type: "array", minItems: 1, maxItems: 50,
     items: { type: "object", required: ["ref", "do", "why", "happens", "effect"], properties: {
       ref: { type: "string", description: "A ref from webpane_snapshot, like e7." },
-      do: { type: "string", enum: ["click", "type", "press"] },
+      do: { type: "string", enum: ["click", "type", "press", "choose"] },
       text: { type: "string", description: "For type only: the text to put in the field." },
       key: { type: "string", enum: ["Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
         description: "For press only." },
+      option: { type: "string", description: "For choose only: the name of the entry to choose in a drop-down list. " +
+        "If you don't know its exact name, give your best guess: you'll be told the names, and nothing is chosen." },
       why: { type: "string", description: "Shown to the user." },
       happens: { type: "string", description: "What the site will do once this is done. One short sentence." },
       effect: { type: "string", enum: ["none", "pays", "publishes", "sends", "deletes", "unsure"],
@@ -265,7 +267,8 @@ const SET_SITE_LEVEL = {
 const WEBPANE_TARGETS = {
   name: "webpane_targets",
   description: "For Skink itself.",
-  inputSchema: { type: "object", required: ["refs"], properties: { refs: { type: "array", items: { type: "string" } } } },
+  inputSchema: { type: "object", required: ["refs"], properties: { refs: { type: "array", items: { type: "string" } },
+    options: { type: "array", items: { type: ["string", "null"] } } } },
   binding: { kind: "targets" },
 };
 
@@ -1172,7 +1175,7 @@ export function connect(window) {
   // Only looks: the agent asks before it decides anything, and again before each step.
   // A task in the background may ask about its own page: the question waits, and
   // nothing is pressed until that page is in front. One behind its own popup may not.
-  async function describeTargets(session, { refs }, signal) {
+  async function describeTargets(session, { refs, options }, signal) {
     const page = () => {
       const browser = panes.get(session)?.browser;
       if (viewing === session) return visibleDocument(browser) ?? asideDocument(session, browser);
@@ -1182,7 +1185,8 @@ export function connect(window) {
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
-    const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
+    const wanted = Array.isArray(options) ? refs.map((_, i) => typeof options[i] === "string" ? options[i].slice(0, 1000) : null) : [];
+    const found = await askPage(shown.global, "Skink:ActTargets", { refs, options: wanted }, signal);
     const now = page();
     if (!found || now?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
@@ -1191,7 +1195,7 @@ export function connect(window) {
     const key = pressPage(pane?.pressPages, shown, now, mintPressKey);
     const pressContexts = key && Array.isArray(found.pressContexts)
       ? found.pressContexts.slice(0, refs.length).map(text => pressContextKey(pane, text)) : undefined;
-    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, pressContexts, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, pressContexts, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds, choices: found.choices } };
   }
 
   // One step, already decided by the agent for the document and the target it
