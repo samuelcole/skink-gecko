@@ -14,7 +14,7 @@ from marionette_driver.marionette import Marionette
 
 
 @contextmanager
-def browser(root, app, *, offline=True):
+def browser(root, app, *, offline=True, extra_prefs=None):
     profile = root / "profile"
     profile.mkdir(exist_ok=True)
     port_file = profile / "MarionetteActivePort"
@@ -32,6 +32,7 @@ def browser(root, app, *, offline=True):
         prefs.update({"network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
                       "network.proxy.http_port": 9, "network.proxy.ssl": "127.0.0.1",
                       "network.proxy.ssl_port": 9})
+    prefs.update(extra_prefs or {})
     (profile / "user.js").write_text("".join(
         f'user_pref("{key}", {json.dumps(value)});\n' for key, value in prefs.items()
     ))
