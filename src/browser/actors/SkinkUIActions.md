@@ -540,6 +540,14 @@ can't do it, it's closed. If the account was the AI for new messages, those stay
 on this computer and the window asks where Skink's AI should run. With the
 setting off, the agent is closed as before.
 
+What was typed to an account before Skink was last closed can still wait in the
+agent for that account to be used again. So every sign-out of ChatGPT also sends
+`_skink/leave` with an empty `api`, with the setting on or off: the account may
+not have been used since, and then its address isn't known here. The agent gives
+up what waits, and says so as for any message it couldn't save. An older agent
+does nothing. An Otari account has a new id each time it's signed in, so what
+waits for the old one is never sent.
+
 With several tasks on, the host names the `provider` in the online agent's
 startup settings. When `initialize` returns `_meta.skink.stopReason: true`,
 it also names the provider on each online route and adds `reason` to

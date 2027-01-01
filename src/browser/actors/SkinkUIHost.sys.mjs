@@ -2426,6 +2426,15 @@ export function connect(window) {
     if (route.provider === "ChatGPT") endChatGPT(route.account);
   }
 
+  // Signed out of an account that may not have been used since Skink started.
+  // The agent can still have something for it from before that, which is given
+  // up. It looks at nothing else without an address, and an older agent then
+  // does nothing.
+  function forgetWaiting(account) {
+    proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: LEAVE + Services.uuid.generateUUID(), method: "_skink/leave",
+      params: { api: "", account } }) + "\n").catch(() => {}); // closed meanwhile
+  }
+
   // What a task that ended with its account says.
   function leftWords({ left, route }) {
     const { provider } = route;
@@ -3377,6 +3386,7 @@ export function connect(window) {
     // Also if it was signed out of already, as in another window: a task here
     // can still be using it. Otari's have ended by now (watchSignIns).
     if (several && provider === "ChatGPT") endAccount({ provider, account: id }, "gone");
+    if (provider === "ChatGPT") forgetWaiting(id); // an Otari account has a new id when it's signed in again
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {
