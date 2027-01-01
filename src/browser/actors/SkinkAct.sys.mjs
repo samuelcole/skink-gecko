@@ -234,9 +234,11 @@ export function completePressContext(el, name, hidden, cache) {
     const words = clean(section.innerText);
     const usable = text => typeof text === "string" && text.length < limit && !conceal(text, hidden, hidden.all).includes("[private]");
     if (!usable(words)) return null;
-    // Chrome's list includes closed roots, not just what .shadowRoot finds.
+    // Chrome's list includes closed author roots as well as Firefox's own
+    // widget roots. The form controls' values are read from their hosts below.
     const roots = section.ownerDocument?.getConnectedShadowRoots?.() ?? [];
-    if (section.getRootNode?.()?.host || roots.some(root => section.contains(root.host))) return null;
+    if (section.getRootNode?.()?.host ||
+        roots.some(root => section.contains(root.host) && root.isUAWidget?.() !== true)) return null;
     const parts = [], svgs = [];
     const unsupported = new Set(["canvas", "video", "frame", "iframe", "object", "embed", "audio", "math"]);
     const field = new Set(["input", "select", "textarea"]);

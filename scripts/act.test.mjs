@@ -246,13 +246,15 @@ test("a unique button needs uncut, nonprivate context around it", () => {
   assert.deepEqual(JSON.parse(completePressContext(ring, "Ring the bell", hidden, new Map())), ["Bell Ring the bell", []]);
 });
 
-function reviewContext(elements, { shadow = false, getComputedStyle = (el, pseudo) => el.styles?.[pseudo ?? "self"] ?? {}, icon = null } = {}) {
+function reviewContext(elements, { shadow = false, roots = [], getComputedStyle = (el, pseudo) => el.styles?.[pseudo ?? "self"] ?? {}, icon = null } = {}) {
   const root = tree({ body: true, kids: ["Review", { press: "Approve" }] });
   const [el] = root.querySelectorAll();
   const owns = el.contains;
   el.contains = other => other === icon || owns(other);
   root.querySelectorAll = selector => selector === "*" ? elements : elements.filter(node => selector.split(",").includes(node.localName));
-  root.ownerDocument = { defaultView: { getComputedStyle }, getConnectedShadowRoots: () => shadow ? [{ host: root }] : [] };
+  const contains = root.contains;
+  root.contains = node => elements.includes(node) || contains(node);
+  root.ownerDocument = { defaultView: { getComputedStyle }, getConnectedShadowRoots: () => shadow ? [{ host: root }] : roots };
   return completePressContext(el, "Approve", { values: new Set(), all: new Set() }, new Map());
 }
 
@@ -290,6 +292,28 @@ for (const [kind, element] of [
 
 test("a context with a shadow root can't identify a repeat", () => {
   assert.equal(reviewContext([], { shadow: true }), "");
+});
+
+for (const [tag, type] of [["input", "text"], ["select", "select-one"]]) {
+  test(`Firefox's own ${tag} shadow root doesn't prevent comparing field values`, () => {
+    const field = contextElement(tag, { type, value: "Blue tent" });
+    const roots = [{ host: field, mode: "closed", isUAWidget: () => true }];
+    const first = reviewContext([field], { roots });
+    assert.ok(first);
+    assert.equal(first, reviewContext([field], { roots }));
+    field.value = "Red tent";
+    assert.notEqual(first, reviewContext([field], { roots }));
+  });
+}
+
+test("a closed author root still prevents identifying a repeat beside native fields", () => {
+  const field = contextElement("select", { type: "select-one", value: "Blue tent" });
+  const host = contextElement("div");
+  const roots = [
+    { host: field, mode: "closed", isUAWidget: () => true },
+    { host, mode: "closed", isUAWidget: () => false },
+  ];
+  assert.equal(reviewContext([field, host], { roots }), "");
 });
 
 test("a CSS picture in a visible element or its generated content leaves the ordinary question", () => {
