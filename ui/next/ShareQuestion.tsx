@@ -26,15 +26,21 @@ export const shareLabel = (asked: ShareAsked) => asked.custom ? "Use it" : asked
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
   const { question, what } = asked.instead ? { question: asked.instead, what: "" } : words(asked.provider);
   const heading = asked.retention ? `Send this chat to ${asked.provider}?` : question;
-  const keeps = asked.provider === "ChatGPT" ? OPENAI_RETENTION :
-    "Skink can’t tell whether this Otari AI stores what you send.";
+  const fromZero = asked.retention === "fromZero";
+  // Even a hosted offering may use the organization’s key at send time.
+  // The catalog mark and transcript do not establish a no-training policy.
+  // https://docs.otari.ai/reference/api-reference/catalog#get-catalog-model
+  const earlier = "Otari says the AI you’ve used here doesn’t store your messages.";
+  const destination = asked.provider === "ChatGPT" ?
+    `ChatGPT stores ${fromZero ? "them" : "your messages"}, and may learn from them unless you’ve turned that off in its settings.` :
+    "Skink can’t tell whether this Otari AI stores your messages or learns from them.";
   return (
     <div data-testid="share-question" role="group" aria-label={heading} className="skink-permission">
       <QuestionScroll>
         <div role="alert">
           <p className={asked.instead && "skink-may-store"}>{heading}</p>
           {asked.retention && <p className="skink-share-what">
-            {asked.retention === "fromZero" && "This chat used an Otari AI marked as keeping nothing. "}{keeps}
+            {fromZero && `${earlier} `}{destination}
           </p>}
           {what && <p className="skink-share-what">{what}</p>}
         </div>

@@ -868,14 +868,16 @@ class StandIn(BaseHTTPRequestHandler):
                 return self.send_error(401)
             ids = getattr(server, "model_ids", [getattr(server, "lists", "fixture")])
             return self.answer(json.dumps({"data": [{"id": name} for name in ids]}))
-        # `catalog` has each model's offerings, as (exact name, marked zero retention).
+        # Offerings are (exact name, marked zero retention[, whose key]).
         if issues and self.path.startswith("/v1/catalog/models/"):
             if hold := getattr(server, "hold_catalog", None):
                 hold.wait(60)
             offered = getattr(server, "catalog", {}).get(model := self.path.removeprefix("/v1/catalog/models/"))
             if offered and self.headers.get("Authorization") == "Bearer " + issues:
                 return self.answer(json.dumps({"id": model, "offerings": [
-                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero, "provider_filtered": False} for name, zero in offered]}))
+                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero,
+                     "provider_filtered": False, **({"credential": key[0]} if key else {})}
+                    for name, zero, *key in offered]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -21434,9 +21436,10 @@ sys.exit(proc.wait())
         self.real_type(m, "[data-testid=composer-input]", "Go on" + Keys.ENTER)
         self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new AI")
         self.assertEqual(self.chats(second), [], "unknown retention must not silently get the chat")
-        self.assertNotIn("marked as keeping nothing", self.question(m) or "")
+        self.assertNotIn("Otari says", self.question(m) or "")
         self.assertIn("Send this chat to Otari?", self.question(m) or "")
-        self.assertIn("Skink can’t tell whether this Otari AI stores", self.question(m) or "")
+        self.assertIn("Skink can’t tell whether this Otari AI stores your messages or learns from them.",
+                      self.question(m) or "")
         send = '[data-testid=share-question] .skink-main'
         self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[send]),
                   "the retention answer to be available")
@@ -21544,7 +21547,7 @@ sys.exit(proc.wait())
         self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
         self.wait(lambda: self.question(m) or len(chatgpt_requests()) == 2, "a question or a send back to ChatGPT")
         self.assertEqual(len(chatgpt_requests()), 1, "the new words from the checked Otari AI must not go before a yes")
-        self.answer_question(m, True, "Send this chat to ChatGPT?", "OpenAI says it stores content")
+        self.answer_question(m, True, "Send this chat to ChatGPT?", "ChatGPT stores them, and may learn from them")
         self.wait(lambda: answer_count("An orchid.") == 2, "ChatGPT's second answer")
         sent = json.dumps(chatgpt_requests()[-1])
         for words in ("marigold", "coral", "indigo"):
@@ -21556,13 +21559,18 @@ sys.exit(proc.wait())
         deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
         server = self.stand_in()
         server.issues, server.model_ids = "first-key", [quick, deep]
-        server.catalog = {quick: [("safe:flash", True)], deep: [("safe:kimi", True)]}
+        key = "hosted" if after_deep_and_restart else "organization"
+        # Even the listed hosted provider can use the organization's key; its
+        # catalog label is not proof of which key served the old request.
+        server.catalog = {quick: [("fireworks:flash", True, key)],
+                          deep: [("fireworks:kimi", True, key)]}
         env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
         m = self.run_app(ui_next=True, extra_env=env, extra_prefs={"ui.prefersReducedMotion": 1})
         self.wait_agent_ready(m)
         self.sign_in(m, server, "first-key")
         self.use_otari(m, server)
-        self.assertEqual(json.loads(self.ask_online(m, server, "My code word is marigold"))["model"], "safe:flash")
+        self.assertEqual(json.loads(self.ask_online(m, server, "My code word is marigold"))["model"],
+                         "fireworks:flash")
         if after_deep_and_restart:
             self.real_click(m, "[data-testid=model-change]")
             self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"),
@@ -21571,7 +21579,7 @@ sys.exit(proc.wait())
             self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari Deep")
             self.real_type(m, "[data-testid=composer-input]", "Remember coral too" + Keys.ENTER)
             self.wait(lambda: len(self.chats(server)) == 2, "the next turn on Deep", 30)
-            self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "safe:kimi")
+            self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "fireworks:kimi")
             self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
                       "Deep to finish")
             m = self.restart(m, env)
@@ -21598,13 +21606,20 @@ sys.exit(proc.wait())
         self.wait(lambda: self.question(m) or chatgpt_requests(), "a question or a send to ChatGPT", 30)
         self.assertEqual(len(chatgpt_requests()), 0, "nothing goes to ChatGPT before consent to the retention change")
         asked = self.question(m) or ""
-        self.assertIn("ChatGPT", asked)
-        self.assertIn("Otari", asked)
-        self.assertIn("OpenAI", asked)
+        self.assertIn("Send this chat to ChatGPT?", asked)
+        self.assertIn("Otari says the AI you’ve used here doesn’t store your messages.", asked)
+        self.assertIn("ChatGPT stores them, and may learn from them unless you’ve turned that off in its settings.",
+                      asked)
         if after_deep_and_restart:
+            button = "[data-testid=share-question] [data-testid=permission-allow]"
+            def enabled():
+                return m.execute_script("return document.querySelector(arguments[0])?.disabled === false",
+                                        script_args=[button])
+            self.wait(enabled, "the Send button's accidental-click guard to expire")
             for width, height in ((1280, 800), (390, 844)):
                 for dark in (False, True):
                     self.look(m, width, height, dark)
+                    self.assertTrue(enabled(), "Send stays enabled after changing the view")
                     self.screenshot(m, f"retention-{width}-{'dark' if dark else 'light'}")
         self.answer_question(m, False)
         self.assertEqual(chatgpt_requests(), [], "Not now sends nothing")
@@ -21633,8 +21648,9 @@ sys.exit(proc.wait())
         self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
         self.wait(lambda: self.question(m) or len(self.chats(server)) > 1, "a question or a send to the other model")
         self.assertEqual(len(self.chats(server)), 1)
-        self.answer_question(m, False, "Send this chat to Otari?", "marked as keeping nothing",
-                             "Skink can’t tell whether this Otari AI stores")
+        self.answer_question(m, False, "Send this chat to Otari?",
+                             "Otari says the AI you’ve used here doesn’t store your messages.",
+                             "Skink can’t tell whether this Otari AI stores your messages or learns from them.")
         self.assertEqual(len(self.chats(server)), 1)
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
         self.answer_question(m, True, "Send this chat to Otari?")
