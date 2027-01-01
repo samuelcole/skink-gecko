@@ -86,6 +86,40 @@ function Update($Folder, $Id = 0, $More = @()) {
   Start-Process "$work\setup\setup.exe" -PassThru -WorkingDirectory $work -ArgumentList (
     @('/S', "/SkinkUpdate=$Id", "`"/InstallDirectoryPath=$Folder`"", "`"/SkinkInstaller=$work\setup\setup.exe`"") + $More)
 }
+# Windows says so itself when policy refuses an administrator request. Close that message, as a person would.
+Add-Type @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Windows {
+  delegate bool Each(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+  public static List<string> Close(uint process) {
+    var titles = new List<string>();
+    EnumWindows((window, data) => {
+      uint id; GetWindowThreadProcessId(window, out id);
+      if (id == process && IsWindowVisible(window)) {
+        var text = new StringBuilder(300); GetWindowText(window, text, 300);
+        titles.Add(text.ToString()); PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return titles;
+  }
+}
+'@
+function FinishRefused($Process) {
+  for ($i = 0; $i -lt 60 -and -not $Process.WaitForExit(1000); $i++) {
+    foreach ($title in [Windows]::Close($Process.Id)) { Write-Output "     closed a window called '$title'" }
+  }
+  if (-not $Process.HasExited) {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'setup.exe', 'consent.exe' } |
+      ForEach-Object { Write-Output "     still running: $($_.ProcessId) $($_.CommandLine)" }
+    throw 'The installer did not finish'
+  }
+}
 function Finish($Process, $Seconds = 60) {
   if (-not $Process.WaitForExit($Seconds * 1000)) { throw 'The installer did not finish' }
 }
@@ -106,7 +140,7 @@ Test 'an update waits for Skink, installs and reopens it' {
   OldApp $app
   Set-Content "$work\hold" ''
   $skink = Start-Process "$app\skink.exe" -PassThru
-  WaitFor 'the old app' { (Opened).Count -eq 1 }
+  WaitFor 'the old app' { @(Opened).Count -eq 1 }
   $setup = Update $app $skink.Id
   WaitFor 'the ready file' { Test-Path "$app.ready-$($skink.Id)" }
   Start-Sleep 2
@@ -115,8 +149,8 @@ Test 'an update waits for Skink, installs and reopens it' {
   Remove-Item "$work\hold"
   Finish $setup
   Check 'the new version is complete' (Is $app 'new')
-  WaitFor 'Skink to reopen' { (Opened).Count -eq 2 }
-  Check 'the new version opened once' ((Opened)[1] -eq 'new')
+  WaitFor 'Skink to reopen' { @(Opened).Count -eq 2 }
+  Check 'the new version opened once' (@(Opened)[1] -eq 'new')
   Check 'nothing is left beside it' (Clean $app)
   Check 'the retry is gone' (-not (Retry))
 }
@@ -126,7 +160,7 @@ Test 'an update on quitting does not reopen Skink' {
   Finish (Update $app 0 '/SkinkReopen=false')
   Check 'the new version is complete' (Is $app 'new')
   Start-Sleep 1
-  Check 'nothing opened' ((Opened).Count -eq 0)
+  Check 'nothing opened' (@(Opened).Count -eq 0)
 }
 
 foreach ($how in 'partial', 'error') {
@@ -136,8 +170,8 @@ foreach ($how in 'partial', 'error') {
     Finish (Update $app)
     Check 'the install was tried' (Test-Path "$work\installed.txt")
     Check 'the old version is complete' (Is $app 'old')
-    WaitFor 'Skink to reopen' { (Opened).Count -eq 1 }
-    Check 'the old version opened' ((Opened)[0] -eq 'old')
+    WaitFor 'Skink to reopen' { @(Opened).Count -eq 1 }
+    Check 'the old version opened' (@(Opened)[0] -eq 'old')
     Check 'nothing is left beside it' (Clean $app)
     Check 'the retry is gone' (-not (Retry))
   }
@@ -164,7 +198,7 @@ Test 'a copy that stays open stops the update before anything changes' {
   OldApp $app
   Set-Content "$work\hold" ''
   Start-Process "$app\skink.exe"
-  WaitFor 'the old app' { (Opened).Count -eq 1 }
+  WaitFor 'the old app' { @(Opened).Count -eq 1 }
   Finish (Update $app) 180
   Check 'the old version is complete' (Is $app 'old')
   Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
@@ -188,7 +222,7 @@ function UpdateAsPerson($Folder) {
 try {
   Test 'without permission nothing changes, and there is no second copy' {
     OldApp $app
-    Finish (UpdateAsPerson $app)
+    FinishRefused (UpdateAsPerson $app)
     Check 'the old version is complete' (Is $app 'old')
     Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
     Check 'nothing says Skink may close' (Clean $app)
