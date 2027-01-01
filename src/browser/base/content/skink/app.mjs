@@ -12,6 +12,10 @@ const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent
 const { AppConstants } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs");
 const { startUpdates } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
 startUpdates();
+const { startBrowserProtections } = ChromeUtils.importESModule(
+  "chrome://browser/content/skink/next/browser-protections.sys.mjs"
+);
+window.addEventListener("load", startBrowserProtections, { once: true });
 
 const panes = document.getElementById("panes");
 const strip = document.getElementById("strip");
