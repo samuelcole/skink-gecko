@@ -35,6 +35,11 @@ Nsis "/DOUT=$work\setup\setup.exe", "/DWORK=$work", "/DPLUGINS=$work\plugins",
   "/DUPDATE=$repo\src\browser\installer\windows\nsis\skink-update.nsh", "$here\setup.nsi"
 Set-Content "$work\setup\core\bin\agent.txt" 'new agent'
 Set-Content "$work\setup\core\last.txt" 'new last file'
+# The updater reads the build number that packaging puts in the installer, so Windows must find it.
+curl.exe -fsSL --retry 3 "$raw/other-licenses/7zstub/firefox/7zSD.Win32.sfx" -o "$work\stub.sfx"
+if ($LASTEXITCODE) { throw 'No 7zSD.Win32.sfx' }
+python "$PSScriptRoot\windows-installer-icon.py" "$repo\branding\firefox.ico" "$work\stub.sfx" 162.0.1+70007 --output "$work\stub.exe"
+if ($LASTEXITCODE) { throw 'No branded stub' }
 icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
 $runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
@@ -90,6 +95,12 @@ function Test($Name, [scriptblock]$Body) {
 }
 
 $app = "$env:ProgramFiles\Skink Update Test"
+
+Test 'the installer names Skink and its build' {
+  $version = (Get-Item "$work\stub.exe").VersionInfo
+  Check 'the version and build' ($version.ProductVersion -eq '162.0.1+70007')
+  Check 'the name and publisher' ($version.ProductName -eq 'Skink' -and $version.CompanyName -eq 'Skink')
+}
 
 Test 'an update waits for Skink, installs and reopens it' {
   OldApp $app

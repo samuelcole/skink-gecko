@@ -1,0 +1,34 @@
+diff --git a/browser/installer/windows/nsis/installer.nsi b/browser/installer/windows/nsis/installer.nsi
+index bdae08d..5d09175 100644
+--- a/browser/installer/windows/nsis/installer.nsi
++++ b/browser/installer/windows/nsis/installer.nsi
+@@ -1555,11 +1555,17 @@ FunctionEnd
+ ################################################################################
+ # Initialization Functions
+ 
++; Skink's own updates
++!include skink-update.nsh
++
+ Function .onInit
+   ; Remove the current exe directory from the search order.
+   ; This only effects LoadLibrary calls and not implicitly loaded DLLs.
+   System::Call 'kernel32::SetDllDirectoryW(w "")'
+ 
++  ; With /SkinkUpdate, this does the whole update and quits.
++  Call SkinkUpdate
++
+   ; Initialize the variables used for telemetry
+   StrCpy $SetAsDefault true
+   StrCpy $HadOldInstall false
+diff --git a/python/mozbuild/mozbuild/nsis.py b/python/mozbuild/mozbuild/nsis.py
+index d4f72c1..ea3eb5d 100644
+--- a/python/mozbuild/mozbuild/nsis.py
++++ b/python/mozbuild/mozbuild/nsis.py
+@@ -24,6 +24,7 @@ _INSTALLER_BASE_FILES = (
+     "nsis/stub_helpers.nsh",
+     "nsis/stub_shared_defs.nsh",
+     "nsis/shared.nsh",
++    "nsis/skink-update.nsh",
+     "nsis/control_utils.nsh",
+     "nsis/postupdate_helper.nsh",
+     "nsis/telemetry.nsh",

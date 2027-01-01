@@ -1,3 +1,295 @@
-# Placeholder: today's installer has no update mode.
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+# Skink's update mode for Firefox's installer. Skink runs the new installer as
+#   setup.exe /SkinkUpdate=<pid> /InstallDirectoryPath=<folder>
+#             [/SkinkInstaller=<this installer's path>] [/SkinkReopen=false]
+# and keeps running until the file <folder>.ready-<pid> appears, which means
+# that permission was given. If the installer exits without it, nothing changed.
+#
+# The old version is set aside by renaming its folder. Windows allows that only
+# when nothing in it is in use, so the rename is also the check that every copy
+# has closed. The ordinary installer then runs on a copy, as a child process,
+# and the old folder comes back unless every file of the new version arrived.
+#
+#   <folder>.old   the whole old version. While it exists, the update isn't finished
+#   <folder>.trash a folder being deleted
+#
+# After a power cut, RunOnce starts the same update again at the next sign-in.
+# It finds <folder>.old and starts over from that.
+
+!ifndef SkinkProgressText
+!define SkinkProgressText "Updating Skink${U+2026}"
+!endif
+!define SKINK_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
+
+Var SkinkPid
+Var SkinkInstaller
+Var SkinkReopen
+Var SkinkElevated
+Var SkinkTries
+Var SkinkResult
+Var SkinkCore
+
+;   ${SkinkOption} <name> <output>
+; The value of "/name=value" or /name=value. Firefox's launcher puts quotes around
+; the whole option when it has a space, which NSIS's own GetOptions skips over.
+!macro SkinkOption NAME OUTPUT
+  Push "/${NAME}="
+  Call SkinkOption
+  Pop ${OUTPUT}
+!macroend
+!define SkinkOption "!insertmacro SkinkOption"
+
+Function SkinkOption
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  ${GetParameters} $1
+  StrCpy $1 " $1"
+  StrLen $2 $0
+  StrCpy $3 0
+  ${Do}
+    IntOp $3 $3 + 1
+    StrCpy $4 $1 $2 $3
+    ${If} $4 == ""
+      StrCpy $0 ""
+      ${ExitDo}
+    ${EndIf}
+    ${If} $4 == $0
+      IntOp $4 $3 - 1
+      StrCpy $5 $1 1 $4 ; What's before the option also ends it: a quote or a space.
+      ${If} $5 == '"'
+      ${OrIf} $5 == " "
+        IntOp $3 $3 + $2
+        StrCpy $0 $1 "" $3
+        StrCpy $3 0
+        ${Do}
+          StrCpy $4 $0 1 $3
+          ${If} $4 == $5
+          ${OrIf} $4 == ""
+            ${ExitDo}
+          ${EndIf}
+          IntOp $3 $3 + 1
+        ${Loop}
+        StrCpy $0 $0 $3
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; These two run as the person who started the update, not as the administrator
+; who approved it. UAC.dll gives them that process's own variables.
+Function SkinkForget
+  DeleteRegValue HKCU "${SKINK_RUN_ONCE}" "SkinkUpdate"
+FunctionEnd
+
+Function SkinkOpen
+  SetOutPath "$INSTDIR"
+  Exec '"$INSTDIR\${FileMainEXE}"'
+  SetOutPath "$TEMP"
+FunctionEnd
+
+!macro SkinkAsPerson FUNCTION
+  ${If} $SkinkElevated == "1"
+    GetFunctionAddress $0 ${FUNCTION}
+    UAC::ExecCodeSegment $0
+  ${Else}
+    Call ${FUNCTION}
+  ${EndIf}
+!macroend
+
+; The update renames the folder, so it needs to write beside it.
+Function SkinkCanReplace
+  ClearErrors
+  CreateDirectory "$INSTDIR.trash\test"
+  ${If} ${Errors}
+    Push "false"
+  ${Else}
+    RMDir "$INSTDIR.trash\test"
+    RMDir "$INSTDIR.trash"
+    Push "true"
+  ${EndIf}
+FunctionEnd
+
+; Move $0 to $1, trying for $SkinkTries half seconds. Leaves the error flag set if it can't.
+Function SkinkMove
+  ${Do}
+    ClearErrors
+    Rename "$0" "$1"
+    ${IfNot} ${Errors}
+      Return
+    ${EndIf}
+    IntOp $SkinkTries $SkinkTries - 1
+    ${If} $SkinkTries <= 0
+      SetErrors
+      Return
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+FunctionEnd
+
+; Every file of the new version must be in place, in full.
+Function SkinkCheckFile
+  StrLen $0 $SkinkCore
+  StrCpy $0 $R9 "" $0
+  StrCpy $1 ""
+  ClearErrors
+  FileOpen $2 "$INSTDIR$0" r
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END $1
+    FileClose $2
+  ${EndIf}
+  ${If} $1 != $R6
+    StrCpy $SkinkResult "incomplete"
+    Push "StopLocate"
+  ${Else}
+    Push ""
+  ${EndIf}
+FunctionEnd
+
 Function SkinkUpdate
+  ${SkinkOption} SkinkUpdate $SkinkPid
+  ${If} $SkinkPid == ""
+    Return
+  ${EndIf}
+  SetSilent silent
+  IntOp $SkinkPid $SkinkPid + 0 ; Only ever a number: it becomes part of a file name.
+  ; A working folder inside the program folder would keep it from being renamed.
+  SetOutPath "$TEMP"
+
+  ${SkinkOption} InstallDirectoryPath $INSTDIR
+  ${SkinkOption} SkinkInstaller $SkinkInstaller
+  ${SkinkOption} SkinkReopen $SkinkReopen
+  StrCpy $0 "$INSTDIR" 1 -1
+  ${If} $0 == "\"
+    StrCpy $INSTDIR "$INSTDIR" -1
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\${FileMainEXE}"
+  ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+    Call SkinkForget
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+
+  StrCpy $SkinkElevated "0"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} "$R0" "/UAC:" $0
+  ${IfNot} ${Errors}
+    StrCpy $SkinkElevated "1"
+  ${ElseIf} $SkinkInstaller != ""
+    WriteRegStr HKCU "${SKINK_RUN_ONCE}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR" "/SkinkInstaller=$SkinkInstaller"'
+  ${EndIf}
+
+  ; With permission given, ElevateUAC runs this program again as an
+  ; administrator, waits for it, and never returns here.
+  Call SkinkCanReplace
+  Pop $0
+  ${If} $SkinkElevated == "1"
+  ${OrIf} $0 == "false"
+    ${ElevateUAC}
+    Call SkinkCanReplace
+    Pop $0
+  ${EndIf}
+  ${If} $0 == "false"
+    ; Keep the retry if an interrupted update left no working copy.
+    ${If} ${FileExists} "$INSTDIR\${FileMainEXE}"
+    ${AndIfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+      !insertmacro SkinkAsPerson SkinkForget
+    ${EndIf}
+    SetErrorLevel 3
+    Quit
+  ${EndIf}
+
+  ${If} $SkinkPid > 0
+    FileOpen $0 "$INSTDIR.ready-$SkinkPid" w
+    FileClose $0
+  ${EndIf}
+  Banner::show /NOUNLOAD "${SkinkProgressText}"
+  RMDir /r "$INSTDIR.trash"
+
+  StrCpy $SkinkResult "ok"
+  StrCpy $SkinkTries 240 ; Two minutes for Skink to close.
+  StrCpy $0 "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+    ; An earlier update was cut short. What's in the folder now may be half of one.
+    StrCpy $1 "$INSTDIR.trash"
+  ${Else}
+    StrCpy $1 "$INSTDIR.old"
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\*.*"
+    Call SkinkMove
+    ${If} ${Errors}
+      StrCpy $SkinkResult "in use"
+    ${EndIf}
+  ${EndIf}
+  Delete "$INSTDIR.ready-$SkinkPid"
+
+  ${If} $SkinkResult == "ok"
+    ; The installer updates this copy, so it treats files it doesn't know as it always has.
+    ClearErrors
+    CreateDirectory "$INSTDIR"
+    CopyFiles /SILENT "$INSTDIR.old\*.*" "$INSTDIR"
+    ${If} ${Errors}
+      StrCpy $SkinkResult "no copy"
+    ${Else}
+      ; The person's shortcuts stay as they are.
+      ExecWait '"$EXEPATH" /S /InstallDirectoryPath="$INSTDIR" /DesktopShortcut=false /StartMenuShortcut=false /TaskbarShortcut=false /PrivateBrowsingShortcut=false' $0
+      ${If} ${Errors}
+      ${OrIf} $0 <> 0
+        StrCpy $SkinkResult "installer failed"
+      ${Else}
+        StrCpy $SkinkCore "$EXEDIR\core"
+        ${Locate} "$SkinkCore" "/L=F /M=*.* /S=0B" "SkinkCheckFile"
+        ${If} ${Errors}
+          StrCpy $SkinkResult "incomplete"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    StrCpy $SkinkTries 60
+    StrCpy $1 "$INSTDIR.trash"
+    RMDir /r "$INSTDIR.trash"
+    ${If} $SkinkResult == "ok"
+      ; From this rename on, the new version is the one that counts.
+      StrCpy $0 "$INSTDIR.old"
+      Call SkinkMove
+    ${Else}
+      StrCpy $0 "$INSTDIR"
+      Call SkinkMove
+      StrCpy $0 "$INSTDIR.old"
+      StrCpy $1 "$INSTDIR"
+      Call SkinkMove
+      ${If} ${Errors}
+        StrCpy $SkinkResult "not restored"
+      ${EndIf}
+    ${EndIf}
+    RMDir /r "$INSTDIR.trash"
+  ${EndIf}
+
+  Banner::destroy
+  ${If} $SkinkResult != "not restored"
+    !insertmacro SkinkAsPerson SkinkForget
+  ${EndIf}
+  ${If} $SkinkReopen != "false"
+    !insertmacro SkinkAsPerson SkinkOpen
+  ${EndIf}
+  ${If} $SkinkResult == "ok"
+    SetErrorLevel 0
+  ${Else}
+    SetErrorLevel 4
+  ${EndIf}
+  Quit
 FunctionEnd
