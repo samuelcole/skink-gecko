@@ -15237,7 +15237,21 @@ class UINext(unittest.TestCase):
         self.assertNotIn("Which AI is it?", self.model_line(m))
         self.assertTrue(m.execute_script("return !!document.querySelector('[role=slider][aria-valuetext=Quick]')"))
         self.photograph_answer_choices(m, "Otari")
-        self.real_click(m, '[data-stop="Deep"]')
+        m.execute_script("""
+            Services.prefs.setIntPref('ui.prefersReducedMotion', 1);
+            const track = document.querySelector('[role=slider]');
+            const r = track.getBoundingClientRect();
+            window.synthesizeMouseEvent('mousedown', r.left + 2, r.top + r.height / 2, {button: 0}, {});
+        """)
+        self.assertEqual(m.execute_script("""
+            return getComputedStyle(document.querySelector('.skink-answer-reveal')).transitionDuration;
+        """), "0s, 0s")
+        m.execute_script("""
+            const r = document.querySelector('[role=slider]').getBoundingClientRect();
+            const x = r.right - 2, y = r.top + r.height / 2;
+            window.synthesizeMouseEvent('mousemove', x, y, {button: 0}, {});
+            window.synthesizeMouseEvent('mouseup', x, y, {button: 0}, {});
+        """)
         self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "the chosen Deep offering")
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=model-change]').getAttribute('aria-expanded') == 'false'"),
                   "the chooser to close after the selection")
@@ -18911,7 +18925,6 @@ sys.exit(proc.wait())
         self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=choice-exact-model]')?.textContent.trim()") == "Everyday · fixture",
                   "the exact model ID on the current provider card")
         self.real_click(m, "[data-testid=choice-cancel]")
-        self.real_click(m, "[data-testid=model-change]")
         self.assertIsNone(self.question(m))
 
         # Signed in already: one click is the choice, and the yes.
