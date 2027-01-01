@@ -50,4 +50,10 @@ Section
   FileOpen $0 "$INSTDIR\uninstall\shortcuts_log.ini" w
   FileWrite $0 "new list"
   FileClose $0
+  WriteUninstaller "$INSTDIR\uninstall\helper.exe"
+SectionEnd
+
+Section "Uninstall"
+  GetFullPathName $INSTDIR "$INSTDIR\.." ; It's in the uninstall folder.
+  Delete "$INSTDIR\${FileMainEXE}"
 SectionEnd

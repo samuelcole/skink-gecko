@@ -137,6 +137,13 @@ Test 'the installer names Skink and its build' {
   Check 'the name and publisher' ($version.ProductName -eq 'Skink' -and $version.CompanyName -eq 'Skink')
 }
 
+Test 'installing by hand works' {
+  OldApp $app
+  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "`"/InstallDirectoryPath=$app`"")
+  Check 'the new version is complete' (Is $app 'new')
+  Copy-Item "$app\uninstall\helper.exe" "$work\helper.exe"
+}
+
 Test 'an update waits for Skink, installs and reopens it' {
   OldApp $app
   Set-Content "$work\hold" ''
@@ -211,6 +218,65 @@ Test "a link in place of .$beside is refused, and nothing behind it is deleted" 
   Check 'the old version is complete' (Is $app 'old')
   [IO.Directory]::Delete("$app.$beside") # Only the link.
 }
+}
+
+foreach ($place in "$app.trash", "$app.old", $app) {
+Test "a link inside $(Split-Path -Leaf $place) is removed without touching what it points to" {
+  OldApp $app
+  Remove-Item "$work\elsewhere" -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force "$work\elsewhere\deeper", "$place\folder" | Out-Null
+  Set-Content "$work\elsewhere\mine.txt" 'mine'
+  Set-Content "$work\elsewhere\deeper\mine.txt" 'mine'
+  New-Item -ItemType Junction -Path "$place\folder\link" -Target "$work\elsewhere" | Out-Null
+  Check 'the link is in place' (Test-Path "$place\folder\link\mine.txt")
+  Finish (Update $app)
+  Check 'the files behind the link are still there' ((Test-Path "$work\elsewhere\mine.txt") -and (Test-Path "$work\elsewhere\deeper\mine.txt"))
+  Check 'the new version is complete' (Is $app 'new')
+  Check 'nothing is left beside it' (Clean $app)
+}
+}
+
+# Stop an update partway, and return what the next sign-in would run.
+function Interrupt {
+  OldApp $app
+  $env:SKINK_TEST_INSTALL = 'hang'
+  Update $app | Out-Null
+  WaitFor 'the install to start' { Test-Path "$work\hanging" }
+  StopAll
+  $env:SKINK_TEST_INSTALL = ''
+  Remove-Item "$work\installed.txt", "$work\opened.txt" -ErrorAction SilentlyContinue
+  (Retry).Value
+}
+function SignIn($Command) {
+  $parts = [regex]::Match($Command, '^"([^"]+)" (.*)$')
+  Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru)
+  Start-Sleep 1
+}
+
+Test 'installing by hand ends an interrupted update' {
+  $retry = Interrupt
+  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "`"/InstallDirectoryPath=$app`"")
+  Check 'the version installed by hand is complete' (Test-Path "$app\last.txt")
+  Check 'nothing is left beside it' (Clean $app)
+  Check 'the retry is gone' (-not (Retry))
+  # Another person's retry can't be reached from here, so it has to be harmless.
+  Set-Content "$app\last.txt" 'newer than the retry'
+  Remove-Item "$work\installed.txt"
+  SignIn $retry
+  Check 'a retry that is left changes nothing' ((Get-Content "$app\last.txt") -eq 'newer than the retry' -and -not (Test-Path "$work\installed.txt"))
+  Check 'and opens nothing' (@(Opened).Count -eq 0)
+}
+
+Test 'removing Skink ends an interrupted update' {
+  $retry = Interrupt
+  New-Item -ItemType Directory -Force "$app\uninstall" | Out-Null
+  Copy-Item "$work\helper.exe" "$app\uninstall\helper.exe"
+  Finish (Start-Process "$app\uninstall\helper.exe" -PassThru -ArgumentList '/S', "_?=$app\uninstall")
+  Check 'Skink is gone' (-not (Test-Path "$app\skink.exe"))
+  Check 'nothing is left beside it' (Clean $app)
+  Check 'the retry is gone' (-not (Retry))
+  SignIn $retry
+  Check 'a retry that is left does not bring Skink back' (-not (Test-Path "$app\skink.exe"))
 }
 
 foreach ($asked in $true, $false) {
