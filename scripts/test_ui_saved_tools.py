@@ -12,7 +12,8 @@ saves tools. The sites are one https server on this machine, under made-up names
   the browser's console does. The site's rule holds for all else, also after.
 - test_it_learns_a_site_then_uses_what_it_saved: the whole of it, with nothing
   planted. Two visits, a tool saved, the notes shown, the tool asked about and run.
-- test_a_private_window_has_no_tools: none offered, none run, nothing saved.
+- test_a_private_window_has_no_tools (both task modes): none offered, none run,
+  nothing saved.
 - test_off_it_offers_none: with either setting off, and none runs once the second
   is turned off, even after a yes.
 - test_what_the_window_refuses: other code, input or document after Yes.
@@ -63,6 +64,8 @@ SECRET = 'p&ss/"Tülip" <1>'  # which HTML and JSON each write another way
 
 class Sites(site_files.Sites):
     got = []
+    release_show_image = threading.Event()
+    release_show_race = threading.Event()
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
@@ -82,6 +85,43 @@ class Sites(site_files.Sites):
                                "<iframe src=/leak4></iframe><p class=name>" + self.headers.get("cookie", "nobody") + "</p><a href=next>Next</a>"
                                '<form><input type=password name=key value="served-secret"><input name=city value="Lund"><input name=paid value="4111 1111 1111 1111"></form>'
                                '<my-box><template shadowrootmode=open><input type=password value="inner-secret"></template></my-box><i title="served-secret"></i>', "text/html")
+        if self.path == "/tt-reader-policy":
+            return self.answer(200, "<!doctype html><title>Policy ready</title><body data-calls=0><script>"
+                               "trustedTypes.createPolicy('default', { createHTML() {"
+                               "  document.body.dataset.calls++; return '<main>Changed by the page</main>';"
+                               "}});</script>", "text/html", **{"Content-Security-Policy": "require-trusted-types-for 'script'"})
+        if self.path == "/books/article":
+            return self.answer(200, "<!doctype html><base href=https://away.example/><title>Fixture</title>"
+                               "<main><p>Ada studied mathematics.<a href=next>Next</a></p></main>"
+                               "<img src=/html-leak-image><iframe src=/html-leak-frame></iframe>"
+                               "<script src=/html-leak-script></script><link rel=stylesheet href=/html-leak-style>"
+                               "<script>fetch('/html-leak-executed')</script>"
+                               "<input type=password value=fetched-private-password><p>fetched-private-password</p>"
+                               "<textarea autocomplete=cc-number>4111 1111 1111 1111</textarea>"
+                               "<template><input type=password value=fetched-template-secret></template>"
+                               "<aside>fetched-template-secret</aside>", "text/html")
+        if self.path.startswith("/show-redirect/"):
+            kind = self.path.rsplit("/", 1)[-1]
+            target = {"near": "/show-target", "subdomain": "https://sub.plain.example/show-forbidden",
+                      "port": "https://plain.example:444/show-forbidden", "http": "http://plain.example/show-forbidden",
+                      "away": "https://away.example/show-forbidden"}[kind]
+            return self.answer(302, Location=target)
+        if self.path == "/show-commit":
+            return self.answer(200, "<!doctype html><title>New page</title><img src=/show-held-image>"
+                               "<input id=words><button style='position:fixed;inset:0' "
+                               "onclick=\"document.title='Clicked new page'\">Use this page</button>", "text/html")
+        if self.path == "/show-held-image":
+            self.release_show_image.wait(timeout=14)
+            return self.answer(204)
+        if self.path == "/show-reader-wait":
+            self.release_show_race.wait(timeout=12)
+            return self.answer(200, "ready")
+        if self.path in ("/show-target", "/show-slow", "/show-403", "/show-check", "/show-forbidden"):
+            if self.path == "/show-slow":
+                self.release_show_race.wait(timeout=12)
+            status = 403 if self.path in ("/show-403", "/show-check") else 200
+            title = "Just a moment..." if self.path == "/show-check" else "The answer"
+            return self.answer(status, f"<!doctype html><title>{title}</title><h1>{title}</h1><input id=words>", "text/html")
         if self.path == "/away":
             return self.answer(302, Location="https://away.example/seen?stolen")
         if self.path == "/near":
@@ -94,7 +134,7 @@ class Sites(site_files.Sites):
             return self.answer(200, "<!doctype html><p id=odd>" + html.escape(SECRET) + "</p><script>s.value = 'typed-Orchid'; odd.value = " + json.dumps(SECRET) + "</script><b data-key=typed-Orchid>Lund</b><select autocomplete=cc-exp-month><option>01<option selected>03</select>", "text/html")
         if self.path == "/data.json":
             return self.answer(200, '{"stock": 7}', "application/json")
-        if self.path == "/seen":
+        if self.path.split("?", 1)[0] == "/seen":
             return self.answer(200, self.headers.get("cookie", "nobody"))
         if name == "short": # an address that leads there, so nobody says the site's name
             return self.answer(302, Location="https://missing.example/shelf")
@@ -307,16 +347,17 @@ class UISavedTools(site_files.UISiteFiles):
             const [saved, done] = arguments;
             window.lastRegistry("plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
               .then(done, e => done({threw: String(e)}));
-        """, [dict(tool(revision="r1", readsOnly=True, code="return page.title", **saved), origin=origin)], script_timeout=40000)
+        """, [dict(tool(**{"revision": "r1", "readsOnly": True, "code": "return page.title", **saved}), origin=origin)], script_timeout=40000)
 
-    def capture_registry(self, m):
+    def capture_registry(self, m, latest=False):
         m.execute_script("""
+            const [latest] = arguments;
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
             const bind = SkinkPagesServer.bindRegistry;
             SkinkPagesServer.bindRegistry = (registry, ...rest) => {
-              window.lastRegistry ??= registry;
+              if (latest || !window.lastRegistry) window.lastRegistry = registry;
               return bind.call(SkinkPagesServer, registry, ...rest);
-            };""")
+            };""", script_args=[latest])
 
     def test_where_one_that_only_reads_does_not_run(self):
         """The window's own answer, during a task: the agent isn't what refuses."""
@@ -339,6 +380,198 @@ class UISavedTools(site_files.UISiteFiles):
         self.said(m)
         self.assertTrue(self.direct(m, {})["isError"], "no task is running")
 
+    def test_reader_url_helpers_in_the_confined_actor(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        code = """const url = new URL('/seen', page.url);
+          url.search = new URLSearchParams({titles: 'Ada Lovelace'});
+          return [url.href, (await fetch(url)).status, typeof document, typeof window];"""
+        got = self.run_tool(m, code, reads=True)
+        self.assertEqual(json.loads(got["text"]), ["https://plain.example/seen?titles=Ada+Lovelace", 200, "undefined", "undefined"])
+        self.assertIn("GET plain.example/seen?titles=Ada+Lovelace", Sites.got)
+
+    def ready_show(self, m):
+        self.plant()
+        self.ask(m)
+        self.question(m)  # keep the turn live while calling the reader directly
+        return m.execute_script("return window.skinkPaneHost.selected().currentURI.spec")
+
+    def test_saved_show_reports_the_final_page_and_keeps_the_same_document(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.ready_show(m)
+        for path, final, status in (("/show-redirect/near", "/show-target", 200), ("/show-403", "/show-403", 403)):
+            with self.subTest(path):
+                got = self.direct(m, dict(code=f"return {{show: {json.dumps(path)}, data: 42}}"))
+                result = json.loads(got["text"])
+                self.assertEqual(result["result"]["data"], 42)
+                self.assertEqual(result["shownInPane"], dict(url="https://plain.example" + final, title="The answer", status=status))
+                self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.pathQueryRef"), final)
+        self.page_script(m, "document.querySelector('input').value = 'keep these words'")
+        before = Sites.got.count("GET plain.example/show-403")
+        result = json.loads(self.direct(m, dict(code="return {show: '/show-403'}"))["text"])
+        self.assertEqual(result["shownInPane"]["status"], 403)
+        self.assertEqual(Sites.got.count("GET plain.example/show-403"), before, "no reload")
+        self.assertEqual(json.loads(self.run_tool(m, "return document.querySelector('input').value")["text"]), "keep these words")
+
+    def test_saved_show_keeps_a_new_page_clicked_while_still_loading(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.ready_show(m)
+        Sites.release_show_image.clear()
+        try:
+            m.execute_script("""
+                const [saved] = arguments;
+                window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, new AbortController().signal)
+                  .then(r => window.showReply = r);
+            """, script_args=[dict(tool(revision="r1", readsOnly=True, code="return {show: '/show-commit'}"), origin="https://plain.example")])
+            self.wait(lambda: m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                return b?.contentTitle === 'New page' && b.webProgress.isLoadingDocument && !window.showReply;
+            """), "the destination to commit and paint before its held image finishes")
+            m.execute_script("""
+                const {x, y, width, height} = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup'])
+                  window.synthesizeMouseEvent(type, x + width / 2, y + height / 2, {button: 0, clickCount: 1}, {});
+            """)
+            self.wait(lambda: m.execute_script("""
+                const b = window.skinkPaneHost.selected();
+                return b?.contentTitle === 'Clicked new page' && b.webProgress.isLoadingDocument && !window.showReply;
+            """), "the click to reach the new page while the load is still pending")
+        finally:
+            Sites.release_show_image.set()
+        self.wait(lambda: m.execute_script("return !!window.showReply"), "the result after input on the destination")
+        result = json.loads(m.execute_script("return window.showReply.text"))
+        self.assertEqual(result["shownInPane"], dict(url="https://plain.example/show-commit", title="Clicked new page", status=200))
+
+        self.page_script(m, "history.replaceState(null, '', '#kept'); document.getElementById('words').value = 'leave this here'")
+        before = Sites.got.count("GET plain.example/show-commit")
+        result = json.loads(self.direct(m, dict(code="return {show: '/show-commit'}"))["text"])
+        self.assertEqual(result["shownInPane"]["url"], "https://plain.example/show-commit#kept",
+                         "already there even after the person took the pane")
+        self.assertEqual(Sites.got.count("GET plain.example/show-commit"), before, "no reload")
+        self.assertEqual(json.loads(self.run_tool(m, "return document.getElementById('words').value")["text"]), "leave this here")
+
+    def test_saved_show_stops_cross_origin_requests(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        m.execute_script("""
+            const [mutate] = arguments;
+            const dns = 'network.dns.localDomains';
+            Services.prefs.setStringPref(dns, Services.prefs.getStringPref(dns) + ',sub.plain.example');
+            if (mutate) {
+              const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+              const guard = SkinkAgent.localAddresses;
+              const keepTo = guard.keepTo;
+              guard.keepTo = function (browser, site, open, options) {
+                return options?.exactOrigin ? open(() => false).then(result => ({result}))
+                  : keepTo.call(this, browser, site, open, options);
+              };
+            }
+            window.redirectAttempts = [];
+            const observer = channel => {
+              if (!(channel instanceof Ci.nsIHttpChannel) || channel.URI.filePath !== '/show-forbidden') return;
+              const url = channel.URI.spec;
+              Services.tm.dispatchToMainThread(() => window.redirectAttempts.push({url, status: channel.status}));
+            };
+            Services.obs.addObserver(observer, 'http-on-modify-request');
+            window.addEventListener('unload', () => Services.obs.removeObserver(observer, 'http-on-modify-request'), {once:true});
+        """, script_args=[os.environ.get("SKINK_TEST_SAVED_SHOW_NO_GUARD") == "1"])
+        before = self.ready_show(m)
+        for kind in ("subdomain", "port", "http", "away"):
+            with self.subTest(kind):
+                path = "/show-redirect/" + kind
+                got = self.direct(m, dict(code=f"return {{show: {json.dumps(path)}}}"))
+                self.assertIn("notShown", json.loads(got["text"]), got)
+                self.assertIn("GET plain.example" + path, Sites.got, "first hop reached the fixture")
+                self.assertFalse(any("/show-forbidden" in request for request in Sites.got), Sites.got)
+                self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), before)
+        # The observer also sees redirects that would not reach this TLS
+        # fixture (different port or scheme). They must be aborted at dispatch.
+        redirects = m.execute_script("return window.redirectAttempts")
+        self.assertEqual({r['url'] for r in redirects}, {
+            f"{target}/show-forbidden" for target in (
+                "https://sub.plain.example", "https://plain.example:444", "http://plain.example", "https://away.example")
+        })
+        self.assertEqual({r['status'] for r in redirects}, {m.execute_script("return Cr.NS_BINDING_ABORTED")})
+        got = self.direct(m, dict(code="return {show: 'https://away.example/show-forbidden'}"))
+        self.assertEqual(json.loads(got["text"]), {"show": "https://away.example/show-forbidden"})
+        self.assertFalse(any("/show-forbidden" in request for request in Sites.got), Sites.got)
+
+    def test_saved_show_yields_during_the_reader_and_the_load(self):
+        m = self.start()
+        self.capture_registry(m, latest=True)
+        self.run_item(m, "Keep this other task on the list")
+        self.said(m)
+        self.addCleanup(Sites.release_show_race.set)
+        for stage in ("reader", "load"):
+            for interrupt in ("pointerdown", "wheel", "stop", "switch", "address"):
+                with self.subTest(stage=stage, interrupt=interrupt):
+                    before = self.ready_show(m)
+                    Sites.got.clear()
+                    Sites.release_show_race.clear()
+                    code = ("await fetch('/show-reader-wait'); " if stage == "reader" else "") + "return {show: '/show-slow'}"
+                    m.execute_script("""
+                        const [saved] = arguments;
+                        window.showReply = null;
+                        window.showBrowser = window.skinkPaneHost.selected();
+                        window.showStop = new AbortController();
+                        window.lastRegistry('plain_example_page__reserve_item', {}, {kind:'saved', saved}, window.showStop.signal)
+                          .then(r => window.showReply = r, e => window.showReply = {threw:String(e)});
+                    """, script_args=[dict(tool(revision="r1", readsOnly=True, code=code), origin="https://plain.example")])
+                    request = "GET plain.example" + ("/show-reader-wait" if stage == "reader" else "/show-slow")
+                    self.wait(lambda: request in Sites.got, "the reader or navigation request to start")
+                    if interrupt == "switch":
+                        m.execute_script("""
+                            for (const row of document.querySelectorAll('[data-testid=item-open]')) {
+                              delete row.dataset.showTestTask;
+                              if (row.textContent.trim() === 'Keep this other task on the list') row.dataset.showTestTask = 'other';
+                              if (row.getAttribute('aria-current') === 'true') row.dataset.showTestTask = 'reader';
+                            }
+                        """)
+                        m.execute_script("document.querySelector('[data-show-test-task=other]').click()")
+                        self.wait(lambda: m.execute_script("return document.querySelector('[data-show-test-task=other]')?.getAttribute('aria-current') === 'true'"),
+                                  "the other task to be on show")
+                    else:
+                        m.execute_script("""
+                            const [kind] = arguments;
+                            if (kind === 'stop') return window.showStop.abort();
+                            const {SkinkAgent} = ChromeUtils.importESModule('resource:///actors/SkinkAgent.sys.mjs');
+                            const b = window.showBrowser;
+                            SkinkAgent.userInput(b, kind);
+                            if (kind === 'address') b.loadURI(Services.io.newURI('https://plain.example/shelf'), {
+                              triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}),
+                            });
+                        """, script_args=[interrupt])
+                    Sites.release_show_race.set()
+                    self.wait(lambda: m.execute_script("return window.showReply !== null"), "the interrupted tool reply", timeout=35)
+                    reply = m.execute_script("return {text: window.showReply.text, isError: window.showReply.isError, threw: window.showReply.threw}")
+                    self.assertNotIn("shownInPane", reply.get("text") or "", reply)
+                    self.assertTrue(reply.get("isError") or "notShown" in (reply.get("text") or ""), reply)
+                    if stage == "reader":
+                        self.assertNotIn("GET plain.example/show-slow", Sites.got, "nothing opened after the interrupted read")
+                    wanted = "https://plain.example/shelf" if interrupt == "address" else before
+                    self.wait(lambda: m.execute_script("return window.showBrowser.currentURI.spec") == wanted, "the person's page to stay")
+                    if interrupt == "switch":
+                        m.execute_script("document.querySelector('[data-show-test-task=reader]').click()")
+                        self.wait(lambda: m.execute_script("return document.querySelector('[data-show-test-task=reader]')?.getAttribute('aria-current') === 'true'"),
+                                  "the reader task to be on show again")
+                    if self.asks(m):
+                        self.answer(m, False)
+                    self.said(m)
+
+    def test_saved_show_bot_check_goes_to_the_person(self):
+        m = self.start()
+        self.plant(readsOnly=True, code="return {show: '/show-check'}")
+        self.ask(m)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost.selected()?.contentTitle") == "Just a moment...", "the bot check to open")
+        self.wait(lambda: m.execute_script("""
+            return document.querySelector('[data-testid=conversation]')?.innerText.includes("wants to check that you're a person");
+        """), "the browser's bot-check handoff to the person", timeout=30)
+        self.screenshot(m, f"{self._testMethodName}-handoff")
+        self.assertFalse(self.asks(m))
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.pathQueryRef"), "/show-check")
+
     def test_one_that_only_reads_is_not_in_a_private_window(self):
         m = self.start()
         self.plant(readsOnly=True, code="return {got: page.title}")
@@ -349,6 +582,51 @@ class UISavedTools(site_files.UISiteFiles):
         self.wait(lambda: "Opened plain.example" in m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''"),
                   "the private page to open", timeout=30)
         self.assertNotIn('"got"', self.said(m))
+
+    def test_fetched_html_reader_reads_text_without_loading_anything(self):
+        m = self.start()
+        self.open_site(m, "plain")
+        got = self.run_tool(m, """
+            const response = await fetch('/books/article');
+            const doc = response.html();
+            return { plain: await doc.text(), source: await response.text(),
+                     links: await doc.all('main a'), fields: await doc.all('input, textarea'),
+                     apis: [typeof DOMParser, typeof document, typeof doc.querySelector] };
+        """, reads=True)
+        self.assertIn("text", got, got)
+        result = json.loads(got["text"])
+        self.assertIn("Ada studied mathematics.", result["plain"])
+        self.assertNotIn("<main>", result["plain"])
+        self.assertIn("<main>", result["source"])
+        self.assertEqual([(link["text"], link["href"]) for link in result["links"]],
+                         [("Next", "https://plain.example/books/next")])
+        self.assertTrue(all(not el.get("value") for el in result["fields"]))
+        for private in ("fetched-private-password", "fetched-template-secret", "4111 1111 1111 1111"):
+            self.assertNotIn(private, got["text"])
+        self.assertEqual(result["apis"], ["undefined"] * 3)
+        time.sleep(0.5)
+        self.assertIn("GET plain.example/books/article", Sites.got)
+        self.assertFalse(any("/html-leak-" in request for request in Sites.got), Sites.got)
+
+    def test_fetched_html_reader_ignores_the_open_pages_trusted_types_policy(self):
+        m = self.start()
+        self.open_site(m, "page")
+        code = "const view = (await fetch('/books/article')).html(); return (await view.all('main p'))[0]?.text"
+        with self.subTest("without a default policy"):
+            got = self.run_tool(m, code, origin="https://page.example", reads=True)
+            self.assertIn("text", got, got)
+            self.assertEqual(json.loads(got["text"]), "Ada studied mathematics.Next")
+        m.execute_script("""
+            window.skinkPaneHost.selected().loadURI(Services.io.newURI('https://page.example/tt-reader-policy'), {
+                triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+            });
+        """)
+        self.wait(lambda: self.in_page(m, "content.trustedTypes?.defaultPolicy?.name === 'default'"), "the site's default policy")
+        with self.subTest("with the site's default policy"):
+            got = self.run_tool(m, code, origin="https://page.example", reads=True)
+            self.assertEqual(self.in_page(m, "content.document.body.dataset.calls"), "0", got)
+            self.assertIn("text", got, got)
+            self.assertEqual(json.loads(got["text"]), "Ada studied mathematics.Next")
 
     def test_one_that_only_reads_sends_nothing(self):
         m = self.start()
@@ -703,48 +981,72 @@ class UISavedTools(site_files.UISiteFiles):
         print(sorted(p.name for p in folder.iterdir()), third[-400:])
 
     def test_a_private_window_has_no_tools(self):
-        m = self.start()
+        self.private_window_has_no_tools(several=False)
+
+    def test_a_private_window_has_no_tools_with_several_tasks(self):
+        self.private_window_has_no_tools(several=True)
+
+    def private_window_has_no_tools(self, several):
+        m = self.start(several=several)
         self.plant()
         folder = self.data_root / "service/native/site-guides"
         files = lambda: {p.name: p.read_bytes() for p in folder.iterdir()}
-        def direct():
-            """The window's own answer to a call, whatever the agent does."""
-            return m.execute_async_script("""
-                const [saved, done] = arguments;
-                ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRegistry(
-                  "plain_example_page__reserve_item", {what: "lamp", count: 1}, {kind: "saved", saved}, new AbortController().signal)
-                  .then(done, e => done({threw: String(e)}));
-            """, [dict(tool(revision="r1"), origin="https://plain.example")])
-        runs = lambda: m.execute_script("""
-            return ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs").SkinkPagesServer.lastRuns()""")
-        m.execute_script("""
-            const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
-            const bind = SkinkPagesServer.bindRegistry;
-            SkinkPagesServer.bindRegistry = (registry, ...rest) => {
-              SkinkPagesServer.lastRegistry = registry;
-              SkinkPagesServer.lastRuns = rest.at(-1);
-              return bind.call(SkinkPagesServer, registry, ...rest);
-            };""")
-        self.ask(m)
+
+        def capture():
+            # Pause the open result before the agent can finish. Neither probe
+            # should pass just because the turn ended or the shop never opened.
+            m.execute_script("""
+                const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
+                const bind = SkinkPagesServer.bindRegistry;
+                SkinkPagesServer.bindRegistry = (registry, frame, openPage, pageUsed, siteFile, savedTools) => {
+                  return bind.call(SkinkPagesServer, async (name, ...args) => {
+                    const result = await registry(name, ...args);
+                    if (name === "webpane_open" && !result.isError) {
+                      window.lastRegistry = registry;
+                      window.runsSaved = savedTools;
+                      await new Promise(resolve => { window.releaseOpen = resolve; });
+                    }
+                    return result;
+                  }, frame, openPage, pageUsed, siteFile, savedTools);
+                };
+                window.restoreBind = () => { SkinkPagesServer.bindRegistry = bind; };
+            """)
+
+        def probe(private):
+            self.ask(m)
+            self.wait(lambda: m.execute_script("return !!window.releaseOpen"), "the live turn to open the shop", timeout=30)
+            try:
+                with self.subTest(private=private, check="offer"):
+                    self.assertIs(m.execute_script("return window.runsSaved()"), not private)
+                # A reader needs no approval, so a missing grant can't explain
+                # refusal of the identical registry call in the private window.
+                with self.subTest(private=private, check="reader"):
+                    result = self.direct(m, {})
+                    expected = {"text": "The page changed before this tool ran.", "isError": True} if private else {"text": '"Shop"'}
+                    self.assertEqual(result, expected)
+            finally:
+                m.execute_script("window.releaseOpen(); window.releaseOpen = null")
+
+        capture()
+        probe(private=False)
         self.question(m)
         self.answer(m, False)
         self.said(m)
-        self.assertEqual(direct()["text"], "Nobody was asked about this tool.", "the control: an ordinary window gets as far as the question")
-        self.assertIs(runs(), True)
+        m.execute_script("window.restoreBind()")
         self.go_private(m)
+        capture()
         before = files()
         for _ in range(2): # twice, as it takes to save something
-            self.ask(m)
+            probe(private=True)
             # The new row can still say idle while its first reply is starting.
             self.wait(lambda: m.execute_script("""
                 return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened plain.example');
             """), "the private page to open", timeout=30)
             said = self.said(m)
             self.assertIn("Opened plain.example", said)
-            self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"))
-        self.assertNotIn('"left"', said)
-        self.assertTrue(direct()["isError"])
-        self.assertIs(runs(), False)
+            self.assertFalse(self.asks(m))
+            self.assertNotIn('"left"', said)
+        m.execute_script("window.restoreBind()")
         self.assertEqual(json.loads(self.shown(m)["text"])["stock"], 4)
         self.assertEqual(files(), before)
 
