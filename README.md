@@ -36,6 +36,10 @@ If a reply is too long to send, it stays in the box for you to shorten. There’
 
 If ChatGPT or Otari asks you to sign in again, choose **Sign in again**, reconnect, then press **Try again** to resend your message. For Otari, Skink fills in the server that refused the message, including `/v1` or `/api/v1` for a custom server. If Skink can’t tell which server it was, the address is blank. If the service refuses the request or reaches a limit, you can choose another AI instead. Skink says when Otari reports that there isn't enough credit for a request. It doesn't infer that from a payment error alone. When the agent marks a retry of a message that got no answer and took no action, **Try again** shows the message once with its answer. Typing the same words again starts a separate turn. If Skink already opened the address you asked for, **Try again** leaves the page in place. If you closed it, the AI can open it again if needed. Typing the request again opens it anew.
 
+### Share usage counts
+
+Mac and Windows release packages can send a small usage report to `meetskink.com` at most once a day. The app waits until you see the switch and press Continue, and doesn't count private windows. Turn off **Share usage counts** in Settings at any time. The report contains the Skink release version, Mac or Windows, and first-use flags for the day, week and month. It has no identifier, sites, chats, AI choice or memories. This is a count of app use, not unique people; separate browser profiles or computers can count separately. See [privacy](https://meetskink.com/privacy) for how the site handles the report.
+
 ## The old window
 
 These two sections apply only when `skink.ui.next` is `false`. The old window has its own chats and setup. Its chats don’t appear on the new window’s task list.

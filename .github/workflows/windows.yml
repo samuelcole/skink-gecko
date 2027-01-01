@@ -398,7 +398,14 @@ jobs:
           SIGNING_PUBLISHER_SHA256: ${{ vars.SIGNING_PUBLISHER_SHA256 }}
         run: scripts/windows-signatures.ps1 verify-setup
       - name: Make the installer
-        run: scripts/package-windows.sh
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path('dist/skink/skink-memory.json')
+          path.write_text(json.dumps({**json.loads(path.read_text()), 'usage': True}) + '\n')
+          PY
+          scripts/package-windows.sh
       - name: Select the finished installer
         id: installer-file
         shell: pwsh

@@ -25,7 +25,7 @@ You write the release notes. Don't wait to be asked, and don't publish the one-l
    - **Whatever this release changes that needs a signature**, a real download or the real model.
 
    A failure stops the release. Say what failed and what it would mean for people using the app.
-5. **Ask to publish.** Give the maintainer the final notes, the test results, anything untested and the exact commit. The maintainer may approve ahead of time with a condition ("publish if the tests pass"); then publish only if every part of it holds.
+5. **Ask to publish.** For a build with Share usage counts, confirm that the production receiver is ready and its `SKINK_USAGE_VERSIONS` includes this app version and build number (for example, `162.0.1+7`). Keep still-supported releases in the list. Ask the maintainer to authorize production configuration separately; reports rejected for a missing entry are not retried. Give the maintainer the final notes, the test results, anything untested and the exact commit. The maintainer may approve ahead of time with a condition ("publish if the tests pass"); then publish only if every part of it holds.
 6. **Publish the files you tested.** Don't rerun `release.sh` with `--publish`: it builds and signs again, and what ships wouldn't be what was tested. Check that the sums still match step 3 and that `build-<N>` is still unused, then:
 
    ```sh

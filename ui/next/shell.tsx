@@ -17,6 +17,7 @@ import { Component, Fragment, useContext, createContext, useCallback, useEffect,
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
 import { connectChromeHost } from "./chromeHost.ts";
+import { UsageNotice, type UsageControl } from "./UsageCount.tsx";
 import { onCloseKey } from "./closeKey.ts";
 import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
@@ -2816,7 +2817,7 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   );
 }
 
-function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
+function Shell({ version, wire, cwd, usage }: { version: string; wire: SkinkWireClient; cwd: string; usage: UsageControl | null }) {
   const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, storageWarning, link, permissionRequests, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
@@ -2917,6 +2918,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         settings={settings}
         memories={memories}
         sitesHost={wire.page}
+        usage={usage}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {
@@ -2930,13 +2932,19 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
   );
 }
 
+function Start({version, wire, cwd, usage}: Parameters<typeof Shell>[0]) {
+  const [notice, setNotice] = useState(usage?.pending ?? false);
+  if (usage && notice) return <UsageNotice usage={usage} close={() => setNotice(false)} />;
+  return <Shell version={version} wire={wire} cwd={cwd} usage={usage} />;
+}
+
 async function main() {
   const host = connectChromeHost(window);
   const wire = new SkinkWireClient(createInProcessTransport(host));
-  const config = await wire.settings.config();
+  const [config, usage] = await Promise.all([wire.settings.config(), host.usage().catch(() => null)]);
   const container = document.getElementById("root");
   if (!container) throw new Error("shell.xhtml is missing #root");
-  createRoot(container).render(<Shell version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} />);
+  createRoot(container).render(<Start version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} usage={usage} />);
   document.documentElement.dataset.gooseVersion = config.GOOSE_VERSION;
   document.documentElement.dataset.localMemory = String(config.localMemory);
   document.documentElement.dataset.ready = "true";

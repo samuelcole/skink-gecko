@@ -458,6 +458,126 @@ function readSiteFile(attributes, origin, path) {
   });
 }
 
+const USAGE_PREF = "skink.usage.";
+const USAGE_PATH = "/api/usage/v1";
+const USAGE_DAY = 86_400_000;
+
+function usageAutomation() {
+  return Services.env.exists("MOZ_MARIONETTE") ||
+    Cc["@mozilla.org/remote/marionette;1"]?.getService(Ci.nsIMarionette).running ||
+    Cc["@mozilla.org/remote/agent;1"]?.getService(Ci.nsIRemoteAgent).running;
+}
+
+async function usageRelease() {
+  const os = {Darwin: "mac", WINNT: "windows"}[Services.appinfo.OS];
+  if (!os) return null;
+  const headless = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).isHeadless;
+  const test = Services.prefs.getStringPref("skink.goose.dataRoot", "");
+  if (headless || test || usageAutomation()) {
+    const port = Services.prefs.getIntPref("skink.test.usagePort", 0);
+    // Tests can exercise the real sender only against their own loopback receiver.
+    return headless && test && port > 0 && port <= 65535
+      ? {os, version: "162.0.1+7", url: `http://127.0.0.1:${port}${USAGE_PATH}`, lab: true} : null;
+  }
+  const version = Services.appinfo.version;
+  try {
+    // Only the signed Mac/Windows release paths mark the packaged manifest.
+    // The unsigned Windows build also has a memory manifest, but no usage bit.
+    const {build, sha256, usage} = await IOUtils.readJSON(PathUtils.join(
+      Services.dirsvc.get("GreD", Ci.nsIFile).path, "skink-memory.json"));
+    if (usage !== true || !/^[1-9]\d{0,8}$/.test(build) || !/^[a-f0-9]{64}$/.test(sha256) ||
+        !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) return null;
+    return {os, version: `${version}+${build}`, url: `https://meetskink.com${USAGE_PATH}`};
+  } catch {
+    return null;
+  }
+}
+
+function usagePost(url, body, stopped) {
+  const principal = Services.scriptSecurityManager.getSystemPrincipal();
+  const channel = Services.io.newChannelFromURI(Services.io.newURI(url), null, principal, principal,
+    Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL | Ci.nsILoadInfo.SEC_COOKIES_OMIT,
+    Ci.nsIContentPolicy.TYPE_OTHER).QueryInterface(Ci.nsIHttpChannel);
+  channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.INHIBIT_CACHING |
+    Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIChannel.LOAD_BYPASS_SERVICE_WORKER;
+  channel.redirectionLimit = 0;
+  channel.setRequestHeader("User-Agent", "Skink-Usage/1", false);
+  channel.setRequestHeader("Accept-Language", "", false);
+  const stream = Cc["@mozilla.org/io/string-input-stream;1"].createInstance(Ci.nsIStringInputStream);
+  stream.data = body; // The validated release version and all other values are ASCII.
+  channel.QueryInterface(Ci.nsIUploadChannel2).explicitSetUploadStream(stream, "application/json", body.length, "POST", false);
+  channel.asyncOpen({
+    QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"]),
+    onStartRequest() { channel.cancel(Cr.NS_BINDING_ABORTED); },
+    onDataAvailable() {},
+    onStopRequest() { clearTimeout(timer); stopped(); },
+  });
+  const cancel = () => channel.cancel(Cr.NS_BINDING_ABORTED);
+  const timer = setTimeout(cancel, 5000);
+  return cancel;
+}
+
+async function usageControls(window) {
+  const ordinary = () => window.browsingContext?.usePrivateBrowsing === false;
+  if (!ordinary()) return null;
+  const release = await usageRelease();
+  if (!release || window.closed || !ordinary()) return null;
+  const prefs = Services.prefs;
+  // One choice preference: absent means not acknowledged; the switch's
+  // explicit Off before Continue has its own unacknowledged value.
+  const choice = () => prefs.getIntPref(`${USAGE_PREF}choice`, 0);
+  let cancel;
+  const disable = () => { if (choice() !== 1) cancel?.(); };
+  const attempt = event => {
+    if ((event && (!event.isTrusted || event.target?.closest?.(".skink-usage-row"))) ||
+        (!release.lab && (Services.focus.activeWindow !== window || usageAutomation())) ||
+        !ordinary() || window.document.hidden || choice() !== 1 || Services.io.offline) return;
+    const now = Math.floor(Date.now() / USAGE_DAY);
+    const previous = prefs.getIntPref(`${USAGE_PREF}day`, -1);
+    if (now <= previous) return;
+    const monday = day => day - ((day + 3) % 7);
+    const monthOf = day => new Date(day * USAGE_DAY).toISOString().slice(0, 7);
+    const {version, os, url} = release;
+    const body = JSON.stringify({version, os, day: true,
+      week: previous < 0 || monday(now) !== monday(previous),
+      month: previous < 0 || monthOf(now) !== monthOf(previous)});
+    try {
+      prefs.setIntPref(`${USAGE_PREF}day`, now);
+      prefs.savePrefFile(null);
+      cancel?.();
+      const request = usagePost(url, body, () => { if (cancel === request) cancel = null; });
+      cancel = request;
+    } catch { /* Optional count, never affects use or retries. */ }
+  };
+  const events = ["activate", "pointerdown", "keydown"];
+  for (const event of events) window.addEventListener(event, attempt, true);
+  prefs.addObserver(`${USAGE_PREF}choice`, disable);
+  window.addEventListener("unload", () => {
+    for (const event of events) window.removeEventListener(event, attempt, true);
+    prefs.removeObserver(`${USAGE_PREF}choice`, disable);
+    cancel?.();
+  }, {once: true});
+  if (!release.lab) attempt();
+  return {
+    get pending() { return choice() <= 0; },
+    get enabled() { return choice() === 1 || choice() === 0; },
+    async openPrivacy() {
+      try {
+        // Open a new pane using the same path as the shell's Learn More links.
+        await window.skinkPaneHost.open("https://meetskink.com/privacy", {window: true});
+        return true;
+      } catch { return false; }
+    },
+    set(enabled, acknowledge = false) {
+      try {
+        prefs.setIntPref(`${USAGE_PREF}choice`, acknowledge || choice() > 0 ? (enabled ? 1 : 2) : (enabled ? 0 : -1));
+        prefs.savePrefFile(null);
+        return true;
+      } catch { return false; }
+    },
+  };
+}
+
 /**
  * @param {Window} window - the chrome window calling in; must be the new
  *   UI's shell document itself, with the system principal.
@@ -3540,6 +3660,7 @@ export function connect(window) {
   }, { once: true });
 
   return {
+    usage: () => usageControls(window),
     async request(action, args = []) {
       if (action === "config") return computeSkinkConfig(undefined, false);
 
