@@ -1703,11 +1703,22 @@ class UINext(unittest.TestCase):
         app = self.run_app(True, extra_prefs={
             'skink.test.usagePort': server.server_port,
             'intl.accept_languages': 'en-US,x-count-canary',
+            'ui.prefersReducedMotion': 1,
         })
         notice = '.skink-usage-notice[open]'
         self.wait(lambda: app.execute_script('return !!document.querySelector(arguments[0])', script_args=[notice]), 'the usage count notice', timeout=8)
         self.assertEqual(app.execute_script('return document.querySelector("#skink-usage-title").textContent'), 'Help us count')
+        self.wait(lambda: app.execute_script('return getComputedStyle(document.querySelector(arguments[0])).opacity', script_args=[notice]) == '1', 'the notice to finish appearing')
         self.screenshot(app, 'usage-first')
+        app.execute_script('window.resizeTo(390, 640)')
+        self.wait(lambda: app.execute_script('return innerWidth <= 420'), 'the narrow notice')
+        self.screenshot(app, 'usage-first-narrow')
+        self.assertTrue(app.execute_script('''
+            const box = document.querySelector('.skink-usage-notice [role=switch]').getBoundingClientRect();
+            return box.width >= 44 && box.height >= 44 && box.right <= innerWidth;
+        '''))
+        app.execute_script('document.querySelector(".skink-usage-notice summary").click()')
+        self.assertTrue(app.execute_script('return document.querySelector(".skink-usage-notice details").open'))
         self.assertEqual(requests, [])
         app.execute_script('document.querySelector(".skink-usage-notice .skink-main").click()')
         self.wait(lambda: app.execute_script('return !document.querySelector(arguments[0])', script_args=[notice]), 'the notice to close')
@@ -1722,6 +1733,10 @@ class UINext(unittest.TestCase):
         self.assertEqual(headers['content-type'], 'application/json')
         for name in ('cookie', 'authorization', 'referer', 'origin', 'accept-language'):
             self.assertNotIn(name, headers)
+        self.assertFalse(any(name.startswith('sec-ch-') for name in headers))
+        (self.output / 'usage-wire.json').write_text(json.dumps({
+            'method': 'POST', 'path': route, 'headers': headers, 'body': body.decode('ascii'),
+        }, indent=2) + '\n')
         app.execute_script('window.synthesizeMouseEvent("mousedown", 2, 80, {button: 0}, {})')
         self.settled(lambda: len(requests), 'stable usage report count')
         self.assertEqual(len(requests), 1)
@@ -1734,6 +1749,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: app.execute_script('return !!document.querySelector(arguments[0])', script_args=[switch]), 'the Settings usage switch')
         app.execute_script('document.querySelector(arguments[0]).click()', script_args=[switch])
         self.wait(lambda: app.execute_script('return document.querySelector(arguments[0])?.getAttribute("aria-checked")', script_args=[switch]) == 'false', 'switch Off')
+        self.wait(lambda: app.execute_script('return getComputedStyle(document.querySelector("[data-testid=settings]")).opacity') == '1', 'Settings to finish appearing')
         self.screenshot(app, 'usage-settings-off')
         app.execute_script('''
             const day = "skink.usage.day";

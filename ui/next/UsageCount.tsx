@@ -24,7 +24,11 @@ export function UsageRow({ usage, enabled, change }: {
       <span aria-hidden="true">{enabled ? "On" : "Off"}</span><span className="skink-usage-track" aria-hidden="true" />
     </button>
     <p id="skink-usage-description">When this is on, Skink sends a usage report at most once a day when you use it. It sends no ID, sites, chats, AI choice or memories.</p>
-    <button className="skink-plain skink-usage-more" type="button" onClick={() => usage.privacy()}>What’s sent</button>
+    <details className="skink-usage-more">
+      <summary>What’s sent</summary>
+      <p>Skink sends its version, Mac or Windows, and whether this is its first counted use today, this week or this month. Vercel hosts meetskink.com and may log the connection’s IP address. Skink doesn’t keep the address or the report.</p>
+      <button className="skink-plain" type="button" onClick={() => usage.privacy()}>Privacy on meetskink.com</button>
+    </details>
   </div>;
 }
 

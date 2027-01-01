@@ -2451,10 +2451,12 @@
 .skink-usage-row p { margin: 0; }
 .skink-usage-row h3 { color: var(--ink); font-size: 15px; }
 .skink-usage-row p { grid-column: 1 / -1; max-width: 480px; }
-.skink-usage-row .skink-usage-more {
-  grid-column: 1 / -1;
-  justify-self: start;
-  padding-inline: 0;
+.skink-usage-notice h2:focus { outline: none; }
+.skink-usage-more { grid-column: 1 / -1; }
+.skink-usage-more summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 8px;
   text-decoration: underline;
   text-underline-offset: .2em;
 }
@@ -2491,7 +2493,9 @@
 }
 @media (max-width: 899px) {
   .skink-usage-row .skink-plain,
+  .skink-usage-more summary,
   .skink-usage-notice .skink-main { min-height: 44px; }
+  .skink-usage-more summary { padding-block: 13px; }
 }
 
 .skink-pane-root .skink-choice h2 {
