@@ -21415,6 +21415,8 @@ sys.exit(proc.wait())
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
         self.wait(lambda: answers() == 1, "the first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
         before = len(self.chats(first))
 
         self.choose_in_old_ui(m, second)
@@ -21543,6 +21545,8 @@ sys.exit(proc.wait())
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
         self.wait(lambda: answers() == 1, "the first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
         m.execute_script('Services.prefs.deleteBranch("skink.chatRoute.")')
 
         self.choose_in_old_ui(m, second)
