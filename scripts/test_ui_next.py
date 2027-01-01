@@ -18263,6 +18263,53 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
         time.sleep(8)
         self.assertEqual((m.execute_script("return window.sent"), self.judged(m), self.facts()), (0, [], []))
 
+    # Runs the app's own agent, and notes each time the window says that an
+    # account was left.
+    NOTES_LEAVING = """#!PYTHON
+import subprocess, sys
+agent = subprocess.Popen([PACKAGED_AGENT, *sys.argv[1:]], stdin=subprocess.PIPE)
+with open("DATA/left.jsonl", "ab", buffering=0) as left:
+    for line in sys.stdin.buffer:
+        if b'"_skink/leave"' in line:
+            left.write(line)
+        agent.stdin.write(line)
+        agent.stdin.flush()
+agent.stdin.close()
+sys.exit(agent.wait())
+"""
+
+    def check_signing_out_unused(self, several) -> None:
+        m = self.run_app(ui_next=True, agent=self.NOTES_LEAVING, memory="stand-in",
+                         extra_prefs={"skink.tasks.several": several})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        left = self.data_root / "left.jsonl"
+        self.wait(left.exists, "the agent to start", timeout=30)
+        self.judging_chatgpt(m)
+        self.use_chatgpt_account(m, "oaiapp_second", "second@example.org")
+        account = m.execute_async_script("""
+            const [done] = arguments;
+            const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+            ChatGPT.accounts().then(all => done(all.find(a => a.active).id));
+        """)
+        self.open_settings(m)
+        self.wait(lambda: self.setting(m, "chatgpt")[2] == "Sign out", "who is signed in")
+        self.assertEqual(left.read_text(), "")
+        self.real_click(m, "[data-testid=settings-chatgpt] button")
+        self.wait(lambda: self.setting(m, "chatgpt")[2] not in ("Sign out", "Signing out…"), "signing out", timeout=30)
+        self.wait(left.read_text, "the agent to be told", timeout=10)
+        self.assertEqual([json.loads(line)["params"] for line in left.read_text().splitlines()],
+                         [{"api": "", "account": account}])
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_of_an_unused_account_reaches_the_agent(self):
+        """ChatGPT hasn't been used since Skink started, but the agent can still
+        have something from before that waits for it."""
+        self.check_signing_out_unused(True)
+
+    @unittest.skipUnless(MAC, "needs a Mac")
+    def test_signing_out_of_an_unused_account_reaches_the_agent_with_one_task(self):
+        self.check_signing_out_unused(False)
+
     def chatgpt_answered_before_memory(self):
         """ChatGPT has answered one message, and memory hasn't started, so it
         still has to ask about it. let_memory_start() makes it."""
