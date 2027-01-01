@@ -21,6 +21,8 @@ export interface AskedStep {
   /** The entry's own optgroup, by the page's words for it. "" with none. */
   group: string;
   role: string;
+  /** The agent confirmed an earlier press on this same button in this task. */
+  repeat: boolean;
   name: string;
   under: string;
   /** How many have its name, which one it is, and the words in its row if
@@ -76,6 +78,7 @@ function readStep(value: unknown): AskedStep | null {
     option: act === "choose" ? plain(step.option) : "",
     group: act === "choose" ? plain(page.group) : "",
     role: plain(page.role),
+    repeat: act === "click" && page.role === "button" && !!plain(page.name) && step.repeat === true,
     name: plain(page.name),
     under: plain(page.under),
     alike: count(page.alike),
@@ -174,12 +177,17 @@ const keyName = (key: string) => KEYS[key] ?? key;
  * from the next. */
 const under = (step: AskedStep): Part[] => (step.under && !step.near ? ["under ", { quote: step.under }] : []);
 
+const repeatedButton = (step: AskedStep): Part[] => [
+  { quote: step.name }, ...(step.near ? [" for ", { quote: step.near }] : under(step).length ? [" ", ...under(step)] : []),
+];
+
 /** The entry a step chooses, with its own optgroup beside it when it has one:
  * "from", since "under" already names the heading above the list. */
 const chosen = (step: AskedStep): Part[] => [{ quote: step.option }, ...(step.group ? [" from ", { quote: step.group }] : [])];
 
 /** One step on its own, as a sentence. */
 export function sentence({ site, steps: [step] }: PageAsk): Part[] {
+  if (step.repeat) return ["Skink already pressed ", ...repeatedButton(step), ". Press it again?"];
   const doing: Part[] =
     step.act === "type"
       ? ["type ", { quote: step.text }, " in ", ...thing(step)]
@@ -209,6 +217,7 @@ export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do 
 
 /** A step's line in a list, and the quieter line that says where it is. */
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
+  if (step.repeat) return { what: ["Press ", ...repeatedButton(step), " again. Skink already pressed it."], where: [] };
   if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
   const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
   if (step.act === "choose") return { what: ["Choose ", ...chosen(step)], where };
