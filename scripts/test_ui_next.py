@@ -1719,6 +1719,8 @@ class UINext(unittest.TestCase):
         '''))
         app.execute_script('document.querySelector(".skink-usage-notice summary").click()')
         self.assertTrue(app.execute_script('return document.querySelector(".skink-usage-notice details").open'))
+        self.assertEqual(app.execute_script('return document.querySelector(".skink-usage-address").textContent'),
+                         'meetskink.com/privacy')
         self.assertEqual(requests, [])
         app.execute_script('document.querySelector(".skink-usage-notice .skink-main").click()')
         self.wait(lambda: app.execute_script('return !document.querySelector(arguments[0])', script_args=[notice]), 'the notice to close')

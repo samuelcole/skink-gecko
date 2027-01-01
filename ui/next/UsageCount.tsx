@@ -8,11 +8,9 @@ export interface UsageControl {
   pending: boolean;
   enabled: boolean;
   set(enabled: boolean, acknowledge?: boolean): boolean;
-  privacy(): void;
 }
 
-export function UsageRow({ usage, enabled, change }: {
-  usage: UsageControl;
+export function UsageRow({ enabled, change }: {
   enabled: boolean;
   change: (enabled: boolean) => void;
 }) {
@@ -27,7 +25,7 @@ export function UsageRow({ usage, enabled, change }: {
     <details className="skink-usage-more">
       <summary>What’s sent</summary>
       <p>Skink sends its version, Mac or Windows, and whether this is its first counted use today, this week or this month. Vercel hosts meetskink.com and may log the connection’s IP address. Skink doesn’t keep the address or the report.</p>
-      <button className="skink-plain" type="button" onClick={() => usage.privacy()}>Privacy on meetskink.com</button>
+      <p>Privacy page: <span className="skink-usage-address">meetskink.com/privacy</span></p>
     </details>
   </div>;
 }
@@ -44,7 +42,7 @@ export function UsageNotice({ usage, close }: { usage: UsageControl; close: () =
     <dialog ref={dialog} className="skink-choice skink-usage-notice" aria-labelledby="skink-usage-title"
       onCancel={close}>
       <h2 id="skink-usage-title" tabIndex={-1} ref={heading}>Help us count</h2>
-      <UsageRow usage={usage} enabled={enabled} change={value => {
+      <UsageRow enabled={enabled} change={value => {
         if (usage.set(value)) setEnabled(value);
       }} />
       <button className="skink-main" type="button" onClick={() => {

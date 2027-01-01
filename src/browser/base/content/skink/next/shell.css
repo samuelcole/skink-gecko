@@ -2451,7 +2451,8 @@
 .skink-usage-row p { margin: 0; }
 .skink-usage-row h3 { color: var(--ink); font-size: 15px; }
 .skink-usage-row p { grid-column: 1 / -1; max-width: 480px; }
-.skink-usage-notice h2:focus { outline: none; }
+.skink-pane-root .skink-usage-notice h2:focus-visible { outline: none; }
+.skink-usage-address { user-select: text; }
 .skink-usage-more { grid-column: 1 / -1; }
 .skink-usage-more summary {
   cursor: pointer;

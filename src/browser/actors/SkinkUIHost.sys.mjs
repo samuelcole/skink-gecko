@@ -462,12 +462,18 @@ const USAGE_PREF = "skink.usage.";
 const USAGE_PATH = "/api/usage/v1";
 const USAGE_DAY = 86_400_000;
 
+function usageAutomation() {
+  return Services.env.exists("MOZ_MARIONETTE") ||
+    Cc["@mozilla.org/remote/marionette;1"]?.getService(Ci.nsIMarionette).running ||
+    Cc["@mozilla.org/remote/agent;1"]?.getService(Ci.nsIRemoteAgent).running;
+}
+
 async function usageRelease() {
   const os = {Darwin: "mac", WINNT: "windows"}[Services.appinfo.OS];
   if (!os) return null;
   const headless = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).isHeadless;
   const test = Services.prefs.getStringPref("skink.goose.dataRoot", "");
-  if (headless || test || Services.prefs.getBoolPref("marionette.enabled", false)) {
+  if (headless || test || usageAutomation()) {
     const port = Services.prefs.getIntPref("skink.test.usagePort", 0);
     // Tests can exercise the real sender only against their own loopback receiver.
     return headless && test && port > 0 && port <= 65535
@@ -524,7 +530,7 @@ async function usageControls(window) {
   const disable = () => { if (choice() !== 1) cancel?.(); };
   const attempt = event => {
     if ((event && (!event.isTrusted || event.target?.closest?.(".skink-usage-row"))) ||
-        (!release.lab && Services.focus.activeWindow !== window) ||
+        (!release.lab && (Services.focus.activeWindow !== window || usageAutomation())) ||
         !ordinary() || window.document.hidden || choice() !== 1 || Services.io.offline) return;
     const now = Math.floor(Date.now() / USAGE_DAY);
     const previous = prefs.getIntPref(`${USAGE_PREF}day`, -1);
@@ -561,12 +567,6 @@ async function usageControls(window) {
         prefs.savePrefFile(null);
         return true;
       } catch { return false; }
-    },
-    privacy() {
-      try {
-        Cc["@mozilla.org/uriloader/external-protocol-service;1"].getService(Ci.nsIExternalProtocolService)
-          .loadURI(Services.io.newURI("https://meetskink.com/privacy"), Services.scriptSecurityManager.getSystemPrincipal());
-      } catch { /* No external browser. */ }
     },
   };
 }

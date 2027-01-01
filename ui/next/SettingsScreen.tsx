@@ -146,7 +146,7 @@ export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change
         {busy ? "Being set up" : ai || "Not chosen"}
       </Line>
       {accounts}
-      {usage && <UsageRow usage={usage} enabled={usage.enabled} change={value => {
+      {usage && <UsageRow enabled={usage.enabled} change={value => {
         if (usage.set(value)) refreshUsage(n => n + 1);
       }} />}
       <Line
