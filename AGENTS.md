@@ -67,6 +67,8 @@ Record each command's own exit code, never through a pipe.
 
 ## Pitfalls
 
+- Marionette normally applies Firefox's recommended automation prefs. It turns off health-report upload and system add-on updates and can replace the Remote Settings server. Set `remote.prefs.recommended=false` in the test profile before startup when checking the shipped defaults or live Remote Settings. Block network access explicitly in checks that don't need it.
+
 - To test the camera or microphone **indicator**, set `media.navigator.permission.fake` as well as `media.navigator.streams.fake`. With only the latter, a fake track can be live while `mediaCaptureWindowState` deliberately reports no capture (`MediaManager.cpp`), so Firefox’s indicator stays off too.
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.
@@ -127,3 +129,5 @@ Record each command's own exit code, never through a pipe.
 - In zsh, `log` is a shell builtin: run macOS's unified log as `/usr/bin/log stream …` or `/usr/bin/log show …`.
 - `run_app()` in `scripts/test_ui_next.py` can block all https without saying so. It adds `NO_DOWNLOADS`, a proxy on a closed local port, when the app names a memory download and the check passes no `memory`, and when the check passes a real archive. Real sites and sign-ins then fail while loopback pages work. A check that must reach the web overrides those `network.proxy.*` prefs in `extra_prefs`. When reviewing a live run, trace the settings it inherits too: one passed review with this in place, and its sign-in failed.
 - To check which macOS privacy prompts a first launch raises, reset the app's answers with `tccutil reset All io.github.samuelcole.skink-gecko` (no `sudo` needed) and capture `/usr/bin/log stream --predicate 'process == "tccd" OR …'` during the launch. Other sessions' headless copies share the bundle ID and show up in the same log; tell the launch you mean apart by the profile it creates in `~/Library/Application Support/Skink Gecko/Profiles/`. System Settings → Privacy & Security → Local Network lists only apps that have asked; there, "Skink" is the older Electron app, not Skink Gecko.
+- NSIS's `RMDir /r` goes through a link to another folder and deletes what's there. In Skink's installer code use `SkinkDelete` (`skink-cleanup.nsh`), which removes only the link.
+- Mozilla's installer skips an option that is quoted whole: write `/InstallDirectoryPath="C:\a b"`, not `"/InstallDirectoryPath=C:\a b"`. In PowerShell, `Start-Process -Credential` passes on your own `TEMP`. The other user can't write there, so the installer stops at a "7-Zip" message nobody sees: set `TEMP` and the profile folders to theirs first, as `scripts/check-windows-update.ps1` does.

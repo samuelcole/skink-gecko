@@ -16,12 +16,16 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
-import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
+import { hasVideoPopOut, installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { startBrowserProtections } = ChromeUtils.importESModule(
+  "chrome://browser/content/skink/next/browser-protections.sys.mjs"
+);
+window.addEventListener("load", startBrowserProtections, { once: true });
 
 const panes = document.getElementById("panes");
 let shown = null;
@@ -197,6 +201,15 @@ const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/module
 // on TabSelect. Use the same visible page and events as permission prompts.
 const tabs = paneTabs(window, {
   panes, tabContainer, anchor: pageCorner, selected: () => asking() ?? noPage,
+  isShown: b => b === shown,
+  returnToVideo(b) {
+    const task = b.skinkTask;
+    // The task list owns what's open. Its ordinary selection brings the
+    // pane into view; make this particular page the one it will show.
+    if (task !== viewing && !host.showTaskForVideo?.(task)) return;
+    host.setAside(task, false);
+    show(b);
+  },
 });
 window.PopupNotifications = new PopupNotifications(
   tabs,
@@ -336,8 +349,8 @@ function render(pageButton = false) {
     if (on || b.skinkTask === viewing) b.skinkIdleSince = null;
     else b.skinkIdleSince ??= Date.now();
     b.style.visibility = on ? "visible" : "hidden";
-    // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
-    b.docShellIsActive = on;
+    // Don't paint background panes here, but keep a popped-out video's source active.
+    b.docShellIsActive = on || hasVideoPopOut(b);
     b.renderLayers = on;
   }
   const root = document.documentElement;

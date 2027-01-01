@@ -78,8 +78,13 @@ class Runtime {
         source: {url:this.url, isPrivate:true}, target:archive,
       });
       if (this.cancelled) return;
+      // No percent when the server doesn't say how big the file is.
+      this.download.onchange = () => {
+        if (this.download?.hasProgress) this.state.percent = this.download.progress;
+      };
       await this.download.start();
-      this.state.step = "packages";
+      this.download.onchange = null;
+      this.state = {state: "installing", step: "packages"};
       if (await IOUtils.computeHexDigest(archive, "sha256") !== this.digest)
         throw new Error("Memory archive does not match this app");
       if (this.cancelled) return;

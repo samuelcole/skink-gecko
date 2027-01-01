@@ -50,9 +50,8 @@ pref("skink.update.feed", "https://api.github.com/repos/samuelcole/skink-gecko/r
 // Firefox's address bar. Skink has no address bar: looking for the icon failed,
 // and the page never got its answer. This tells the page no.
 pref("permissions.desktop-notification.postPrompt.enabled", false);
-// Firefox's video player needs a tabbed window. Disable its controls and
-// shortcut, and the separate API a page can use to open the same player.
-pref("media.videocontrols.picture-in-picture.enabled", false);
+// People can pop out a video with Firefox's control. Keep the separate
+// video API a page can use to open that player off.
 pref("dom.media-pip.enabled", false);
 // Another profile would start a second copy of Skink, and the agent allows one.
 pref("browser.profiles.enabled", false);
@@ -60,3 +59,25 @@ pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
 pref("datareporting.policy.dataSubmissionEnabled", false);
+
+// Ship feature changes in Skink updates, not through Mozilla experiments.
+// Lock these so older profiles and incoming Firefox Sync prefs can't re-enable
+// them. Leave Remote Settings itself and its security/compatibility lists on.
+pref("nimbus.rollouts.enabled", false, locked);
+pref("app.shield.optoutstudies.enabled", false, locked);
+pref("app.normandy.enabled", false, locked);
+// Firefox Labs is a separate Nimbus delivery kind (see ExperimentAPI).
+pref("skink.nimbus.labs.enabled", false, locked);
+pref("services.sync.prefs.sync.nimbus.rollouts.enabled", false, locked);
+pref("services.sync.prefs.sync.app.shield.optoutstudies.enabled", false, locked);
+
+// Disable remote messaging providers and replacement UI code in Firefox's
+// new tab page. The local onboarding provider is unaffected.
+pref("browser.newtabpage.activity-stream.asrouter.providers.message-groups", "{\"id\":\"message-groups\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.asrouter.providers.cfr", "{\"id\":\"cfr\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments", "{\"id\":\"messaging-experiments\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.remote-renderer.enabled", false, locked);
+// Mozilla's feature add-on feed is distinct from regular extension updates,
+// the add-on blocklist, and the built-in WebCompat extension's site fixes.
+// This stops downloads; it does not remove feature add-ons already installed.
+pref("extensions.systemAddon.update.enabled", false, locked);

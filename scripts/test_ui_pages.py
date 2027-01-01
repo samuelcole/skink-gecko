@@ -2,8 +2,10 @@
 
 Same app, helpers and arguments as test_ui_next.py; needs no model:
 
-- test_pages_server_auth: the server accepts only the current task's exact
-  token, and refuses requests from a web origin even with that token.
+- test_pages_server_auth and test_pages_server_auth_several: the server
+  accepts only a live task's exact token and refuses web origins. Starting
+  another task retires the old token only in single-task mode; deleting a
+  task retires its own token.
 - test_a_form_offers_earlier_entries: a field offers what was typed there
   before, by keyboard and by mouse, and an entry can be deleted.
 - test_a_form_offers_saved_passwords: a sign-in form offers the saved names,
@@ -274,9 +276,17 @@ class UIPages(UINext):
         self.on(m, "Destination")
 
     def test_pages_server_auth(self):
-        """Each task gets its own page server token. Even with it, a web
-        origin cannot use the server, and the next task retires the token."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.check_pages_server_auth(several=False)
+
+    def test_pages_server_auth_several(self):
+        self.check_pages_server_auth(several=True)
+
+    def check_pages_server_auth(self, *, several):
+        agent = SCRIPTED_AGENT
+        if several:
+            agent = agent.replace('"agentCapabilities": {}}',
+                                  '"agentCapabilities": {}, "_meta": {"skink": {"severalTasks": True}}}')
+        m = self.run_app(ui_next=True, agent=agent, extra_prefs={"skink.tasks.several": several})
         self.wait_agent_ready(m)
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
@@ -290,8 +300,11 @@ class UIPages(UINext):
         """)
 
         def task(words, count):
-            self.run_item(m, words)
-            self.wait(lambda: m.execute_script("return window.testBindings.length") >= count, "the task's page server")
+            self.run_item(m, f"say {words}")
+            self.wait(lambda: m.execute_script("return window.testBindings.length") == count, "the task's page server")
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=turn-text]')?.innerText") == words,
+                "the task's answer")
             return m.execute_script("return window.testBindings.at(-1)")
 
         # Send Origin on the wire: the browser's fetch strips this header.
@@ -314,15 +327,62 @@ class UIPages(UINext):
         # Give the scripted agent two completed turns, not a pending approval
         # that would keep the second task in the queue.
         (self.data_root / "go").touch()
-        first = task("say First task", 1)
+        first = task("First task", 1)
         self.assertEqual(ping(*first), 200)
         self.assertEqual(ping(first[0]), 401)
         self.assertEqual(ping(first[0], "unknown"), 401)
         self.assertEqual(ping(first[0], first[1] + "-not-it"), 401)
         self.assertEqual(ping(*first, origin="https://example.org"), 403)
-        second = task("say Second task", 2)
+        second = task("Second task", 2)
         self.assertEqual(ping(*second), 200)
-        self.assertEqual(ping(*first), 401)
+        self.assertEqual(ping(*first), 200 if several else 401)
+        opened = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=item-open][aria-current=true]')?.textContent")
+        if not several:
+            # A reply to the first task loads its session again.
+            self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+            self.wait(lambda: opened() == "say First task", "the first task to open again")
+            self.real_type(m, "[data-testid=composer-input]", "say Follow-up" + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.testBindings.length") == 3,
+                      "the reloaded task's page server")
+            reloaded = m.execute_script("return window.testBindings.at(-1)")
+            self.assertEqual(ping(*reloaded), 200)
+            self.assertEqual(ping(*first), 401)
+            self.assertEqual(ping(*second), 401)
+            return
+
+        # Open the completed task, then switch away with the search still on
+        # screen. Closing the pane must not revoke the key; deleting must.
+        self.assertEqual(self.rows(m)[0]["name"], "say First task")
+        self.complete_item(m)
+        self.wait(lambda: all(row["name"] != "say First task" for row in self.rows(m)),
+                  "the completed task to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "say First task")
+        found = lambda: [row["name"] for row in m.execute_script(self.FOUND)]
+        self.wait(lambda: found() == ["say First task"], "the completed task in search")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say First task", "the completed task to open")
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            const close = host.closeTask;
+            window.closedTasks = [];
+            host.closeTask = function (task) {
+              window.closedTasks.push(task);
+              return close.call(this, task);
+            };
+        """)
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say Second task", "the other task to open")
+        items = json.loads((self.data_root / "items.json").read_text())
+        first_session = next(item["sessionId"] for item in items if item["text"] == "say First task")
+        self.wait(lambda: first_session in m.execute_script("return window.closedTasks"),
+                  "the completed task's pane to close")
+        self.assertEqual(found(), ["say First task"])
+        self.assertEqual(ping(*first), 200)
+        self.remove_item(m)
+        self.wait(lambda: not found(), "the deleted task to leave search")
+        self.assertEqual(ping(*first), 401, "the deleted task's page key")
+        self.assertEqual(ping(*second), 200, "the other task's page key")
 
     def test_a_form_offers_earlier_entries(self):
         url = self.serve(form=self.form_page)
