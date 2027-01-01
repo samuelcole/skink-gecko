@@ -31,7 +31,7 @@ function restart() {
     render();
     return;
   }
-  asking = false;
+  later();
   SkinkUpdate.restart();
 }
 

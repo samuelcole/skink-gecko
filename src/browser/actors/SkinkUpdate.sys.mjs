@@ -8,7 +8,7 @@
 // when asked to: see WindowsUpdater.
 //
 // The release feed and the download are only pointers. What an update must be
-// is decided by the downloaded bundle itself (on a Mac): intact, signed by the running
+// is decided by the download itself. On a Mac: intact, signed by the running
 // app's own Developer ID team, notarized, and carrying (inside its signature)
 // the build number that was offered, higher than the running one. An app with
 // no signing team, such as a development build, never updates.
