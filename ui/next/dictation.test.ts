@@ -7,7 +7,7 @@ import { captureDictationMic, openDictationMic } from "./dictationMic.ts";
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const block = (value: number, ms: number) => new Float32Array(ms * 16).fill(value);
 
-function fixture({ waitForMic = false } = {}) {
+function fixture({ waitForMic = false, mode = "dictation" }: { waitForMic?: boolean; mode?: "dictation" | "commands" } = {}) {
   let feed = (_pcm: Float32Array) => {};
   let noSignal = (_waiting: boolean) => {};
   let release = () => {};
@@ -17,6 +17,7 @@ function fixture({ waitForMic = false } = {}) {
   const heard: string[] = [];
   const canSubmit: boolean[] = [];
   const recorder = createDictation({
+    mode,
     async capture(samples, _signal, _failed, waiting) {
       feed = samples;
       noSignal = waiting;
@@ -166,6 +167,43 @@ test("the microphone signal warning clears when audio arrives", async () => {
   f.noSignal(false);
   assert.equal(f.states.at(-1)?.warning, undefined);
   f.recorder.cancel();
+});
+
+test("spoken commands use the old pause and never decode an overlong command's tail", async () => {
+  const f = fixture({ mode: "commands" });
+  await f.recorder.start();
+  f.feed(0.1, 18000);
+  f.feed(0.1, 240);
+  f.feed(0, 550);
+  await tick();
+  assert.equal(f.jobs.length, 0);
+  assert.equal(f.states.at(-1)?.warning, "long-command");
+  f.feed(0.006, 125);
+  f.feed(0, 549);
+  await tick();
+  assert.equal(f.jobs.length, 0);
+  f.feed(0, 1);
+  await tick();
+  f.jobs[0].done("scroll down");
+  await tick();
+  assert.deepEqual(f.heard, ["scroll down"]);
+  assert.deepEqual(f.canSubmit, [false]);
+  f.recorder.stop();
+});
+
+test("stopping spoken commands cancels queued work and ignores a late result", async () => {
+  const f = fixture({ mode: "commands" });
+  await f.recorder.start();
+  for (let i = 0; i < 2; i++) { f.feed(0.1, 150); f.feed(0, 550); }
+  await tick();
+  assert.equal(f.jobs.length, 1);
+  f.recorder.stop();
+  assert.equal(f.closes(), 1);
+  assert.equal(f.jobs[0].signal.aborted, true);
+  f.jobs[0].done("late command");
+  await tick();
+  assert.deepEqual(f.heard, []);
+  assert.equal(f.jobs.length, 1);
 });
 
 test("long dictation sends consecutive chunks without dropping samples or treating the tail as submit", async () => {
