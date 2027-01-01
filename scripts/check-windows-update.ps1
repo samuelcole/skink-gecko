@@ -19,8 +19,11 @@ function Close($Folder) {
   Start-Sleep 2
 }
 function Files($Folder) {
-  # The installer's own log and its record of the install differ each time.
-  Get-ChildItem $Folder -Recurse -File | Where-Object { $_.Name -notin 'install.log', 'installation_telemetry.json' } | ForEach-Object { "$($_.FullName.Substring($Folder.Length)) $($_.Length)" }
+  # The installer's own log and its record of the install differ each time, so only check they're there.
+  Get-ChildItem $Folder -Recurse -File | ForEach-Object {
+    $size = if ($_.Name -in 'install.log', 'installation_telemetry.json') { 'any size' } else { $_.Length }
+    "$($_.FullName.Substring($Folder.Length)) $size"
+  }
 }
 function Update($Folder, $Options = @{}) {
   # Stand in for an older version: one changed file, and one this version doesn't have.
