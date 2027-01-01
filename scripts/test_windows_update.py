@@ -157,6 +157,35 @@ class WindowsUpdate(unittest.TestCase):
         # Signed by Microsoft, and Windows trusts it.
         self.refused(Path(shutil.which("pwsh")), "its signature isn't Skink's or it was changed", inside=99)
 
+    def test_refuses_skinks_number_under_another_root(self):
+        self.publish(99, self.signed)
+        m = self.open_app()
+        self.run_async(m, "await testUpdater.identify(); testUpdater.root = 'another'")
+        status = self.check(m, 99)
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("its signature isn't Skink's", status["error"])
+
+    def test_a_window_that_stays_open_keeps_the_update_waiting(self):
+        m = self.open_app(SKINK_TEST_FOLDER=str(self.site), PUBLIC=os.environ["PUBLIC"])
+        self.stand_in(m, STAND_INS / "setup/setup.exe")
+        m.execute_script("""
+            window.ownWindow = window.browserDOMWindow;
+            window.asked = 0;
+            window.browserDOMWindow = {
+              QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+              canClose() { asked++; return false; },
+            };
+            testUpdater.restart();
+        """)
+        state = lambda: m.execute_script("return [asked, testUpdater.status.state, !!testUpdater.status.failed]")
+        self.wait(lambda: state()[0] == 1, "the window to be asked to close", 60)
+        self.assertEqual(state(), [1, "starting", False], "the installer is still waiting")
+        self.wait(lambda: state()[1] == "ready", "the installer to give up", 150)
+        self.assertEqual(state(), [1, "ready", True])
+        self.assertTrue((self.root / "skink/omni.ja").exists())
+        self.assertFalse((self.site / "opened.txt").exists(), "Skink is open already")
+        m.execute_script("window.browserDOMWindow = ownWindow")
+
     def test_refuses_a_file_other_than_the_published_one(self):
         self.refused(self.signed, "it isn't the file that was published", inside=99, digest="0" * 64)
 

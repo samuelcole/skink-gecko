@@ -89,10 +89,15 @@ Function SkinkOption
   Exch $0
 FunctionEnd
 
-; These two run as the person who started the update, not as the administrator
+; These three run as the person who started the update, not as the administrator
 ; who approved it. UAC.dll gives them that process's own variables.
 Function SkinkForget
   DeleteRegValue HKCU "${SKINK_RUN}" "SkinkUpdate"
+FunctionEnd
+
+; Windows reads at most 260 characters here, so it's kept short.
+Function SkinkRemember
+  WriteRegStr HKCU "${SKINK_RUN}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR"'
 FunctionEnd
 
 Function SkinkOpen
@@ -188,9 +193,6 @@ Function SkinkUpdate
   ${GetOptions} "$R0" "/UAC:" $0
   ${IfNot} ${Errors}
     StrCpy $SkinkElevated "1"
-  ${ElseIf} $SkinkInstaller != ""
-    ; Windows reads at most 260 characters here, so it's kept short.
-    WriteRegStr HKCU "${SKINK_RUN}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR"'
   ${EndIf}
 
   ; With permission given, ElevateUAC runs this program again as an
@@ -213,12 +215,18 @@ Function SkinkUpdate
     Quit
   ${EndIf}
 
+  ${If} $SkinkInstaller != ""
+    !insertmacro SkinkAsPerson SkinkRemember
+  ${EndIf}
   ${If} $SkinkPid > 0
     FileOpen $0 "$INSTDIR.ready-$SkinkPid" w
     FileClose $0
   ${EndIf}
   Banner::show /NOUNLOAD "${SkinkProgressText}"
   RMDir /r "$INSTDIR.trash"
+  ${IfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
+    RMDir /r "$INSTDIR.old" ; What a finished update couldn't delete.
+  ${EndIf}
 
   StrCpy $SkinkResult "ok"
   StrCpy $SkinkTries 240 ; Two minutes for Skink to close.
@@ -266,24 +274,40 @@ Function SkinkUpdate
       ; From this rename on, the new version is the one that counts.
       StrCpy $0 "$INSTDIR.old"
       Call SkinkMove
+      ${If} ${Errors}
+        RMDir /r "$INSTDIR.old"
+      ${EndIf}
     ${Else}
       StrCpy $0 "$INSTDIR"
       Call SkinkMove
       StrCpy $0 "$INSTDIR.old"
       StrCpy $1 "$INSTDIR"
+      StrCpy $SkinkTries 60
       Call SkinkMove
       ${If} ${Errors}
         StrCpy $SkinkResult "not restored"
       ${EndIf}
     ${EndIf}
-    RMDir /r "$INSTDIR.trash"
   ${EndIf}
 
-  Banner::destroy
-  ${If} $SkinkResult != "not restored"
+  ; Until the old version is back or replaced, keep trying at each sign-in.
+  ${IfNot} ${FileExists} "$INSTDIR.old\${FileMainEXE}"
     !insertmacro SkinkAsPerson SkinkForget
   ${EndIf}
-  ${If} $SkinkResult != "in use" ; Then a copy is still open.
+  RMDir /r "$INSTDIR.trash"
+  Banner::destroy
+  ${If} $SkinkResult == "in use"
+    ; The Skink that started this may still be open, if a window didn't close.
+    System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i $SkinkPid) p .r0'
+    StrCpy $1 0
+    ${If} $0 <> 0
+      System::Call 'kernel32::WaitForSingleObject(p r0, i 0) i .r1'
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
+    ${If} $1 <> 258 ; WAIT_TIMEOUT: it's running.
+      !insertmacro SkinkAsPerson SkinkOpen
+    ${EndIf}
+  ${ElseIf} $SkinkResult != "not restored" ; Then what's in the folder isn't whole.
     !insertmacro SkinkAsPerson SkinkOpen
   ${EndIf}
   ${If} $SkinkResult == "ok"

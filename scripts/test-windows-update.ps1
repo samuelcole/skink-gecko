@@ -180,24 +180,34 @@ Test 'an update killed partway finishes at the next sign-in' {
   Check 'a retry is set' $retry
   $env:SKINK_TEST_INSTALL = ''
   $parts = [regex]::Match($retry, '^"([^"]+)" (.*)$')
+  # The half-updated copy is opened before the retry can replace it.
+  Set-Content "$work\hold" ''
+  Start-Process "$app\skink.exe"
+  WaitFor 'the half-updated app' { @(Opened).Count -eq 1 }
+  Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru) 180
+  Check 'the old version is still set aside' (Is "$app.old" 'old')
+  Check 'the retry stays for the next sign-in' (Retry)
+  StopAll
   Finish (Start-Process $parts.Groups[1].Value -ArgumentList $parts.Groups[2].Value -PassThru)
   Check 'the new version is complete' (Is $app 'new')
   Check 'nothing is left beside it' (Clean $app)
   Check 'the retry is gone' (-not (Retry))
 }
 
-Test 'a copy that stays open stops the update before anything changes' {
+foreach ($asked in $true, $false) {
+Test "a copy that stays open stops the update before anything changes (the one that asked: $asked)" {
   OldApp $app
   Set-Content "$work\hold" ''
-  Start-Process "$app\skink.exe"
+  $skink = Start-Process "$app\skink.exe" -PassThru
   WaitFor 'the old app' { @(Opened).Count -eq 1 }
-  Finish (Update $app) 180
+  Finish (Update $app $(if ($asked) { $skink.Id } else { 0 })) 180
   Check 'the old version is complete' (Is $app 'old')
   Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
   Check 'nothing is left beside it' (Clean $app)
   Start-Sleep 1
-  Check 'no second copy opened' (@(Opened).Count -eq 1)
+  Check 'Skink reopens only if the one that asked has closed' (@(Opened).Count -eq $(if ($asked) { 1 } else { 2 }))
   Check 'the retry is gone' (-not (Retry))
+}
 }
 
 # A standard user, whose requests for an administrator Windows refuses by itself.

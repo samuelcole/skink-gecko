@@ -453,9 +453,13 @@ function save(url, path) {
           return;
         }
         const sha256 = Array.from(saver.sha256Hash, c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-        // The first signer's own certificate comes first.
-        const certificate = saver.signatureInfo[0]?.[0];
-        resolve({ sha256, publisher: certificate ? publisherOf(certificate) : null });
+        // The first signer's chain: its own certificate first, and last the root Windows trusts.
+        const chain = saver.signatureInfo[0] ?? [];
+        resolve({
+          sha256,
+          publisher: chain.length ? publisherOf(chain[0]) : null,
+          root: String(chain.at(-1)),
+        });
       },
     };
     saver.setTarget(nsFile(path), false);
@@ -474,7 +478,7 @@ function save(url, path) {
 /**
  * Windows. An update is the new build's signed installer, which has an update
  * mode (skink-update.nsh). It must be signed by the publisher of the running
- * app, and carry the offered build number in its signed version details.
+ * app, under the same root (only Microsoft's own numbers mean anything), and carry the offered build number in its signed version details.
  *
  * Skink starts it while still open, because Windows may ask the person for
  * permission, and a no must change nothing. Skink quits once the installer
@@ -494,7 +498,7 @@ export class WindowsUpdater extends Updater {
       const copy = PathUtils.join(this.folder, "running.exe");
       await IOUtils.makeDirectory(this.folder);
       try {
-        ({ publisher: this.publisher } = await this.copy(PathUtils.join(this.app, "skink.exe"), copy));
+        ({ publisher: this.publisher, root: this.root } = await this.copy(PathUtils.join(this.app, "skink.exe"), copy));
       } finally {
         await IOUtils.remove(copy, { ignoreAbsent: true });
       }
@@ -523,11 +527,11 @@ export class WindowsUpdater extends Updater {
   async verify(installer, offered, digest) {
     const copy = `${installer}.checked.exe`;
     try {
-      const { sha256, publisher } = await this.copy(installer, copy);
+      const { sha256, publisher, root } = await this.copy(installer, copy);
       if (digest && digest !== `sha256:${sha256}`) {
         throw new Error("Refused an update: it isn't the file that was published");
       }
-      if (!publisher || publisher !== this.publisher) {
+      if (!publisher || publisher !== this.publisher || root !== this.root) {
         throw new Error("Refused an update: its signature isn't Skink's or it was changed");
       }
       this.checkBuild(this.buildIn(copy), offered);
@@ -564,40 +568,47 @@ export class WindowsUpdater extends Updater {
       this.set({ state: "idle" });
       return;
     }
-    if (await this.#allowed(installer)) {
+    const run = this.#run(installer);
+    if (await run.allowed) {
       Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit);
-      if (Services.startup.attemptingQuit) {
-        return;
-      }
-      // A window stayed open. The installer gives up by itself, having changed nothing.
+      // If a window stayed open, the installer gives up after two minutes,
+      // having changed nothing. Until then, closing Skink still updates it.
+      await run.ended;
     }
     this.set({ state: "ready", build, failed: true });
   }
 
-  // Start the installer. Resolves to true once it has permission and waits for
-  // Skink to close, or false if it ends before that.
-  async #allowed(installer) {
+  // Start the installer. `allowed` resolves to true once it has permission and
+  // waits for Skink to close, or false if it ends before that.
+  #run(installer) {
     const pid = Services.appinfo.processID;
     const ready = `${this.app}.ready-${pid}`;
     const process = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
     process.init(nsFile(installer));
     const args = [`/SkinkUpdate=${pid}`, `/InstallDirectoryPath=${this.app}`, `/SkinkInstaller=${installer}`];
-    let ended = false;
-    try {
-      process.runwAsync(args, args.length, () => {
-        ended = true;
-      });
-    } catch (error) {
-      console.error(error);
-      return false;
-    }
-    while (!ended) {
-      if (await IOUtils.exists(ready)) {
-        return true;
+    let running = true;
+    const ended = new Promise(resolve => {
+      const end = () => {
+        running = false;
+        resolve();
+      };
+      try {
+        process.runwAsync(args, args.length, end);
+      } catch (error) {
+        console.error(error);
+        end();
       }
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-    return false;
+    });
+    const waitForReady = async () => {
+      while (running) {
+        if (await IOUtils.exists(ready)) {
+          return true;
+        }
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      return false;
+    };
+    return { allowed: waitForReady(), ended };
   }
 }
 
