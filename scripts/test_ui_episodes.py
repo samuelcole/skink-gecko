@@ -237,7 +237,7 @@ class Episodes(UISearches):
             const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor('SkinkPage');
             const {outline} = await actor.sendQuery('Skink:Outline', {});
             const ref = outline.match(/"Next".*\[ref=(e\d+)\]/)[1];
-            const {targets: [expect]} = await actor.sendQuery('Skink:ActTargets', [ref]);
+            const {targets: [expect]} = await actor.sendQuery('Skink:ActTargets', {refs: [ref]});
             return (await actor.sendQuery('Skink:ActStep', {step:{ref, do:'click'}, expect, approved:true})).ok;
           })().then(done, e => done(String(e)));
         ''')

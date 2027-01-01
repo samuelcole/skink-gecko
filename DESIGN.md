@@ -12,6 +12,12 @@ colors:
     quiet: "#53615a"
     ghost: "#5e6b64"
     needs-you: "#a33808"
+    loading: "#125443"
+    loading-sheen: "#1f6a55"
+    on-loading: "#fdfefb"
+    loading-track: "#1d332b14"
+    red: "#c8105a"
+    on-red: "#ffffff"
     field-line: "#77847c"
     tick: "#66756d"
     button: "#1d4a3a"
@@ -28,6 +34,12 @@ colors:
     quiet: "#a3afa7"
     ghost: "#87948b"
     needs-you: "#f39a63"
+    loading: "#d2edb8"
+    loading-sheen: "#ecfbdc"
+    on-loading: "#18211d"
+    loading-track: "#e2e7df1a"
+    red: "#ff7fa6"
+    on-red: "#18211d"
     field-line: "#84958b"
     tick: "#7f8f86"
     button: "#cfdcd0"
@@ -206,6 +218,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 - **Places to type** are lighter than the mat, with a thin edge. "What's next?" is the brightest thing in the open space. The reply is softer, because it's always beside the page and would compete with it. The address box has no fill at all.
 - **Suggestions on the start screen** have a quiet fill that's always there, so they look pressable before you point at them. In light it's a shade darker than the mat; in dark, a shade lighter. Pointing at one makes the fill stronger.
 - **Orange** means a task needs you. It has one other use: the warnings that an AI may store what you send, or that Skink can't tell. Never use it for decoration, errors or emphasis. It always comes with words.
+- **The bar's greens** are the icon's two, and only the bar that shows a download has them. **Red** is only that bar, when something in it failed.
 - **Green** fills the one main button on a screen: Go, Send, Connect, Allow once. Other actions are plain words, except dismissing a suggestion, which is a small x.
 
 Dark is designed, not inverted: a green-black mat, soft off-white ink and a lighter orange.
@@ -287,7 +300,7 @@ Two controls travel.
 
 The columns: when a page opens beside a conversation that had none, or closes, the address box and the reply ease to their new places. The page and the conversation's words fade in. In the list, each row gets narrower or wider. Words that sit in the same place stay as they are, and only the ones that wrap to another line fade. What you've typed, and the cursor, stay as they were.
 
-The list goes between the middle and the left column when a task opens or closes. Each row goes from the place it had to the one it gets, its old look fading into the new. The rows are in their new place at once, so a click or a key never waits. When a task closes, the list waits for its page to go. The memory line fades in and out, and the rows under it make room. In a narrow window the list is out of sight by then, so nothing travels.
+The list goes between the middle and the left column when a task opens or closes. Each row goes from the place it had to the one it gets, its old look fading into the new. The rows are in their new place at once, so a click or a key never waits. When a task closes, the list waits for its page to go. In a narrow window the list is out of sight by then, so nothing travels.
 
 ## Components
 
@@ -303,7 +316,7 @@ The list goes between the middle and the left column when a task opens or closes
 
 The x is always in sight, as strong as the words, so it's plain that you can send one away. It has its own target, at least 32px wide and 44px on a phone, and its own name: "Dismiss:" and the suggestion. A dismissed one fades and the rows below ease up. A new one fades in, never while the pointer is over the list. A screen reader hears "Suggestion:" first, because the look can't tell it. With Increase Contrast they're in ink too.
 
-**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says when Skink can't remember yet, and offers to try again if it failed. A task that comes or goes moves the ones around it with the same easing.
+**The list.** Each task has a circle, its name, and a line for its status. A dot marks a task to look at, and clears when you open it: orange if it needs you, ink if it's ready. The open task has a fill. Beside its page the fill goes on under the page's edge, square on that side, so the two read as one. The page, its edge and Skink's line stay on top. While the open task still waits for you, "Needs your answer" stays in orange. In the middle, your tasks are the strongest thing under the box: larger, in ink, with the status at the row's right end. Under them, a quiet line without a circle says if memory lost a message. A task that comes or goes moves the ones around it with the same easing.
 
 Edit lets you change a task's name in its row. It stays pressed, with a quiet fill and a thick underline. Start and Try again disappear while you edit, but Stop stays. Press Edit again or Escape to put the old name back. Return or leaving the field saves the new one.
 
@@ -363,7 +376,7 @@ With a page open, a quiet line sits right above the reply: "On fellside.example 
 
 **Writing back instead of answering** closes any question. Nothing it asked for is done, and Skink reads your words next. They're never a yes, even "yes, go ahead": Skink asks again before it does anything. They aren't a no that lasts either.
 
-**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say. What the AI says a step is for, or would do, is never shown: nothing checks it, and it can be wrong. (Asking to go further on a site does have Skink's own reason, labeled as its own.)
+**Asking to act on a page.** Small steps can share one question: a numbered list, how many there are in both the heading and the button ("Allow all 3"), and Deny. A long list scrolls and says how many more are below; typed text is never cut. Words from the page are in quotes. Each step says what it's under on the page, when there's something to say. What the AI says a step is for, or would do, is never shown: nothing checks it, and it can be wrong. (Asking to go further on a site does have Skink's own reason, labeled as its own.) If this task already pressed the same button, the question says so: “Skink already pressed ‘Remove’ for Blue tent. Press it again?” In a list, name the repeat on its own line. When Skink can't tell, the question doesn't change.
 
 Anything big gets a question of its own, with Allow once and Deny, and one line in bold. It comes first, above what Skink wants to do, and is whole even in a small window with large text:
 
@@ -390,13 +403,24 @@ If a sign-in fails, the question stays, or comes back, at the step where it can 
 
 **An AI that may store what you send** is a warning in orange, here, at the top of the list as soon as a saved choice loses its mark, and above a message that's waiting: "This AI may store your questions, the pages it reads and what Skink remembers about you." Choose another AI is the main button, and Use it anyway is beside it. For someone else's Otari server, Skink asks once, also in orange: "Skink can’t tell whether the AI at [address] stores your questions and pages. Use it anyway?" ChatGPT's own line on the choice says what OpenAI says it does. It's in ink, like the other two.
 
-Once a choice is made the list is back, with any download in it.
+Once a choice is made the list is back, and the box shows any download.
 
-Afterwards the AI’s name is in “What’s next?” or, with a task open, in the corner of the list. For an online AI the current choice follows the name: “Otari · Quick” or “ChatGPT · Everyday”. Press it to see the choices this account offers. With the box open, a rising wedge joins the choices, with a short upright mark at the one in use. In the corner, just the words fit. The site’s permission slider stays separate.
+Afterwards the AI’s name is in “What’s next?” or, with a task open, in the corner of the list. For an online AI the current choice follows the name: “Otari · Quick” or “ChatGPT · Everyday”. Only those quiet words show until pressed. The box or corner then eases open without moving the words being typed or the page beside them, and the list can still scroll to its last row. With Reduce Motion it opens and closes at once. The site’s permission slider stays separate.
 
-ChatGPT starts at Everyday and can offer Quick and Deep. Otari starts at Quick and can offer Deep. Show only available choices and explain when there’s just one. Each has an example in Georgia. “Which AI is it?” gives the model’s ordinary name. “Change AI” opens the choice of service. Escape closes the picker. Changing the stop keeps the task and page and applies from the next message, including after a restart.
+A rising wedge joins just the available stops, with a short upright mark at the one in use. ChatGPT starts at Everyday and can offer Quick and Deep; Otari starts at Quick and can offer Deep. There is no wedge with one choice or for the AI on this computer. Press a name, or press or drag on the wedge and let go. The keyboard moves the mark with the arrows and chooses with Enter; a screen reader hears the stop name. The picker eases shut when a choice succeeds, on pressing away or with Escape. A refused choice puts the mark back and says why it did not change. “Change AI” opens the choice of service, where the current provider’s card shows the exact model ID if known. Changing the stop keeps the task and page; it applies to subsequent messages, including after a restart.
 
-**Memory** has a line under the tasks while it's downloading or starting, or if it failed, with Try again. Once it's working the line goes away.
+**What's on its way** is a bar across the bottom of the box: the reply if a task is open, otherwise "What's next?". It goes from edge to edge and follows the box's corners. A bar that belongs to the box's edge is Skink speaking, apart from your own words. That's why it isn't a shape of its own inside the box.
+
+Its words are at the left, where yours start, and the percent is at the right. It's 28px tall, 32px on a phone, and taller when larger text needs two lines. The fill is one solid green. Over it the same words are in the fill's own color, cut exactly where it ends, so they can be read at any percent.
+
+Skink's AI and its memory share one bar. When an AI for this computer downloads first, the percent is of both together: "Downloading Skink’s AI", then "Downloading memory engine" for the last part. It only goes forward.
+
+- **Downloading:** it fills, and a soft light goes along the fill. There's no percent while the size isn't known.
+- **Starting:** it's full, with the light and no percent: "Starting memory engine".
+- **Working:** it fades, and then the box takes its room back.
+- **Failed:** the whole bar is red, with a few words and Try again in it. Color is never the only sign.
+
+The box makes room with the one easing. In the open space it grows down, so the words you're typing stay where they are. Over a page with no task, the page makes room. With Reduce Motion nothing moves but the fill, in steps. In high contrast the words are plain, with a line under them for how much is here. A small window with a page open has no bar. Only messages that memory lost have a row in the list, under the tasks.
 
 **When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 

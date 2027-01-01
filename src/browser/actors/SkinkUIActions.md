@@ -335,6 +335,11 @@ HTTP 4xx/5xx response is an error, not a success, and so is a local address
 the agent didn't mark `_meta.skink.typed`; with `search`, see below) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
+Deleting a task revokes its registry when the agent confirms the removal.
+With several tasks on, a session's registry otherwise lasts until it is
+replaced by a reload or the agent disconnects. With several tasks off,
+starting another session retires the previous registry.
+
 Tools are offered only while the pane is the shown one, and republished
 whenever it reports, navigates, or is shown or hidden. Every dispatch
 re-checks, immediately before running it, that the pane is connected and
@@ -400,7 +405,7 @@ skink-agent asks first in a chat that recalled a memory, and refuses more than
 | `setupError` | — | `string \| {error, signInAgain}` | Last provider-start failure, or `""`. `signInAgain` is the saved Otari address whose key was refused, as in `chooseProvider`'s result. |
 | `chatLocalMemory` | `session` | `boolean` | |
 | `answerShare` | `id`, `yes` | nothing | The answer to an open `shareQuestion`. Anything but `true`, or another `id`, is no yes. New UI only. |
-| `chatModel` | `session` | `string` | `"<provider> · <name>"`. In the new window the name is the selected stop when available. |
+| `chatModel` | `session`, optional `exact` | `string` or `{provider, model} \| null` | `"<provider> · <name>"`. In the new window the name is the selected stop when available. With `exact: true`, read the exact current online route’s model ID when known, without refreshing or changing the choice. |
 | `answerChoices` | `provider`, optional `stop` | `{provider, options, selected?, missing?, detail?}` | New window only. List the current account’s supported stops or choose one for subsequent messages. The host resolves model and effort; this cannot switch accounts or services. ChatGPT’s Deep uses the strongest listed effort at or below high, falling back to the lowest listed effort above high, or omitting effort if none is listed. |
 | `chatModels` | `session`, `choice?` | `{current, providers, models, unavailable?}` | Lists reachable providers, then that provider's models. |
 | `selectChatModel` | `session`, `choice` | `string \| null` | `null` if the user declined to share. |
@@ -484,7 +489,7 @@ treated as `unknown`.
 
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
-| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
+| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`; the new UI also gets `follows`, true if memory is still to be downloaded after the local AI). While it downloads, `install` has `percent`, if the server gave the file's size | |
 | `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
 | `memory.retryInstall` | — | memory host's own | |
 | `memory.forget` | `query` (non-empty, ≤900 chars) | a sentence to show the user | Requires memory to be on. Saves the request as a memory; deletes nothing. |
@@ -535,6 +540,14 @@ can't do it, it's closed. If the account was the AI for new messages, those stay
 on this computer and the window asks where Skink's AI should run. With the
 setting off, the agent is closed as before.
 
+What was typed to an account before Skink was last closed can still wait in the
+agent for that account to be used again. So every sign-out of ChatGPT also sends
+`_skink/leave` with an empty `api`, with the setting on or off: the account may
+not have been used since, and then its address isn't known here. The agent gives
+up what waits, and says so as for any message it couldn't save. An older agent
+does nothing. An Otari account has a new id each time it's signed in, so what
+waits for the old one is never sent.
+
 With several tasks on, the host names the `provider` in the online agent's
 startup settings. When `initialize` returns `_meta.skink.stopReason: true`,
 it also names the provider on each online route and adds `reason` to
@@ -553,7 +566,7 @@ is `{channel, type, text}`.
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
-| `modelProgress` | `[text]` | Nemotron download progress. |
+| `modelProgress` | `[text, percent?]` | Nemotron download progress. The percent comes only while it downloads. |
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over; optional `instead` gives a storage warning in its place (`custom` for a custom server). New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |

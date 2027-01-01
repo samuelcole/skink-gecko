@@ -101,3 +101,8 @@ Before you write, run or debug a check, read [Testing Skink](docs/testing.md). I
 - In zsh, `$REV:path` can be read as a variable with a modifier. Write `${REV}:path`, in `git show` and `git push` alike. `log` is a builtin too: use `/usr/bin/log`.
 - Save `$?` before a line that runs `$(date)`, or you report `date`'s exit code.
 - If `mach package` hangs, stop its `terminal-notifier` process.
+
+**The Windows installer**
+
+- NSIS's `RMDir /r` goes through a link to another folder and deletes what's there. In Skink's installer code use `SkinkDelete` (`skink-cleanup.nsh`), which removes only the link.
+- Mozilla's installer skips an option that is quoted whole: write `/InstallDirectoryPath="C:\a b"`, not `"/InstallDirectoryPath=C:\a b"`. In PowerShell, `Start-Process -Credential` passes on your own `TEMP`. The other user can't write there, so the installer stops at a "7-Zip" message nobody sees: set `TEMP` and the profile folders to theirs first, as `scripts/check-windows-update.ps1` does.

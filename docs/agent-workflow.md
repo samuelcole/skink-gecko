@@ -265,7 +265,7 @@ The session that lands PRs repairs nothing. A PR that fails, or conflicts in a w
 
 ### The manager's standing yes
 
-The [manager](managing.md) may merge a PR that changes only Rex Fleet, docs or tests without asking each time. Every check and review the rules call for must pass first, a Rex Fleet change needs a way to undo it ready beforehand, and the manager tells the maintainer right after. It covers no other session. The maintainer still approves every change to the app, agent or memory code, every pin move (`firefox.txt`, `agent.txt`, `goose.txt`, `memory.txt`), and every release. If the maintainer has asked to read a PR first, it waits for them.
+The [manager](managing.md) may merge a PR that changes only Rex Fleet, docs or tests without asking each time. Every check and review the rules call for must pass first, a Rex Fleet change needs a way to undo it ready beforehand, and the manager tells the maintainer right after. It covers no other session. Changes to the agents' own rules always wait for the maintainer's yes, even though they're docs: `AGENTS.md`, the skills and worker roles, this workflow and the manager guide. The maintainer also still approves every change to the app, agent or memory code, every pin move (`firefox.txt`, `agent.txt`, `goose.txt`, `memory.txt`), and every release. If the maintainer has asked to read a PR first, it waits for them.
 
 ### Agent PRs
 

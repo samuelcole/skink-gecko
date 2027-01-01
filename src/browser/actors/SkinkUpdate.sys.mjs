@@ -2,21 +2,23 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Skink's updater, macOS only. Once a day it looks for a newer published
-// build, downloads and verifies it, and replaces the app after it quits.
+// Skink's updater, for macOS and Windows. Once a day it looks for a newer
+// published build, then downloads and verifies it. On a Mac it replaces the app
+// after it quits. On Windows it runs the new build's own installer, and only
+// when asked to: see WindowsUpdater.
 //
 // The release feed and the download are only pointers. What an update must be
-// is decided by the downloaded bundle itself: intact, signed by the running
+// is decided by the download itself. On a Mac: intact, signed by the running
 // app's own Developer ID team, notarized, and carrying (inside its signature)
 // the build number that was offered, higher than the running one. An app with
 // no signing team, such as a development build, never updates.
 
 import { Subprocess } from "resource://gre/modules/Subprocess.sys.mjs";
+import { NetUtil } from "resource://gre/modules/NetUtil.sys.mjs";
 import { Downloads } from "resource://gre/modules/Downloads.sys.mjs";
 import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 
 const BUNDLE_ID = "io.github.samuelcole.skink-gecko";
-const ASSET = "Skink-Gecko.zip";
 const DAY = 24 * 60 * 60;
 export const CHANGED = "skink-update-changed";
 
@@ -99,8 +101,8 @@ function parseBuild(text) {
 
 // Release builds record their number beside the memory archive's digest
 // (scripts/memory-archive.sh), before signing. Other builds have no number.
-async function buildOf(app) {
-  const path = PathUtils.join(app, "Contents", "Resources", "skink-memory.json");
+async function buildOf(resources) {
+  const path = PathUtils.join(resources, "skink-memory.json");
   if (!(await IOUtils.exists(path))) {
     return 0;
   }
@@ -135,13 +137,13 @@ async function fetchReleases() {
   }
 }
 
-function newestRelease(releases) {
+function newestRelease(releases, wanted) {
   let newest = null;
   for (const { tag_name, draft, assets } of releases) {
     const build = parseBuild(/^build-(.*)$/.exec(tag_name)?.[1]);
-    const url = assets.find(asset => asset.name === ASSET)?.browser_download_url;
-    if (build && !draft && url && build > (newest?.build ?? 0)) {
-      newest = { build, url };
+    const asset = assets.find(({ name }) => wanted.test(name));
+    if (build && !draft && asset && build > (newest?.build ?? 0)) {
+      newest = { build, url: asset.browser_download_url, digest: asset.digest };
     }
   }
   return newest;
@@ -149,6 +151,8 @@ function newestRelease(releases) {
 
 export class Updater {
   status = { state: "idle" };
+  /** The release's file for this system. */
+  asset = /^Skink-Gecko\.zip$/;
   /** What reopens the app after "Restart to update". A test can put a stand-in here. */
   opener = "/usr/bin/open";
   #relaunch = false;
@@ -161,7 +165,11 @@ export class Updater {
     this.folder = PathUtils.join(PathUtils.localProfileDir, "skink-updates");
   }
 
-  /** `state` is "idle", "ready" (installs on quit) or "unwritable". */
+  /**
+   * `state` is "idle", "ready" or "unwritable". On a Mac a ready update also
+   * installs on quit. On Windows there is also "starting", while the installer
+   * starts and asks for permission, and `failed` on a ready update that didn't.
+   */
   set(status) {
     this.status = status;
     Services.obs.notifyObservers(null, CHANGED);
@@ -171,26 +179,39 @@ export class Updater {
     return Services.prefs.getBoolPref("skink.update.enabled", false);
   }
 
-  #staged(build) {
+  /** Where an update that passed every check waits. */
+  staged(build) {
     return PathUtils.join(this.folder, `build-${build}`, "Skink Gecko.app");
   }
 
-  async #identify() {
-    this.build ??= await buildOf(this.app);
+  /** Learn what this app is. False if it can't tell whose updates to accept. */
+  async identify() {
+    this.build ??= await buildOf(PathUtils.join(this.app, "Contents", "Resources"));
     this.requirement ??= this.build ? await requirementFor(this.app) : null;
     return !!this.requirement;
   }
 
   async start(timers = Cc["@mozilla.org/updates/timer-manager;1"].getService(Ci.nsIUpdateTimerManager)) {
-    if (!(await this.#identify())) {
+    if (!(await this.identify())) {
       return;
     }
+    await this.prepare();
+    if (!(await this.unfinished())) {
+      await this.#restore();
+    }
+    this.#timers = timers;
+    this.#schedule(DAY);
+  }
+
+  async prepare() {
     this.watchQuit();
     // Left behind if an install was cut short.
     await IOUtils.remove(PathUtils.join(this.app, ".skink-update.app"), { recursive: true, ignoreAbsent: true });
-    await this.#restore();
-    this.#timers = timers;
-    this.#schedule(DAY);
+  }
+
+  /** Whether an update was cut short and will start again by itself. */
+  async unfinished() {
+    return false;
   }
 
   #schedule(seconds) {
@@ -216,7 +237,7 @@ export class Updater {
         if (build <= Math.max(this.build, this.status.build ?? 0)) {
           throw new Error("not newer");
         }
-        await this.#verify(this.#staged(build), build);
+        await this.verify(this.staged(build), build);
         this.set({ state: "ready", build });
       } catch {
         await IOUtils.remove(path, { recursive: true });
@@ -224,7 +245,7 @@ export class Updater {
     }
   }
 
-  async #verify(app, offered) {
+  async verify(app, offered) {
     const signature = await run(
       "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", this.requirement, app
     );
@@ -236,7 +257,10 @@ export class Updater {
       throw new Error(`Refused an update: macOS doesn't accept it (${gatekeeper.output})`);
     }
     // Read only now, when the signature covers it.
-    const build = await buildOf(app);
+    this.checkBuild(await buildOf(PathUtils.join(app, "Contents", "Resources")), offered);
+  }
+
+  checkBuild(build, offered) {
     if (build !== offered || build <= this.build) {
       throw new Error(`Refused an update: it is build ${build}, offered as ${offered} to build ${this.build}`);
     }
@@ -250,7 +274,7 @@ export class Updater {
   }
 
   async #check() {
-    if (!this.enabled || !(await this.#identify())) {
+    if (!this.enabled || !(await this.identify())) {
       return;
     }
     // Only retry a failed release list, never a failed download or install.
@@ -260,7 +284,7 @@ export class Updater {
       if (!Array.isArray(releases)) {
         throw new Error("Expected a release list");
       }
-      release = newestRelease(releases);
+      release = newestRelease(releases, this.asset);
     } catch (error) {
       this.#schedule(60 * 60);
       throw error;
@@ -270,8 +294,7 @@ export class Updater {
     if (!release || release.build <= current) {
       return;
     }
-    // Also true of an app opened straight from Downloads, which macOS runs from a read-only copy.
-    if (![this.app, PathUtils.join(this.app, "Contents")].every(path => nsFile(path).isWritable())) {
+    if (!this.writable) {
       this.set({ state: "unwritable", build: release.build });
       return;
     }
@@ -279,33 +302,43 @@ export class Updater {
     this.set({ state: "ready", build: release.build });
   }
 
-  async #stage({ build, url }) {
+  // Also false for an app opened straight from Downloads, which macOS runs from a read-only copy.
+  get writable() {
+    return [this.app, PathUtils.join(this.app, "Contents")].every(path => nsFile(path).isWritable());
+  }
+
+  async #stage(release) {
     const part = PathUtils.join(this.folder, "part");
-    const archive = PathUtils.join(part, ASSET);
     await IOUtils.remove(part, { recursive: true, ignoreAbsent: true });
     await IOUtils.makeDirectory(part, { permissions: 0o700 });
     try {
-      const download = await Downloads.createDownload({
-        source: {
-          url,
-          isPrivate: true,
-          adjustChannel(channel) {
-            channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS;
-          },
-        },
-        target: archive,
-      });
-      await download.start();
-      const unpacked = await run("/usr/bin/ditto", "-x", "-k", archive, part);
-      if (!unpacked.ok) {
-        throw new Error(`Couldn't unpack an update (${unpacked.output})`);
-      }
-      await this.#verify(PathUtils.join(part, "Skink Gecko.app"), build);
-      await IOUtils.remove(archive);
-      await IOUtils.move(part, PathUtils.join(this.folder, `build-${build}`));
+      await this.download(release, part);
+      await IOUtils.move(part, PathUtils.join(this.folder, `build-${release.build}`));
     } finally {
       await IOUtils.remove(part, { recursive: true, ignoreAbsent: true });
     }
+  }
+
+  /** Put the update in `folder` and verify it, or throw. */
+  async download({ build, url }, folder) {
+    const archive = PathUtils.join(folder, "Skink-Gecko.zip");
+    const download = await Downloads.createDownload({
+      source: {
+        url,
+        isPrivate: true,
+        adjustChannel(channel) {
+          channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS;
+        },
+      },
+      target: archive,
+    });
+    await download.start();
+    const unpacked = await run("/usr/bin/ditto", "-x", "-k", archive, folder);
+    if (!unpacked.ok) {
+      throw new Error(`Couldn't unpack an update (${unpacked.output})`);
+    }
+    await this.verify(PathUtils.join(folder, "Skink Gecko.app"), build);
+    await IOUtils.remove(archive);
   }
 
   watchQuit() {
@@ -321,7 +354,7 @@ export class Updater {
       "-c", INSTALL_SCRIPT, "skink-update",
       String(Services.appinfo.processID),
       this.app,
-      this.#staged(this.status.build),
+      this.staged(this.status.build),
       this.requirement,
       this.#relaunch ? this.opener : "/usr/bin/true",
       PathUtils.join(this.folder, "install.log"),
@@ -350,17 +383,265 @@ export class Updater {
   }
 }
 
-// Contents/MacOS/skink, three levels down.
-const ownApp = () => Services.dirsvc.get("XREExeF", Ci.nsIFile).parent.parent.parent.path;
+// Windows. Microsoft signs Skink with a new certificate every few days, and puts
+// the same number in each for the same verified publisher: an extended key usage
+// below this one. Everything under ".1." there is about the service, not who signed.
+const PUBLISHER = /^1\.3\.6\.1\.4\.1\.311\.97\.(?!1\.)\d+(\.\d+)*$/;
 
-export const SkinkUpdate = new Updater(
-  Services.appinfo.OS === "Darwin" ? ownApp() : null
-);
+// The parts of a DER value, one after another.
+function der(bytes, start = 0, end = bytes.length) {
+  const parts = [];
+  while (start < end) {
+    const tag = bytes[start];
+    let length = bytes[start + 1];
+    let at = start + 2;
+    if (length & 0x80) {
+      const size = length & 0x7f;
+      length = 0;
+      for (let i = 0; i < size; i++) {
+        length = length * 256 + bytes[at++];
+      }
+    }
+    start = at + length;
+    if (!(start <= end)) {
+      throw new Error("Not a certificate");
+    }
+    parts.push({ tag, at, end: start });
+  }
+  return parts;
+}
+
+function objectId(bytes, { at, end }) {
+  const numbers = [];
+  let number = 0;
+  for (const byte of bytes.slice(at, end)) {
+    number = number * 128 + (byte & 0x7f);
+    if (!(byte & 0x80)) {
+      numbers.push(number);
+      number = 0;
+    }
+  }
+  const first = Math.min(Math.floor(numbers[0] / 40), 2);
+  return [first, numbers[0] - first * 40, ...numbers.slice(1)].join(".");
+}
+
+/** Who a signing certificate (DER bytes) was issued to, or null if it isn't one of Microsoft's for a publisher. */
+export function publisherOf(certificate) {
+  const inside = part => der(certificate, part.at, part.end);
+  const [signed] = inside(der(certificate)[0]);
+  const extensions = inside(signed).find(part => part.tag === 0xa3);
+  for (const extension of extensions ? inside(inside(extensions)[0]) : []) {
+    const parts = inside(extension);
+    if (objectId(certificate, parts[0]) === "2.5.29.37") {
+      const uses = inside(inside(parts.at(-1))[0]).map(use => objectId(certificate, use));
+      const publishers = uses.filter(use => PUBLISHER.test(use));
+      return publishers.length === 1 ? publishers[0] : null;
+    }
+  }
+  return null;
+}
+
+// Save an address to a file. Firefox works out its digest, and on Windows who
+// signed it: nobody, unless Windows trusts the signature and the file is unchanged.
+function save(url, path) {
+  const saver = Cc["@mozilla.org/network/background-file-saver;1?mode=streamlistener"]
+    .createInstance(Ci.nsIBackgroundFileSaver);
+  const listener = saver.QueryInterface(Ci.nsIStreamListener);
+  const channel = NetUtil.newChannel({ uri: url, loadUsingSystemPrincipal: true });
+  channel.loadFlags |= Ci.nsIRequest.LOAD_ANONYMOUS | Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIRequest.INHIBIT_CACHING;
+  return new Promise((resolve, reject) => {
+    saver.enableSha256();
+    saver.enableSignatureInfo();
+    saver.observer = {
+      onTargetChange() {},
+      onSaveComplete(_saver, status) {
+        if (!Components.isSuccessCode(status)) {
+          reject(new Error(`Couldn't save an update (${status})`));
+          return;
+        }
+        const sha256 = Array.from(saver.sha256Hash, c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+        // The first signer's chain: its own certificate first, and last the root Windows trusts.
+        const chain = saver.signatureInfo[0] ?? [];
+        resolve({
+          sha256,
+          publisher: chain.length ? publisherOf(chain[0]) : null,
+          root: String(chain.at(-1)),
+        });
+      },
+    };
+    saver.setTarget(nsFile(path), false);
+    channel.asyncOpen({
+      onStartRequest: request => listener.onStartRequest(request),
+      onDataAvailable: (...args) => listener.onDataAvailable(...args),
+      onStopRequest(request, status) {
+        listener.onStopRequest(request, status);
+        const answered = !(request instanceof Ci.nsIHttpChannel) || (Components.isSuccessCode(status) && request.requestSucceeded);
+        saver.finish(answered ? status : Cr.NS_ERROR_FAILURE);
+      },
+    });
+  });
+}
+
+/**
+ * Windows. An update is the new build's signed installer, which has an update
+ * mode (skink-update.nsh). It must be signed by the publisher of the running
+ * app, under the same root (only Microsoft's own numbers mean anything), and carry the offered build number in its signed version details.
+ *
+ * Skink starts it while still open, because Windows may ask the person for
+ * permission, and a no must change nothing. Skink quits once the installer
+ * says it may go on.
+ */
+export class WindowsUpdater extends Updater {
+  asset = /^skink-[\d.]+\+\d+-setup\.exe$/;
+  writable = true; // Windows asks for permission if it needs it.
+
+  staged(build) {
+    return PathUtils.join(this.folder, `build-${build}`, "skink-setup.exe");
+  }
+
+  async identify() {
+    this.build ??= await buildOf(this.app);
+    if (this.build && !this.publisher) {
+      const copy = PathUtils.join(this.folder, "running.exe");
+      await IOUtils.makeDirectory(this.folder);
+      try {
+        ({ publisher: this.publisher, root: this.root } = await this.copy(PathUtils.join(this.app, "skink.exe"), copy));
+      } finally {
+        await IOUtils.remove(copy, { ignoreAbsent: true });
+      }
+    }
+    return !!this.publisher;
+  }
+
+  /** Copy a file. Resolves to the copy's digest and publisher. */
+  copy(from, to) {
+    return save(Services.io.newFileURI(nsFile(from)).spec, to);
+  }
+
+  /** The build number in an installer's version details. */
+  buildIn(installer) {
+    try {
+      const version = nsFile(installer).QueryInterface(Ci.nsILocalFileWin).getVersionInfoField("ProductVersion");
+      return parseBuild(/\+(\d+)$/.exec(version)?.[1]);
+    } catch {
+      return 0; // It has none.
+    }
+  }
+
+  async prepare() {}
+
+  // The next sign-in runs the downloaded installer again, so it has to stay.
+  unfinished() {
+    return IOUtils.exists(`${this.app}.before-update\\skink.exe`);
+  }
+
+  // What's checked is a fresh copy, which then takes the file's place.
+  async verify(installer, offered, digest) {
+    const copy = `${installer}.checked.exe`;
+    try {
+      const { sha256, publisher, root } = await this.copy(installer, copy);
+      if (digest && digest !== `sha256:${sha256}`) {
+        throw new Error("Refused an update: it isn't the file that was published");
+      }
+      if (!publisher || publisher !== this.publisher || root !== this.root) {
+        throw new Error("Refused an update: its signature isn't Skink's or it was changed");
+      }
+      this.checkBuild(this.buildIn(copy), offered);
+      await IOUtils.move(copy, installer);
+    } finally {
+      await IOUtils.remove(copy, { ignoreAbsent: true });
+    }
+  }
+
+  async download({ build, url, digest }, folder) {
+    const installer = PathUtils.join(folder, "skink-setup.exe");
+    await save(url, installer);
+    await this.verify(installer, build, digest);
+  }
+
+  async restart() {
+    const { state, build } = this.status;
+    if (state !== "ready") {
+      return;
+    }
+    const cancel = Cc["@mozilla.org/supports-PRBool;1"].createInstance(Ci.nsISupportsPRBool);
+    Services.obs.notifyObservers(cancel, "quit-application-requested");
+    if (cancel.data) {
+      return;
+    }
+    this.set({ state: "starting", build });
+    const installer = this.staged(build);
+    try {
+      await this.verify(installer, build);
+    } catch (error) {
+      console.error(error);
+      // It changed since it was downloaded. The next check gets it again.
+      await IOUtils.remove(PathUtils.parent(installer), { recursive: true, ignoreAbsent: true });
+      this.set({ state: "idle" });
+      return;
+    }
+    const run = this.#run(installer);
+    if (await run.allowed) {
+      Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit);
+      // If a window stayed open, the installer gives up after two minutes,
+      // having changed nothing. Until then, closing Skink still updates it.
+      await run.ended;
+    }
+    this.set({ state: "ready", build, failed: true });
+  }
+
+  // Start the installer. `allowed` resolves to true once it has permission and
+  // waits for Skink to close, or false if it ends before that.
+  #run(installer) {
+    const pid = Services.appinfo.processID;
+    const ready = `${this.app}.ready-${pid}`;
+    const process = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
+    process.init(nsFile(installer));
+    const args = [`/SkinkUpdate=${pid}`, `/InstallDirectoryPath=${this.app}`, `/SkinkInstaller=${installer}`];
+    let running = true;
+    const ended = new Promise(resolve => {
+      const end = () => {
+        running = false;
+        resolve();
+      };
+      try {
+        process.runwAsync(args, args.length, end);
+      } catch (error) {
+        console.error(error);
+        end();
+      }
+    });
+    const waitForReady = async () => {
+      while (running) {
+        if (await IOUtils.exists(ready)) {
+          return true;
+        }
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      return false;
+    };
+    return { allowed: waitForReady(), ended };
+  }
+}
+
+function ownUpdater() {
+  const program = Services.dirsvc.get("XREExeF", Ci.nsIFile);
+  switch (Services.appinfo.OS) {
+    case "Darwin":
+      return new Updater(program.parent.parent.parent.path); // Contents/MacOS/skink, three levels down.
+    case "WINNT":
+      return new WindowsUpdater(program.parent.path);
+  }
+  return null;
+}
+
+/** This app's own updater, or null on a system without one. */
+export const SkinkUpdate = ownUpdater();
 
 let started = false;
 /** Each Skink window calls this; the first call starts the daily check. */
 export function startUpdates() {
-  if (started || Services.appinfo.OS !== "Darwin") {
+  if (started || !SkinkUpdate) {
     return;
   }
   started = true;
