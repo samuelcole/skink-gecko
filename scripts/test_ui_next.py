@@ -21399,7 +21399,12 @@ sys.exit(proc.wait())
     def test_an_online_switch_still_asks_about_storage(self):
         self.online_switch_after_restart(warn=True)
 
-    def online_switch_after_restart(self, warn=False):
+    def test_a_failed_switch_does_not_hide_a_replaced_account(self):
+        # Approve the route to the second server but refuse its storage. The
+        # chat was really last used with the first server's original account.
+        self.online_switch_after_restart(warn=True, replace_account=True)
+
+    def online_switch_after_restart(self, warn=False, replace_account=False):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, first, "first-key")
@@ -21429,6 +21434,23 @@ sys.exit(proc.wait())
             self.assertEqual(self.chats(second), [], "nothing goes before the storage answer")
             self.assertIn("This AI may store", self.question(m) or "")
             self.screenshot(m, f"{self._testMethodName}-warning")
+            if replace_account:
+                self.real_click(m, "[data-testid=share-no]")
+                self.wait(lambda: not self.question(m), "the warning to close")
+                first.issues = "replacement-key"
+                self.sign_in(m, first, "replacement-key")
+                self.choose_in_old_ui(m, first)
+                m = self.restart(m)
+                self.wait_agent_ready(m)
+                self.real_click(m, "[data-testid=item-open]")
+                self.wait(lambda: answers() == 1, "the original conversation")
+                self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+                self.wait(lambda: self.question(m) or len(self.chats(first)) > before,
+                          "a question or a send to the replacement account")
+                self.assertEqual(len(self.chats(first)), before, "the new account must not get the old chat")
+                self.answer_question(m, False)
+                self.assertEqual(self.chats(second), [], "the storage refusal sent nothing")
+                return
             self.accept_storage_warning(m)
             self.wait(lambda: self.chats(second), "the send after the storage answer")
         elif self.question(m):
@@ -21464,6 +21486,8 @@ sys.exit(proc.wait())
         m = self.restart(m)
         connect_fixture(m)
         session = self.new_session(m)
+        self.assertEqual(self.rpc(m, "_skink/chat_provenance", {
+            "sessionId": session, "account": "fixture"})()["error"]["code"], -32601)
         # Start with a local route. No real model is needed: the important
         # property is that this conversation hasn't been sent anywhere.
         m.execute_script("""

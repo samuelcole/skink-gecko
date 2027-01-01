@@ -2557,15 +2557,15 @@ export function connect(window) {
 
   const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault);
 
-  async function wasUsedOnline(session) {
-    if (!proc || !registries.has(session)) return false;
+  async function wasUsedOnline(session, account) {
+    if (!proc || !registries.has(session) || typeof account !== "string" || !account) return false;
     const id = CHAT_PROVENANCE + Services.uuid.generateUUID();
     const { promise, resolve } = Promise.withResolvers();
     provenanceCalls.set(id, resolve);
     const timer = setTimeout(() => resolve(false), 2000);
     try {
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/chat_provenance",
-        params: { sessionId: session } }) + "\n").catch(() => resolve(false));
+        params: { sessionId: session, account } }) + "\n").catch(() => resolve(false));
       return await promise;
     } finally {
       clearTimeout(timer);
@@ -2612,10 +2612,10 @@ export function connect(window) {
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
       if (!same) {
         // A saved route can be written before a storage refusal or other
-        // unsent message. Let the agent establish prior use; the route alone
-        // only identifies the kind of switch. Never infer a yes for a new account.
+        // unsent message. Verify use of the account in that route; proof
+        // of an unrelated online turn can't identify this kind of switch.
         if (record?.agreed && chosen === defaultRoute && changedOnlineAI(record.route, route) &&
-            await wasUsedOnline(session)) {
+            await wasUsedOnline(session, record.route.account)) {
           current();
           const signedIn = sameAccount(await onlineRoute(route), route);
           current();

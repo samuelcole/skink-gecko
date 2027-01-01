@@ -278,9 +278,10 @@ window only shows the question, and never as a system dialog. There are two:
   no request is made. `startAgent` refuses an online provider without the
   grant that the yes gives. A yes in the old UI doesn't count.
 - When a conversation follows a new default online AI, the host asks the
-  current agent privately for `_skink/chat_provenance` (`{sessionId}`). Only
-  `priorUse: "online"`, a known and agreed saved online route, and a different
-  online destination the person chose let the host skip the sharing question.
+  current agent privately for `_skink/chat_provenance` (`{sessionId, account}`).
+  The account ID is the previous one in the chat's saved route. Only an
+  `online` reply verifying use by that account, an agreed saved online route,
+  and a different online AI the person chose let the host skip the question.
   Another sign-in at the same destination does not count as a different AI.
   Local, unknown, unavailable and older agents take the asking path. The host
   checks the account and choice again before honoring the reply. Storage
