@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 registerHooks({ resolve: (name, context, next) => next(name.replace("resource:///actors/", new URL("../src/browser/actors/", import.meta.url).href), context) });
 const { alikeAs, beside, describe, emptyBeside, holds, questionMeta, refusal, same, validStep } = await import("../src/browser/actors/SkinkAct.sys.mjs");
 
-const plain = { role: "button", name: "Next", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
+globalThis.Services = { uuid: { generateUUID: randomUUID } };
+globalThis.Cc = { "@mozilla.org/security/hash;1": { createInstance: () => {
+  const hash = createHash("sha256");
+  return { init() {}, update: bytes => hash.update(bytes), finish: () => hash.digest("base64") };
+} } };
+
+const plain = { role: "button", name: "Next", nameVersion: "a version", under: "Books", secret: false, goes: "", alike: 1, nth: 1, near: "", clickAlwaysAsks: false, enterAlwaysAsks: false };
 
 test("any difference in the target stops the step, and so does a missing fact", () => {
   assert.ok(same({ ...plain }, plain));
-  for (const [fact, value] of Object.entries({ role: "link", name: "Pay", under: "Checkout", secret: true, clickAlwaysAsks: "form", enterAlwaysAsks: "sensitive" })) {
+  for (const [fact, value] of Object.entries({ role: "link", name: "Pay", nameVersion: "another version", under: "Checkout", secret: true, clickAlwaysAsks: "form", enterAlwaysAsks: "sensitive" })) {
     assert.ok(!same({ ...plain, [fact]: value }, plain), fact);
     const { [fact]: _, ...missing } = plain;
     assert.ok(!same(plain, missing), "missing " + fact);
   }
-  assert.ok(!same(null, plain) && !same(plain, null) && !same(plain, undefined));
+  assert.ok(!same(null, plain) && !same(plain, null) && !same(plain, undefined) && !same(plain, true));
+  for (const nameVersion of [undefined, "", 7]) assert.ok(!same({ ...plain, nameVersion }, { ...plain, nameVersion }));
 });
 
 test("what must ask runs only with its own yes", () => {
@@ -84,9 +92,11 @@ test("a private value stays out of what a question calls a target", () => {
     getAttribute: () => null, closest: () => null, form: null };
   label.control = box;
   code.checkVisibility = pin.checkVisibility = () => false;
-  const service = { getAccessibleFor: el => el === box ? { role: 1, computedARIARole: "checkbox", name: "Use 9315 next time", DOMNode: box, getState() {} } : null };
-  const { name, under } = describe(box, service);
-  assert.deepEqual([name, under], ["Use [private] next time", "Welcome [private]"]);
+  const service = { getAccessibleFor: el => el === box ? { role: 1, computedARIARole: "checkbox", name: `Use ${code.value} next time`, DOMNode: box, getState() {} } : null };
+  const facts = describe(box, service);
+  assert.deepEqual([facts.name, facts.under], ["Use [private] next time", "Welcome [private]"]);
+  code.value = "3498";
+  assert.equal(describe(box, service).nameVersion, facts.nameVersion, "the comparison only uses the redacted name");
 });
 
 test("the question says what a button shows, when its label says something else", () => {
@@ -143,9 +153,9 @@ test("the words around a button come from the smallest part of the page that say
 });
 
 /** A page with one thing on it, as describe() reads it. */
-function shown(el, { headings = [], accName = "Next", more = {} } = {}) {
+const documentWith = (headings = []) => ({ getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 }, querySelectorAll: what => what.startsWith("h1") ? headings : [] });
+function shown(el, { headings = [], accName = "Next", more = {}, page = documentWith(headings) } = {}) {
   globalThis.Ci = { nsIAccessibleRole: {}, nsIAccessibleStates: {} };
-  const page = { getConnectedShadowRoots: () => [], getElementById: () => null, defaultView: { scrollX: 0, scrollY: 0 }, querySelectorAll: what => what.startsWith("h1") ? headings : [] };
   const whole = part => Object.assign(part, { nodeType: 1, isConnected: true, ownerDocument: page, getRootNode: () => page, getAttribute: part.getAttribute ?? (() => null), form: null, matches: () => false, querySelector: () => null });
   whole(el);
   if (el.control) whole(el.control);
@@ -178,10 +188,25 @@ test("marks nobody sees are left out of a name, and a cut shows", () => {
 });
 
 test("a link that goes somewhere else by now isn't the same", () => {
-  const link = href => ({ ...button("More"), localName: "a", href });
-  assert.ok(!same(shown(link("https://a.example/2")), shown(link("https://a.example/1"))));
-  assert.ok(same(shown(link("https://a.example/1")), shown(link("https://a.example/1"))));
+  const page = documentWith();
+  const link = href => shown({ ...button("More"), localName: "a", href }, { page });
+  assert.ok(!same(link("https://a.example/2"), link("https://a.example/1")));
+  assert.ok(same(link("https://a.example/1"), link("https://a.example/1")));
 });
+
+for (const source of ["visible", "accessible"]) {
+  test(`the full ${source} name is compared but only the short name is sent`, () => {
+    const page = documentWith(), prefix = "Garden layout and directions. ".repeat(12);
+    const name = (end, doc = page) => shown(button(source === "visible" ? prefix + end : "Garden"),
+      { page: doc, accName: source === "accessible" ? prefix + end : "Garden" });
+    const first = name("North"), after = name("South");
+    assert.equal(first.name, after.name, "the readable name stayed the same");
+    assert.ok(!JSON.stringify(after).includes("South"));
+    assert.ok(same(name("North"), first));
+    assert.ok(!same(after, first));
+    assert.ok(!same(name("North", documentWith()), first), "the comparison value is document-local");
+  });
+}
 
 test("a card number is never typed, whatever the field is called", () => {
   const field = { ...plain, role: "textbox", name: "Reference" };

@@ -495,7 +495,7 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 ## Acting on a page
 
-Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
+Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. The new UI rechecks the whole name before acting, even if it showed a shorter name when it asked. A changed or replaced target needs a fresh snapshot.
 
 In the new UI, Skink can use a control only while the page it read is in front. If a popup takes its place while Skink is asking to use a control, Skink stops that turn. A background task can ask to use a control on its own page, and acts only once you open it. A background task can find a passage and highlight it when you return.
 
