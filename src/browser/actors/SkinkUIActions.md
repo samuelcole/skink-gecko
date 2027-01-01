@@ -484,7 +484,7 @@ treated as `unknown`.
 
 | Action | Args | Result | Notes |
 | --- | --- | --- | --- |
-| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`) | |
+| `memory.getState` | `again?` | `{enabled, server, install, asking?, canAdopt?}` (off: `{enabled:false, server:"off", install:null}`; the new UI also gets `follows`, true if memory is still to be downloaded after the local AI). While it downloads, `install` has `percent`, if the server gave the file's size | |
 | `memory.getSettings` | — | `{backend, mode}` (off: `{backend:"off", mode:"turn"}`) | |
 | `memory.retryInstall` | — | memory host's own | |
 | `memory.forget` | `query` (non-empty, ≤900 chars) | a sentence to show the user | Requires memory to be on. Saves the request as a memory; deletes nothing. |
@@ -553,7 +553,7 @@ is `{channel, type, text}`.
 | --- | --- | --- |
 | `incomingLink` | a bare URL string (not wrapped in an array) | A queued open-with link; request another with `nextLink`. |
 | `set-view` | `[view]` | The menu bar's Settings item asks for `"settings"`. The new UI opens its settings page. |
-| `modelProgress` | `[text]` | Nemotron download progress. |
+| `modelProgress` | `[text, percent?]` | Nemotron download progress. The percent comes only while it downloads. |
 | `signInNeeded` | `[place, server]` | `place` is `"otari"` or `"chatgpt"`; `server` is Otari's origin and supported API prefix (no credentials, query or fragment), an empty string for an unsupported address, or null if unknown. Connect matches an explicit prefix by full API address; a bare server still matches by host. Just before `open` is refused because the saved sign-in is missing or no longer works. A third argument, `true`, says that only the choice of that provider in this UI is missing. New UI only. |
 | `shareQuestion` | `[[{id, session, provider}, …]]` | The messages that wait for a yes to share their conversation with `provider`, sent again when one is answered or over; optional `instead` gives a storage warning in its place (`custom` for a custom server). New UI only. |
 | `alreadyOpen` | `[]` | Just before `open` is refused because another copy of Skink is using the same list. New UI only. |

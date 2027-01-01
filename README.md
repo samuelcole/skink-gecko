@@ -78,7 +78,7 @@ Choose **ChatGPT** (**Continue with ChatGPT** in the old window) and confirm wha
 
 Skink encrypts account registrations and rotating credentials in the Firefox profile using Gecko’s secret decoder ring. The native agent gets a temporary key to a loopback adapter. To sign out in the old window, choose **Manage providers…**, select the account and choose **Sign out of ChatGPT**. This clears local tokens and requests revocation. If revocation fails, disconnect Skink in ChatGPT settings too. Skink retains the registration and local history for later sign-in.
 
-In the new window, when the agent reports that the memory service can't read its files, the list says so and offers **Try again**. You can keep chatting. Something you tell Skink while it can't read memory may not be saved, even after it recovers. This warning requires an agent and a memory download that report unreadable stores separately from other startup failures.
+In the new window, a bar along the bottom of the box shows how much of the local AI and memory has downloaded. If one fails, the bar turns red, with the reason and **Try again** beside it. That includes when the agent reports that the memory service can't read its files. You can keep chatting. Something you tell Skink while it can't read memory may not be saved, even after it recovers. This warning requires an agent and a memory download that report unreadable stores separately from other startup failures.
 
 When you name a site and what to look for, Skink can use that site's own search and open the results. In a task that used memory, it asks first. If a site wrongly marks a newsletter or message box as its search, your search words can go to that box without a question. `skink.ui.siteSearch` turns this off.
 
