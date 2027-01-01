@@ -39,6 +39,8 @@ import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice
 import { AnswerChoice } from "./AnswerChoice.tsx";
 import type { AnswerChoices, AnswerStop } from "../src/wire/client.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
+import { MEMORY_WORDS, type MemoryState } from "./loading.ts";
+import { LoadingBar, LoadingContext, LoadingFailed, useLoading } from "./Loading.tsx";
 import { Memories } from "./memories.ts";
 import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
@@ -1236,7 +1238,7 @@ function Composer({
             }}
           />
         </div>
-        {foot && <div className="skink-box-foot">{foot}</div>}
+        {foot && <div className="skink-box-foot">{foot}<LoadingFailed /></div>}
       </div>
       <BeforeChange when={over} before={() => (sizeRef.current = formRef.current?.getBoundingClientRect() ?? null)} />
       {address && draft === "" && (
@@ -1257,6 +1259,7 @@ function Composer({
       )}
       {onStop && place && (
         <div className="skink-composer-buttons">
+          {!bar && <LoadingFailed />}
           <WorkButton
             state={working ? "working" : busy ? "waiting" : "idle"}
             onPage={onPage}
@@ -1273,6 +1276,8 @@ function Composer({
           />
         </div>
       )}
+      {/* In the box there is to type in: this one, unless it's only an address or a page's bar. */}
+      {(foot || (onStop && !bar)) && <LoadingBar />}
     </form>
     {onDone && (
       <button
@@ -2335,6 +2340,7 @@ function ListScreen({
   const trouble = useContext(Trouble);
   const { state, returningTo } = useUnmoved(list, useListState(list), choice);
   const open = itemOf(state, state.open);
+  const { memory, saveFailed, now: loadingNow } = useLoading(hostWire, choice, choosing, `${memoryAbout} ${state.running.join(" ")}`, replaceAgent);
   const { fresh, onNew, back, reading } = useNewTask(list, open, state, draft !== "");
   // The conversation renders exactly when this says so (below), and the root's
   // own "open" attribute, which the layout reads, is kept in step with it.
@@ -2542,7 +2548,7 @@ function ListScreen({
   }
 
   return (
-    <>
+    <LoadingContext.Provider value={loadingNow}>
       {state.error && !trouble && (
         <p data-testid="list-error" className="skink-error" role="alert">
           {state.error}
@@ -2610,7 +2616,7 @@ function ListScreen({
           )}
           <ul data-testid="list">
             {state.items?.map(row)}
-            <MemoryRow wire={hostWire} about={`${memoryAbout} ${state.running.join(" ")}`} hidden={memoryHidden} replaceAgent={replaceAgent} />
+            <MemoryRow memory={memory} saveFailed={saveFailed} hidden={memoryHidden} />
             {list &&
               offered.map(suggestion => (
                 <SuggestionRow key={suggestion.identifier} suggestion={suggestion} list={list} disabled={disabled} />
@@ -2670,63 +2676,25 @@ function ListScreen({
           </div>,
           CONVERSATION_ROOT,
         )}
-    </>
+    </LoadingContext.Provider>
   );
 }
 
-const MEMORY_WORDS = {
-  installing: "Memory is downloading. Nothing is remembered yet.",
-  installed: "", // Keep reporting the state, without a row or an announcement.
-  saveFailed: "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.",
-  failed: "Memory didn’t download. Nothing is being remembered.",
-  waiting: "Memory starts once Skink has answered. Nothing is remembered yet.",
-  checking: "Memory is starting.",
-  start: "Memory couldn’t start. Nothing is being remembered.",
-  unreadable: "Skink can’t open its memories. The file is still on your computer, unchanged. Nothing new is being remembered. Restart your computer, then try again.",
-  room: "No room for memory. Free up 2 GB. Nothing is being remembered.",
-};
+const SAVE_FAILED = "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget.";
 
-/** A quiet row in the list, under your tasks and above the suggestions:
- * whether Skink can remember, with Try again on a failure, inline. Never a
- * task (no check circle — there's nothing to complete), and never an empty
- * row: nothing at all when there's no model yet. `hidden` covers what's already said elsewhere
- * (a download in progress, an online model's own error), except that messages
- * were lost: those are earlier ones, whatever goes on now. `about` is
- * whatever changes what there is to say. */
-function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClient; about: string; hidden: boolean; replaceAgent: () => Promise<void> }) {
-  const [words, setWords] = useState<keyof typeof MEMORY_WORDS | "">("");
-  const [saveFailed, setSaveFailed] = useState(false);
-  useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let over = false;
-    const look = async (again: boolean) => {
-      let next: typeof words = "";
-      let asking = false;
-      try {
-        const { enabled, install, ...known } = (await wire.memory.getState(again)) as { enabled: boolean; asking?: boolean; install: { state: string; reason?: string } | null; memorySaveFailed?: boolean };
-        asking = known.asking === true;
-        if (!over && known.memorySaveFailed) setSaveFailed(true);
-        // Between two tries it's neither, for a moment.
-        if (enabled) next = install?.reason === "room" || install?.reason === "start" || install?.reason === "unreadable" ? install.reason : install?.state === "installed" || install?.state === "failed" || install?.state === "waiting" || install?.state === "checking" ? install.state : "installing";
-      } catch {
-        next = "failed";
-      }
-      if (over) return;
-      setWords(next);
-      if (next === "installing" || next === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
-      if (next === "waiting") void replaceAgent().catch(() => {});
-    };
-    void look(true);
-    return () => {
-      over = true;
-      clearTimeout(timer);
-    };
-  }, [wire, about, tries]);
-  const status = hidden ? "" : words;
+/** Tells a screen reader how memory is doing. The bar in the box shows it
+ * (Loading.tsx). Only lost messages have a row of their own in the list, under
+ * your tasks and above the suggestions: never a task, so with no check circle.
+ * `hidden` covers what's already said elsewhere (a download in progress, an
+ * online model's own error), but not lost messages: those are earlier ones,
+ * whatever goes on now. */
+function MemoryRow({ memory: { word }, saveFailed, hidden }: { memory: MemoryState; saveFailed: boolean; hidden: boolean }) {
+  const status = hidden ? "" : word;
   const state = saveFailed && (!status || status === "installed") ? "saveFailed" : status;
-  const shown = state === "installed" ? "" : state;
+  // That it works is news only to someone who heard that it didn't yet.
+  const missed = useRef(false);
+  if (status && status !== "installed" && status !== "checking") missed.current = true;
+  const said = state === "saveFailed" || (status === "installed" && !missed.current) ? "" : MEMORY_WORDS[status];
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
   const list = () => document.querySelector<HTMLElement>(".skink-rows");
@@ -2734,31 +2702,19 @@ function MemoryRow({ wire, about, hidden, replaceAgent }: { wire: SkinkWireClien
     const now = list();
     if (now && rowsRef.current) rowsTravel(now, rowsRef.current);
     rowsRef.current = null;
-  }, [shown]);
+  }, [saveFailed]);
 
   // Always there, and empty with nothing to say: a screen reader can miss the
   // first words of a status that arrives with them.
   return (
-    <li role={shown ? undefined : "none"} data-row={shown ? "memory" : undefined} data-testid={shown ? "memory-row" : undefined} className={shown ? "skink-row-memory" : undefined}>
-      <BeforeChange when={shown} before={() => {
+    <li role={saveFailed ? undefined : "none"} data-row={saveFailed ? "memory" : undefined} data-testid={saveFailed ? "memory-row" : undefined} className={saveFailed ? "skink-row-memory" : undefined}>
+      <BeforeChange when={String(saveFailed)} before={() => {
         const now = list();
         rowsRef.current = now && snapshotRows(now);
       }} />
-      <span role="status" data-testid="memory-state" data-state={state}>
-        {shown && MEMORY_WORDS[shown]}
-        {shown && saveFailed && shown !== "saveFailed" && ` ${MEMORY_WORDS.saveFailed}`}
-        {(shown === "failed" || shown === "room" || shown === "start" || shown === "unreadable") && (
-          <>
-            {" "}
-            <button
-              type="button"
-              data-testid="memory-retry"
-              onClick={() => void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1))}
-            >
-              Try again
-            </button>
-          </>
-        )}
+      <span id="skink-memory-state" role="status" data-testid="memory-state" data-state={state} className={saveFailed ? undefined : "skink-visually-hidden"}>
+        {said && <span className={saveFailed ? "skink-visually-hidden" : undefined}>{said}{saveFailed && " "}</span>}
+        {saveFailed && SAVE_FAILED}
       </span>
     </li>
   );
@@ -2790,27 +2746,34 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
     return <AnswerChoice key={provider} value={{ ...current, selected, missing: !selected || current.missing }}
       busy={busy} error={error} choose={load} refresh={() => void load()} change={() => choice.change()} />;
   }
-  return choosing.working ? (
+  const progress = choosing.working && (choosing.progress ?? `${STARTING[choosing.working]}…`);
+  // The bar shows a download, so its words are only read out.
+  return choosing.working === "local" ? (
+    <span className="skink-model-coming">
+      {navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device"}
+      <span data-testid="model-progress" className="skink-visually-hidden">{progress}</span>
+      <button type="button" data-testid="model-cancel" aria-label="Cancel the download" title="Cancel the download" onClick={() => choice.cancel()}>
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" /></svg>
+      </button>
+    </span>
+  ) : choosing.working ? (
     <>
-      <span data-testid="model-progress">{choosing.progress ?? `${STARTING[choosing.working]}…`}</span>
+      <span data-testid="model-progress">{progress}</span>
       <button type="button" data-testid="model-cancel" onClick={() => choice.cancel()}>
         Cancel
       </button>
     </>
   ) : (
     <>
-      {choosing.error && !choosing.asking && (
-        <span role="alert" data-testid="model-error">The download didn’t finish.</span>
-      )}
       {/* The model's own name is a detail: read out, and on pointing. */}
       <button
         type="button"
         data-testid="model-change"
-        title={model.includes(" · ") && !(choosing.error && !choosing.asking) ? model : undefined}
-        aria-label={model && !(choosing.error && !choosing.asking) ? `Skink’s AI: ${model}. Change` : undefined}
+        title={model.includes(" · ") ? model : undefined}
+        aria-label={model ? `Skink’s AI: ${model}. Change` : undefined}
         onClick={() => choice.change()}
       >
-        {choosing.error && !choosing.asking ? "Try again" : model.split(" · ")[0] || "Set up Skink’s AI"}
+        {model.split(" · ")[0] || "Set up Skink’s AI"}
       </button>
     </>
   );

@@ -3189,7 +3189,7 @@ export function connect(window) {
       cancel: () => {
         if (modelJob === job && !job.cancelled) cancelModel();
       },
-      progress: text => emit({ pane: "modelProgress", args: [text] }),
+      progress: (...args) => emit({ pane: "modelProgress", args }),
       ended: Promise.withResolvers(),
     };
     modelJobs.add(job);
@@ -3306,7 +3306,11 @@ export function connect(window) {
   // again: the service can have ended, or work again, since the agent said. Until
   // it answers, `asking` goes with what's known.
   async function memoryState(again = false) {
-    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
+    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) {
+      // Whether it's still to come, so that the window can show both as one wait.
+      const follows = await memoryDownload().then(service => service.status().state !== "installed", () => false);
+      return { enabled: false, install: null, follows };
+    }
     if (again && memoryWorks !== null) startMemory();
     if (memoryWorks === false) return { enabled: true, asking: memoryStarting, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };

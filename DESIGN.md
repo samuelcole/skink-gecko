@@ -12,6 +12,10 @@ colors:
     quiet: "#53615a"
     ghost: "#5e6b64"
     needs-you: "#a33808"
+    loading: "#125443"
+    loading-tail: "#d2edb8"
+    loading-light: "#e0f7b6"
+    red: "#c8105a"
     field-line: "#77847c"
     tick: "#66756d"
     button: "#1d4a3a"
@@ -28,6 +32,10 @@ colors:
     quiet: "#a3afa7"
     ghost: "#87948b"
     needs-you: "#f39a63"
+    loading: "#d2edb8"
+    loading-tail: "#125443"
+    loading-light: "#fff6cc"
+    red: "#ff7fa6"
     field-line: "#84958b"
     tick: "#7f8f86"
     button: "#cfdcd0"
@@ -206,6 +214,7 @@ Use selection, layout, motion and visible changes on the page to show what chang
 - **Places to type** are lighter than the mat, with a thin edge. "What's next?" is the brightest thing in the open space. The reply is softer, because it's always beside the page and would compete with it. The address box has no fill at all.
 - **Suggestions on the start screen** have a quiet fill that's always there, so they look pressable before you point at them. In light it's a shade darker than the mat; in dark, a shade lighter. Pointing at one makes the fill stronger.
 - **Orange** means a task needs you. It has one other use: the warnings that an AI may store what you send, or that Skink can't tell. Never use it for decoration, errors or emphasis. It always comes with words.
+- **The bar's greens** are the icon's two, and only the bar that shows a download has them. **Red** is only that bar's line when a download failed. The words beside it are in ink.
 - **Green** fills the one main button on a screen: Go, Send, Connect, Allow once. Other actions are plain words, except dismissing a suggestion, which is a small x.
 
 Dark is designed, not inverted: a green-black mat, soft off-white ink and a lighter orange.
@@ -396,7 +405,14 @@ Afterwards the AI’s name is in “What’s next?” or, with a task open, in t
 
 ChatGPT starts at Everyday and can offer Quick and Deep. Otari starts at Quick and can offer Deep. Show only available choices and explain when there’s just one. Each has an example in Georgia. “Which AI is it?” gives the model’s ordinary name. “Change AI” opens the choice of service. Escape closes the picker. Changing the stop keeps the task and page and applies from the next message, including after a restart.
 
-**Memory** has a line under the tasks while it's downloading or starting, or if it failed, with Try again. Once it's working the line goes away.
+**What's on its way** is a bar along the bottom of the box: the reply if a task is open, otherwise "What's next?". Skink's AI and its memory use the same one. With an AI on this computer it has two pieces, the AI and then memory, drawn to scale, and it only goes forward. It lies against the inside of the box's edge, with every corner rounded and its ends following the box's corners.
+
+- **Downloading:** it fills, and a light travels along it.
+- **Starting:** the whole line glows and fades.
+- **Working:** it fades away.
+- **Failed:** the line is red, with a few words and Try again in the box. Color is never the only sign.
+
+With Reduce Motion there's no light, and starting is a still, dotted line. A small window with a page open has no bar. Only messages that memory lost have a row in the list, under the tasks.
 
 **When Skink's AI can't start,** a line above the list, or above the box with nothing open, says so, with one button after it. If Skink's own program is the problem, that's Try again, and only a second failure suggests downloading Skink again. If it's the sign-in, it's Sign in again, which opens the choice at that provider. If another copy of Skink is open, it says to quit that one, with Try again. It never blames a sign-in that works, and what was typed stays.
 

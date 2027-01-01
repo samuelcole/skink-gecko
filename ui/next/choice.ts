@@ -33,7 +33,7 @@ export interface SignIn {
 export interface ChoiceHost {
   /** Signs in or downloads, then switches the agent over. False if the
    * person backed out of a question or sign-in the host showed. */
-  choose(place: Place, onProgress: (text: string) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean | "cancelled">;
+  choose(place: Place, onProgress: (text: string, percent?: number) => void, address: string | undefined, number: number, anyway?: true): Promise<boolean | "cancelled">;
   cancel(place: Place): void;
   /** What to ask before anything goes to this Otari server, if anything. */
   unsure?(address: string): Promise<string | null>;
@@ -48,6 +48,8 @@ export interface ChoiceState {
   asking: boolean;
   working: Place | null;
   progress: string | null;
+  /** How much of a download is here. */
+  percent: number | null;
   error: string | null;
 }
 
@@ -65,7 +67,7 @@ export function offeredServer(known: string[]): string {
 
 export class ModelChoice {
   #host: ChoiceHost;
-  #state: ChoiceState = { asking: false, working: null, progress: null, error: null };
+  #state: ChoiceState = { asking: false, working: null, progress: null, percent: null, error: null };
   #listeners = new Set<() => void>();
   // Everything started before there's a model waits for the same answer.
   #answer: PromiseWithResolvers<boolean> | null = null;
@@ -159,13 +161,13 @@ export class ModelChoice {
     // A download takes a while and shows in the list, and Otari's sign-in is
     // a page in this window, so for those the question goes. ChatGPT's goes when
     // there's word that its page is in this window too.
-    this.#set({ asking: place === "chatgpt", working: place, progress: null, error: null });
+    this.#set({ asking: place === "chatgpt", working: place, progress: null, percent: null, error: null });
     let result: boolean | "cancelled" = false;
     let error: string | null = null;
     let unmarked = false;
     try {
-      result = await this.#host.choose(place, progress => {
-        if (attempt === this.#attempt && this.#state.working) this.#set({ progress, asking: false });
+      result = await this.#host.choose(place, (progress, percent) => {
+        if (attempt === this.#attempt && this.#state.working) this.#set({ progress, percent: percent ?? null, asking: false });
       }, address, attempt, anyway);
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
@@ -175,7 +177,7 @@ export class ModelChoice {
     this.#unmarked = unmarked && address !== undefined ? address : null;
     // A failed sign-in asks again. Closing its last page counts as Cancel.
     const ready = result === true;
-    this.#set({ asking: result === false && place !== "local", working: null, progress: null, error });
+    this.#set({ asking: result === false && place !== "local", working: null, progress: null, percent: null, error });
     if (ready) this.#host.ready?.(attempt, place);
     if (!this.#state.asking) this.#settle(ready);
   }
@@ -192,7 +194,7 @@ export class ModelChoice {
     this.#attempt++;
     this.#at = null;
     this.#unmarked = null;
-    this.#set({ asking: false, working: null, progress: null, error: null });
+    this.#set({ asking: false, working: null, progress: null, percent: null, error: null });
     if (working) this.#host.cancel(working);
     this.#settle(false);
   }

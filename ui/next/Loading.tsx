@@ -1,0 +1,101 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { useContext, createContext, useEffect, useRef, useState } from "react";
+
+import type { SkinkWireClient } from "../src/wire/client.ts";
+import type { ModelChoice, ChoiceState } from "./choice.ts";
+import { loadingOf, memoryState, NO_MEMORY, type Loading, type MemoryState } from "./loading.ts";
+
+export interface LoadingNow {
+  loading: Loading | null;
+  tryAgain: () => void;
+}
+
+/** What's on its way, for whichever box is there to type in. */
+export const LoadingContext = createContext<LoadingNow>({ loading: null, tryAgain: () => {} });
+
+/** Asks the host how memory is doing, again whenever `about` changes, and each
+ * second while that can change by itself. */
+export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing: ChoiceState, about: string, replaceAgent: () => Promise<void>) {
+  const [memory, setMemory] = useState<MemoryState>(NO_MEMORY);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let over = false;
+    const look = async (again: boolean) => {
+      let next: MemoryState = NO_MEMORY;
+      let asking = false;
+      try {
+        const said = (await wire.memory.getState(again)) as Parameters<typeof memoryState>[0] & { asking?: boolean; memorySaveFailed?: boolean };
+        asking = said.asking === true;
+        if (!over && said.memorySaveFailed) setSaveFailed(true);
+        next = memoryState(said);
+      } catch {
+        next = { ...NO_MEMORY, word: "failed" };
+      }
+      if (over) return;
+      setMemory(was => (was.word === next.word && was.percent === next.percent && was.follows === next.follows ? was : next));
+      if (next.word === "installing" || next.word === "checking" || asking) timer = setTimeout(() => void look(false), 1000);
+      if (next.word === "waiting") void replaceAgent().catch(() => {});
+    };
+    void look(true);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [wire, about, tries]);
+
+  // The AI's piece stays until memory has come, or hasn't.
+  const afterAI = useRef(false);
+  if (choosing.working) afterAI.current = choosing.working === "local" && memory.follows;
+  else if (choosing.error || (memory.word !== "" && memory.word !== "installing")) afterAI.current = false;
+  const loading = loadingOf(choosing, memory, afterAI.current);
+  const tryAgain = () => {
+    if (loading?.of === "ai") choice.change();
+    else void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1));
+  };
+  return { memory, saveFailed, now: { loading, tryAgain } };
+}
+
+/** The bar along the bottom of a box. It's always there, so that it can fade
+ * once everything works. */
+export function LoadingBar() {
+  const { loading } = useContext(LoadingContext);
+  const last = useRef(loading);
+  if (loading) last.current = loading;
+  const { kind, parts, of } = last.current ?? { kind: "starting", parts: [], of: "memory" };
+  const now = parts.length > 1 && of === "memory" ? parts[1] : parts[0];
+  return (
+    <div className="skink-loading" data-testid="loading" data-kind={loading ? kind : undefined} data-drawn={kind}
+      {...(loading && kind !== "failed" ? {
+        role: "progressbar", "aria-label": of === "ai" ? "Skink’s AI" : "Skink’s memory",
+        "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": now,
+        "aria-valuetext": now === undefined ? "Starting" : `Downloading, ${now} percent`,
+      } : { "aria-hidden": true })}>
+      {(parts.length ? parts : [100]).map((part, index) => <span key={index} data-piece={parts.length > 1 ? (index ? "memory" : "ai") : undefined}>
+        <i style={{ width: `${part}%` }} />
+      </span>)}
+    </div>
+  );
+}
+
+/** A failure's few words, in the box, with the way to try again. A screen
+ * reader hears memory's from the line in the list. */
+export function LoadingFailed() {
+  const { loading, tryAgain } = useContext(LoadingContext);
+  if (!loading?.words) return null;
+  const [words, again] = loading.words;
+  const ai = loading.of === "ai";
+  return (
+    <span className="skink-loading-failed" data-testid="loading-failed">
+      <span {...(ai ? { role: "alert", "data-testid": "model-error" } : { "aria-hidden": true })}>{words}</span>{" "}
+      <button type="button" data-testid={ai ? "model-retry" : "memory-retry"} aria-label="Try again" aria-describedby={ai ? undefined : "skink-memory-state"} onClick={tryAgain}>
+        {again}
+      </button>
+    </span>
+  );
+}

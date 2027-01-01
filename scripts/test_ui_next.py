@@ -5668,62 +5668,145 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         self.wait(lambda: "Otari" in self.model_line(m), "the online model")
         self.wait_memory(m, "failed", 30)
-        self.assertIn("Try again", self.memory_line(m)[1])
+        self.assertEqual(self.loading(m)["words"], "Skink can’t remember yet. Try again")
 
-    def test_the_memory_message_is_a_quiet_row_under_your_tasks(self):
-        """The memory message is its own row in the list, under your tasks
-        and above the suggestions — never a task (no check circle), never
-        filled. A model-state of
-        "ready" here is a local model with no real archive behind it, so
-        memory always settles on "failed": exactly the state and the Try
-        again button this checks, with no need for a real memory-agent."""
+    def test_the_bar_while_memory_downloads(self):
+        """A bar along the bottom of the box says how much of memory is here:
+        in What's next?, and in the reply once a task is open, never both. A
+        failure is a full line with words and Try again beside it. None of it
+        is a row in the list."""
+        content = b"not the archive" * 40000
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "Skink-Memory.zip").write_bytes(b"the archive")
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        more, end = threading.Event(), threading.Event()
+        self.addCleanup(more.set)
+        self.addCleanup(end.set)
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                quarter = len(content) // 4
+                self.wfile.write(content[:quarter])
+                more.wait(120)
+                self.wfile.write(content[quarter:3 * quarter])
+                end.wait(120)
+                self.wfile.write(content[3 * quarter:])
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Release))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL, memory=folder / "Skink-Memory.zip", files={
-            "suggestions": [{"text": "Try something you haven't before."}],
-            "model-state": {"state": "ready"}})
+            "suggestions": [{"text": "Try something you haven't before."}], "model-state": {"state": "ready"}})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "failed", 30)
         self.add_item(m, "fold the laundry")
         self.wait(lambda: len(self.rows(m)) == 1, "the task")
-        row = m.execute_script("""
-            const row = document.querySelector('[data-testid=memory-row]');
-            const list = document.querySelector('[data-testid=list]');
-            const items = [...list.children];
-            return row && {
-                tag: row.tagName, hasCheckbox: !!row.querySelector('input[type=checkbox]'),
-                fill: getComputedStyle(row).backgroundColor, text: row.textContent,
-                index: items.indexOf(row), itemCount: items.filter(el => el.matches('[data-testid=item]')).length,
-            };
-        """)
-        self.assertIsNotNone(row, "a memory row once there's something to say")
-        self.assertEqual(row["tag"], "li", "a real row in the list")
-        self.assertFalse(row["hasCheckbox"], "never a task: no check circle")
-        self.assertIn("Try again", row["text"])
-        self.assertEqual(row["fill"], "rgba(0, 0, 0, 0)", "never filled")
-        # Right after your tasks (there's one here) and before the
-        # suggestions — none offered in this setup, so simply last.
-        self.assertEqual(row["index"], row["itemCount"], "the memory row sits right after your tasks")
-        self.screenshot(m, f"{self._testMethodName}-failed")
 
-        # Beside a task the words take more lines, so Try again changes how
-        # tall the row is, and what's under it eases to its new place.
-        broken = folder / "broken.zip"
-        broken.write_bytes(b"not the archive")
-        self.serve_memory(m, broken)
-        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
-        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('open')"), "open")
-        self.rows_settled(m)
-        self.hold_rows(m)
+        def check(state, **expected):
+            for width, height, dark in ((1280, 800, False), (1280, 800, True), (390, 800, False), (390, 800, True)):
+                self.look(m, width, height, dark)
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{state}-{width}-{'dark' if dark else 'light'}")
+                seen = self.loading(m)
+                self.assertEqual({key: seen.get(key) for key in expected}, expected, f"{state}, {width}px: {seen}")
+                self.assertEqual([seen["gaps"], seen["corner"], seen["shown"], seen["filled"], seen["clear"]], [[0, 0, 0], 0, True, True, True], f"{state}, {width}px: {seen}")
+            self.look(m, 1280, 800)
+            self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"), "no row in the list")
+
+        failed = {"kind": "failed", "words": "Skink can’t remember yet. Try again", "now": None}
+        check("failed", box="add", **failed)
+        m.execute_script("""
+            const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+            const real = Downloads.createDownload, url = arguments[0];
+            Downloads.createDownload = options => real.call(Downloads, {...options, source: {...options.source, url}});
+        """, script_args=[f"http://127.0.0.1:{server.server_port}/Skink-Memory.zip"])
         self.real_click(m, "[data-testid=memory-retry]")
-        self.wait_memory(m, "installing")
-        self.wait(lambda: m.execute_script("return !!window.held"), "the rows on their way")
-        m.execute_script("for (const move of window.held) move.finish()")
-        self.rows_settled(m)
-        self.let_memory_through(m)  # and it isn't what was asked for
+        self.wait(lambda: self.loading(m).get("parts") == [25], f"a quarter, not {self.loading(m)}")
+        self.assertIn("downloading its memory", self.memory_line(m)[1], "a screen reader hears it once")
+        check("quarter", box="add", kind="filling", parts=[25], now="25", words=None)
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: self.loading(m).get("box") == "composer", "the bar in the reply")
+        more.set()
+        self.wait(lambda: self.loading(m).get("parts") == [75], f"three quarters, not {self.loading(m)}")
+        check("reply", box="composer", kind="filling", parts=[75], now="75", words=None)
+        end.set()
         self.wait_memory(m, "failed", 30)
-        self.rows_settled(m)
+        check("reply-failed", box="composer", **failed)
+
+    def test_memory_says_how_much_has_arrived(self):
+        """While memory downloads, its state has the percent that's here, from
+        Firefox's own count. There's none when the server doesn't say how big
+        the file is, and none once it's all here or has failed."""
+        content = b"not the archive" * 40000
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "Skink-Memory.zip").write_bytes(b"the archive")  # so what arrives is refused
+        parts = {name: threading.Event() for name in ("half", "end", "unsized")}
+        for part in parts.values():
+            self.addCleanup(part.set)
+
+        class Release(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                sized = self.path == "/sized"
+                self.send_response(200)
+                if sized:
+                    self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                quarter = len(content) // 4
+                self.wfile.write(content[:quarter])
+                if sized:
+                    parts["half"].wait(60)
+                    self.wfile.write(content[quarter:2 * quarter])
+                    parts["end"].wait(60)
+                    self.wfile.write(content[2 * quarter:])
+                else:
+                    parts["unsized"].wait(60)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Release))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, memory=folder / "Skink-Memory.zip")
+        self.wait_agent_ready(m)
+
+        def download(name):
+            (self.root / name).mkdir()
+            m.execute_async_script("""
+                const [url, dir, done] = arguments;
+                (async () => {
+                  const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+                  const {memoryInstaller} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");
+                  const real = window.realDownload ??= Downloads.createDownload;
+                  Downloads.createDownload = async options => window.memoryFile = await real.call(Downloads, {...options, source: {...options.source, url}});
+                  window.memoryInstall = await memoryInstaller(dir, {}, digest => digest.slice(0, 16));
+                  window.memoryInstall.ensureInstalled();
+                })().then(() => done(), error => done(String(error)));
+            """, script_args=[f"http://127.0.0.1:{server.server_port}/{name}", str(self.root / name)])
+
+        state = lambda: m.execute_script("return {...window.memoryInstall.status()}")
+        arrived = lambda: m.execute_script("return window.memoryFile?.currentBytes ?? 0")
+        quarter = len(content) // 4
+        download("sized")
+        self.wait(lambda: arrived() == quarter, "the first quarter")
+        self.wait(lambda: state() == {"state": "installing", "step": "python", "percent": 25}, f"25 percent, not {state()}", 5)
+        parts["half"].set()
+        self.wait(lambda: arrived() == 2 * quarter, "the second quarter")
+        self.wait(lambda: state() == {"state": "installing", "step": "python", "percent": 50}, f"50 percent, not {state()}", 5)
+        parts["end"].set()
+        self.wait(lambda: state() == {"state": "failed"}, f"a refused file to be just that, not {state()}")
+
+        download("unsized")
+        self.wait(lambda: arrived() == quarter, "the first of a file with no size")
+        self.assertEqual(state(), {"state": "installing", "step": "python"})
+        m.execute_async_script("window.memoryInstall.cancel().then(() => arguments[0]())")
+        self.assertEqual(state(), {"state": "not-installed"})
 
     def test_a_rows_actions_stay_in_it(self):
         """Pointing at a task shows what can be done with it, in its own row:
@@ -7948,7 +8031,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m) == [], "the task to go")
         self.real_click(m, "[data-testid=model-change]")
         self.choose(m, "local")
-        self.wait(lambda: "didn’t finish" in line() and "Try again" in line(), "the line to say so")
+        self.wait(lambda: "Skink’s AI didn’t download. Try again" in line(), "the line to say so")
         self.screenshot(m, f"{self._testMethodName}-line")
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "couldn’t finish the download" in (m.execute_script(
@@ -7956,6 +8039,9 @@ class UINext(unittest.TestCase):
         mode["now"] = "hold"
         self.choose(m, "local")
         self.wait(lambda: "Downloading 50%" in line(), "the download the person started")
+        # The AI's piece of the bar, then memory's, which comes after it.
+        self.wait(lambda: self.loading(m).get("parts") == [50, 0], f"the bar to be half way through the AI, not {self.loading(m)}")
+        self.screenshot(m, f"{self._testMethodName}-bar")
         self.add_item(m, "say Hello.")
         self.wait(lambda: status() == "Downloading 50%. Starts when done.", "a task to wait for it")
         self.real_click(m, "[data-testid=item-stop]")
@@ -14434,8 +14520,8 @@ class UINext(unittest.TestCase):
 
     def wait_memory(self, m: Marionette, state: str, timeout=15) -> None:
         self.wait(lambda: (self.memory_line(m) or [None])[0] == state, f"memory to be {state!r}", timeout)
-        if state == "installed":
-            self.assertEqual(self.memory_line(m)[1], "")
+        if state == "installed":  # said only after the line has said otherwise
+            self.assertIn(self.memory_line(m)[1], ("", "Skink can remember now."))
             self.assertEqual(m.execute_script("return document.querySelector('[data-testid=memory-state]').parentElement.getBoundingClientRect().height"), 0)
 
     def wait_memory_without_the_account(self, m) -> None:
@@ -14496,33 +14582,47 @@ class UINext(unittest.TestCase):
         """What's beside the finished services in their folder."""
         return [path.name for path in (self.data_root / "service/runtimes").glob("*") if not (path / "installed").exists()]
 
+    def loading(self, m: Marionette) -> dict:
+        """The bar in the box there is to type in, as drawn: how far each piece
+        is, and how it lies against the box's own edge."""
+        return m.execute_script("""
+            const bars = [...document.querySelectorAll("[data-testid=loading][data-kind]")].filter(el => el.getClientRects().length);
+            if (bars.length !== 1) return {bars: bars.length};
+            const bar = bars[0], box = bar.closest("form"), at = bar.getBoundingClientRect(), around = box.getBoundingClientRect();
+            const line = parseFloat(getComputedStyle(box).boxShadow.match(/(\\d+)px inset/)?.[1] ?? 0), px = name => parseFloat(getComputedStyle(name === "box" ? box : bar).borderBottomLeftRadius);
+            const words = box.querySelector("[data-testid=loading-failed]"), seen = words?.getBoundingClientRect();
+            return {bars: 1, kind: bar.dataset.kind, box: box.dataset.testid, now: bar.getAttribute("aria-valuenow"),
+                    parts: [...bar.querySelectorAll("i")].map(el => parseFloat(el.style.width)),
+                    gaps: [at.left - around.left, around.right - at.right, around.bottom - at.bottom].map(gap => Math.round(gap - line)),
+                    corner: px("bar") - (px("box") - line),
+                    filled: [...bar.querySelectorAll("i")].every(el => { const look = getComputedStyle(el); return look.backgroundImage !== "none" || look.backgroundColor !== "rgba(0, 0, 0, 0)"; }),
+                    clear: !words || getComputedStyle(words).color === getComputedStyle(words.querySelector("button")).color,
+                    words: words ? words.innerText.replace(/\\s+/g, " ") : null,
+                    shown: !words || seen.width > 0 && seen.left >= around.left && seen.right <= around.right && seen.bottom <= at.bottom};
+        """)
+
     def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
-        """The memory row is a row of its own in the list now,
-        never sharing a place with Skink's own name: there's nothing left
-        for it to push there, in the box's own footer or the window's
-        corner, wherever that is right now. This instead checks the memory
-        row itself is fully on show, in the list, not pushing a task's own
-        row out from under the box (its place is held for it, under the
-        tasks, the same as any other row's own arrival would)."""
+        """Memory shows in the box alone: a bar along its bottom edge, and for
+        a failure its words inside it. The list has no row about it, and
+        Skink's own name stays where it is."""
+        kind = "filling" if state == "installing" else "failed"
         for width in (1440, 900, 800, 390):
             m.set_window_rect(width=width, height=820)
             self.wait(lambda: m.execute_script("return window.innerWidth") == width, f"{width}px")
             if m.execute_script("return !document.querySelector('[data-testid=model-change]').getClientRects().length"):
                 self.real_click(m, "[data-testid=to-list]")  # an open item covers the list
                 self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=model-change]').getClientRects().length"), "the list")
-            seen = m.execute_script("""
-                const name = document.querySelector("[data-testid=model-change]");
-                const row = document.querySelector("[data-testid=memory-row]");
-                const at = () => { const {x, y} = name.getBoundingClientRect(); return [x, y]; };
-                const now = at(), box = row.getBoundingClientRect(), was = row.style.display;
-                row.style.display = "none"; // out of the flow, same place in the list, to measure without it
-                const without = at();
-                row.style.display = was;
-                return {now, without, shown: box.height > 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight};
-            """)
-            self.assertEqual(seen["now"], seen["without"], f"the memory row moved Skink's own name at {width}px, {state}")
-            self.assertTrue(seen["shown"], f"{width}px, {state}: {seen}")
+            self.assertIsNone(m.execute_script("return document.querySelector('[data-testid=memory-row]')"))
+            time.sleep(0.8)
             self.screenshot(m, f"{self._testMethodName}-{state}-{width}")
+            seen = self.loading(m)
+            if seen["bars"]:  # a narrow window's list has no box for the open task
+                self.assertEqual([seen["kind"], seen["gaps"], seen["corner"], seen["shown"], seen["filled"]], [kind, [0, 0, 0], 0, True, True], f"{width}px: {seen}")
+            left = lambda: m.execute_script("return document.querySelector('[data-testid=model-change]').getBoundingClientRect().left")
+            now = left()
+            m.execute_script("for (const el of document.querySelectorAll('.skink-loading, .skink-loading-failed')) el.style.display = 'none'")
+            self.assertEqual(left(), now, f"Skink's own name moved at {width}px, {state}")
+            m.execute_script("for (const el of document.querySelectorAll('.skink-loading, .skink-loading-failed')) el.style.display = ''")
         m.set_window_rect(width=1440, height=820)
 
     REAL_MEMORY = unittest.skipUnless(MAC and os.environ.get("SKINK_SCRIPTED_AGENT") and os.environ.get("SKINK_MEMORY_ARCHIVE"),
@@ -14538,7 +14638,7 @@ class UINext(unittest.TestCase):
         m = self.run_app(ui_next=True, scripted_model=True, memory=archive)
         self.wait_agent_ready(m)
         self.wait_memory(m, "failed", 30)
-        self.assertIn("Nothing is being remembered", self.memory_line(m)[1])
+        self.assertIn("can’t remember yet", self.memory_line(m)[1])
         self.check_memory_line_moves_nothing(m, "failed")
         self.ask_scripted(m, "I like birch spoons.")
         self.assertFalse(self.kept("birch"))
@@ -14736,7 +14836,7 @@ class UINext(unittest.TestCase):
         self.wait_memory(m, "installed")
         self.ask_scripted(m, "I like birch spoons.")
         self.wait(lambda: len(self.facts()) == 1, "the first one to be remembered")
-        self.assertEqual(self.memory_line(m), ["installed", ""])
+        self.assertEqual(self.memory_line(m)[0], "installed")
         self.ask_scripted(m, "Forget the full disk.")
         self.wait_memory(m, "saveFailed")
         words = "Skink couldn't save some messages to memory. Please repeat anything you wanted it to remember or forget."
@@ -14793,6 +14893,8 @@ class UINext(unittest.TestCase):
         self.remove_item(m)
         self.wait(lambda: not m.execute_script(self.FOUND), "deleted before memory started")
         self.assertEqual(self.memory_line(m)[0], "checking", "all of this has to happen while it starts")
+        self.assertEqual(self.loading(m).get("kind"), "starting")
+        self.screenshot(m, f"{self._testMethodName}-bar")
         self.assertEqual(self.facts(), [])
         self.wait_memory(m, "installed", 60)
         self.wait(lambda: len(self.facts()) == 2, "both messages to be remembered, though one's item is gone")
@@ -15018,7 +15120,7 @@ class UINext(unittest.TestCase):
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         self.wait_memory(m, "unreadable")
-        self.assertIn("The file is still on your computer, unchanged.", self.memory_line(m)[1])
+        self.assertIn("They’re still on your computer, unchanged.", self.memory_line(m)[1])
         self.screenshot(m, self._testMethodName + "-unreadable")
         python.write_text("#!/bin/sh\nexit 1\n")
         self.real_click(m, "[data-testid=memory-retry]")
@@ -15808,7 +15910,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
                          memory=Path(os.environ["SKINK_MEMORY_ARCHIVE"]).resolve(strict=True))
         self.wait_agent_ready(m)
         self.wait_memory(m, "room", 30)
-        self.assertIn("Free up 2 GB", self.memory_line(m)[1])
+        self.assertIn("needs 2 GB free", self.memory_line(m)[1])
         self.check_memory_line_moves_nothing(m, "room")
         self.ask_scripted(m, "I like birch spoons.")
         self.assertFalse(self.kept("birch"))
