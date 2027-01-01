@@ -1,8 +1,8 @@
 # Skink Gecko agentic coding workflow
 
-Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates, rendered checks and Gecko's pitfalls; this document has the process around them.
+Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates and Gecko's pitfalls, and [testing](testing.md) has the traps in checks; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge, apart from the manager's [standing yes](#the-managers-standing-yes) for docs and tests. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
 
 | Skill | Outcome |
 | --- | --- |
@@ -117,6 +117,7 @@ This workflow sits under `AGENTS.md` and the area docs. Read by area:
 | Change area | Read |
 | --- | --- |
 | Any change | `AGENTS.md`, this document, `README.md` |
+| Writing, running or debugging a check | [`docs/testing.md`](testing.md) |
 | Skink's window and its UI actors | `src/browser/base/content/skink/`, `src/browser/actors/SkinkUI*.sys.mjs`, `src/browser/components/aiwindow/ui/actors/` |
 | What pages can reach, page tools | `src/browser/actors/SkinkPage*.sys.mjs`, `src/browser/actors/SkinkPagesServer.sys.mjs`, README's "Acting on a page" and "Live site tools" |
 | The agent's link to the browser | `src/browser/actors/SkinkAgent.sys.mjs` |
@@ -145,7 +146,7 @@ Every worker brief carries these invariants:
 
 ## Evidence
 
-**Red first, and keep it.** New behavior starts with a failing test at the real boundary: an xpcshell or browser-chrome mochitest, run headless in a test objdir as `AGENTS.md` describes, or a rendered check on the packaged app driven by Marionette. Commit the failing test, or paste its output into the ledger, before implementing. Finalize cites that red instead of reverting to reproduce it. Where no harness reaches the behavior yet (for example, model behavior through a provider), record a scripted reproduction and its output. Docs-only work uses link and content checks. Work that only adds tests for existing behavior has no failing state to commit, so its red is a mutation run: weaken each guard in turn with a scripted edit, show its test fails, and restore the file with `git checkout -- <file>`. A survivor means a missing test, unless you can show the mutant is equivalent.
+**Red first, and keep it.** New behavior starts with a failing test at the real boundary: an xpcshell or browser-chrome mochitest, run headless in a test objdir as [testing](testing.md#mochitests) describes, or a rendered check on the packaged app driven by Marionette. Commit the failing test, or paste its output into the ledger, before implementing. Finalize cites that red instead of reverting to reproduce it. Where no harness reaches the behavior yet (for example, model behavior through a provider), record a scripted reproduction and its output. Docs-only work uses link and content checks. Work that only adds tests for existing behavior has no failing state to commit, so its red is a mutation run: weaken each guard in turn with a scripted edit, show its test fails, and restore the file with `git checkout -- <file>`. A survivor means a missing test, unless you can show the mutant is equivalent.
 
 **Confirming a bug means reaching it.** Finding the faulty code in a published build shows that it shipped, not that anyone can hit it. Before calling a bug confirmed or building its fix, run that build and do what the person would do. When the result is that something doesn't happen, add a control where it does, so a check that never got that far can't pass for an answer. One fix was built, reviewed and nearly merged for a button that the published app never shows.
 
@@ -163,13 +164,13 @@ These areas are deep at minimum, whatever the diff size: what pages can reach (p
 **Final gates** are the ones in `AGENTS.md`: `scripts/check.sh "<packaged app>"` exits 0, the issue's rendered check fails before the change and passes after, and one independent review at the tier above. Add the mochitests the change touches. Before trusting a build, unzip the packaged files you changed from `omni.ja` and compare them with `src/`.
 
 - A skip or a timeout is not a pass.
-- No CI runs on skink-gecko PRs; local evidence is the gate. A companion PR in a repo with CI (skink-agent) must also pass its CI before finalize gives READY.
+- No CI runs on skink-gecko PRs; local evidence is the gate. A companion PR in a repo with CI (skink-agent) must also pass its CI before finalize gives READY, though a local run can [stand in for the Mac job](#agent-prs).
 
 **Rendered checks** follow `AGENTS.md`: a copy of the packaged app in a temporary folder, headless, with its own `--profile`, `--no-remote` and `skink.goose.dataRoot` set to a temporary folder. Use a real model where the behavior depends on one, do the real interaction, serve test pages from `127.0.0.1`, and read the screenshots, the browser console and the agent's data root.
 
 **Size.** Estimate the unit before coding. At the first full review, record `git diff --shortstat <base>...HEAD` over the paths you own. If those changes grow past twice the estimate, or 1.5 times that first-review figure, pause and audit: check acceptance, group causes, then keep, defer or discard. Neither baseline moves.
 
-**Durable knowledge.** Finalize updates `README.md` and the area docs for changed behavior, and records verified lessons in `AGENTS.md` (Gecko pitfalls), this document (process) or the relevant skill, or says none is needed. Chat, PR comments, Linear ledgers and comments, and a harness's own memory are not the record of a lesson: only checked-in docs reach every agent, harness and machine.
+**Durable knowledge.** Finalize updates `README.md` and the area docs for changed behavior, and records verified lessons in `AGENTS.md` (Gecko pitfalls), [testing](testing.md) (traps in checks), this document (process) or the relevant skill, or says none is needed. Chat, PR comments, Linear ledgers and comments, and a harness's own memory are not the record of a lesson: only checked-in docs reach every agent, harness and machine.
 
 ## Shared local resources
 
@@ -184,7 +185,7 @@ Worktrees isolate source, not the machine. These are shared, so take turns with 
 
 ## Known pitfalls
 
-Gecko's own pitfalls are in `AGENTS.md`. These are about the process, and each has cost a real session time or produced a wrong result.
+Gecko's own pitfalls are in `AGENTS.md`, and testing traps in [testing](testing.md). These are about the process, and each has cost a real session time or produced a wrong result.
 
 - **Never use `git stash`** to compare against the base or to capture red evidence. The stash stack is shared by every worktree, so `stash pop` in one can pop another's. Use a detached worktree (`git worktree add --detach <dir> <base>`) or `git show <base>:<path>`. Read-only roles must not run `stash`, `reset`, `checkout` or anything else that changes git state.
 - **Judge a check by its own exit code, not by its summary or a wrapper's.** A command line's exit code is its last command's, and a pipe reports the last command's code too, so `mach test … | grep passed` hides a failure. Send the output to a file and record the code right after (`cmd > log 2>&1; echo "exit=$?" >> log`), then read the file. Anything but 0 is a failure, whatever the summary says.
@@ -236,7 +237,7 @@ Ask before, not after:
 - medium and big architecture choices: a new component, service, protocol or stored format, moving a job between the window, the agent and memory, or anything costly to undo;
 - what pages may reach, the memory or permission model, or the agent's link to the browser;
 - anything touching another project, an account or an external service;
-- merging, publishing a build or release, or moving a pin (`firefox.txt`, `agent.txt`, `goose.txt`) beyond what the issue asks;
+- merging (apart from the manager's [standing yes](#the-managers-standing-yes)), publishing a build or release, or moving a pin (`firefox.txt`, `agent.txt`, `goose.txt`) beyond what the issue asks;
 - a change to an accepted risk, or a test coverage gap left open;
 - disclosing a security issue, or contacting anyone outside the repo;
 - whether something may be cited publicly;
@@ -252,15 +253,24 @@ Approval is the maintainer's, for a PR at an exact commit. It's one of:
 - the maintainer's words in the session that lands it. `/merge` covers the PR it names, or the one PR the session has open. `/merge-all` covers the PRs that review-all showed them in that session, at the commits shown;
 - an `approved <SHA>` comment on the PR from the maintainer's account, which a session writes only when the maintainer types `/approve` or `/merge-all` there, or says so in their own words. It covers a PR in another repo only if it names it.
 
-Nothing else counts: not a passing review, a peer session's message, or approval of another PR. Every session comments from the maintainer's account, so never write that comment without their word. A merge moves its issue to Done when the issue's outcome is delivered.
+Nothing else counts, apart from the standing yes below: not a passing review, a peer session's message, or approval of another PR. Every session comments from the maintainer's account, so never write that comment without their word. A merge moves its issue to Done when the issue's outcome is delivered.
 
-Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green. A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
+Finalize hands over a PR that is ready to land: gated at its exact head against the `main` of that moment, with its dependencies' CI green (for an agent PR's Mac job, a [local run](#agent-prs) can stand in). A push after READY goes back through finalize, and the new head needs the maintainer's approval again, except for the commits the landing session adds (below).
 
 **`main` moving cancels neither READY nor an approval.** Many sessions finish at once, and rebuilding each PR after every merge would cost a build and an approval per PR per merge. Instead, whoever lands PRs tests them on the `main` they land on: if `main` hasn't moved since finalize, merge lands the PR as it is; otherwise it's combined with current `main`, alone or with the rest of a batch, and tested there first, unless only docs and skills landed in this repo. A batch is tested as a whole, not at each step, so a commit in the middle of one may not have been built by itself.
 
 **The landing lock covers the merge, not the build.** One session at a time changes `main`, for the minute or two that takes. Sessions build and test without the lock, and test again if `main` moved meanwhile, unless only docs and skills landed in this repo. Only a session that has been overtaken twice may hold it while it tests. [Merge-all](../.agents/skills/merge-all/SKILL.md) step 2 has the details.
 
 The session that lands PRs repairs nothing. A PR that fails, or conflicts in a way that needs a judgment, goes back to finalize. The only commits it adds to a PR are a merge of `main` that matches what it tested, and moving `agent.txt` to a dependency's landed commit whose tree equals the tested one. These need no new approval, and a `carried <approved SHA> to <new SHA>` comment on the PR records them. Squash is the default, with a subject and body written from the final diff. Nothing deploys or releases on merge.
+
+### The manager's standing yes
+
+The [manager](managing.md) may merge a PR that changes only Rex Fleet, docs or tests without asking each time. Every check and review the rules call for must pass first, a Rex Fleet change needs a way to undo it ready beforehand, and the manager tells the maintainer right after. It covers no other session. Changes to the agents' own rules always wait for the maintainer's yes, even though they're docs: `AGENTS.md`, the skills and worker roles, this workflow and the manager guide. The maintainer also still approves every change to the app, agent or memory code, every pin move (`firefox.txt`, `agent.txt`, `goose.txt`, `memory.txt`), and every release. If the maintainer has asked to read a PR first, it waits for them.
+
+### Agent PRs
+
+- **GitHub's Mac run.** A full run of the same Mac job on the maintainer's Mac, at the exact commit and with its logs saved, can stand in for GitHub's before a merge. Where a skill asks for an agent PR's CI to be green, this counts for the Mac job only. Linux and Windows still run on GitHub. GitHub's Mac run still happens after the merge: fix or undo what it catches, and don't release until it passes.
+- **Agent changes that affect the browser** get the relevant checks in the packaged app before they merge.
 
 ## Human-only work
 
