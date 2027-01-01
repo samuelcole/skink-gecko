@@ -64,7 +64,7 @@ try {
   # Signing in once makes the profile folder.
   Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', 'exit' -Wait @person
   $own = Join-Path (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*skinkperson*' }).LocalPath 'AppData\Local\Programs\Skink'
-  $p = Start-Process $installer -PassThru @person -ArgumentList '/S', "`"/InstallDirectoryPath=$own`""
+  $p = Start-Process $installer -PassThru @person -ArgumentList '/S', "/InstallDirectoryPath=`"$own`"" # Mozilla's installer skips an option that is quoted whole.
   if (-not $p.WaitForExit(300000)) { throw 'The install did not finish within five minutes' }
   Check 'installed for one person' (Test-Path "$own\skink.exe")
   $before = Files $own
@@ -75,6 +75,6 @@ try {
 } finally {
   if ($own) { Close $own; Remove-Item $own -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-LocalUser skinkperson
-  Remove-Item $installer
+  Remove-Item $installer -ErrorAction SilentlyContinue # An installer that hangs still holds it. Don't hide why.
 }
 if ($failed) { throw "$($failed.Count) failed" }
