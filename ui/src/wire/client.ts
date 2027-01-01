@@ -468,6 +468,7 @@ export class SkinkWireClient {
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
+    activeModel: (): Promise<{ provider: string; model: string } | null> => this.request("chatModel", null, true),
     answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
       this.request("answerChoices", provider, ...(stop === undefined ? [] : [stop])),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
