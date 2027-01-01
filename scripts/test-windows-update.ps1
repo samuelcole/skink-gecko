@@ -196,17 +196,18 @@ Test 'an update killed partway finishes at the next sign-in' {
   Check 'the retry is gone' (-not (Retry))
 }
 
-foreach ($name in 'trash', 'old') {
-Test "a link in place of .$name is refused, and nothing behind it is deleted" {
+foreach ($beside in 'trash', 'old') {
+Test "a link in place of .$beside is refused, and nothing behind it is deleted" {
   OldApp $app
   Remove-Item "$work\elsewhere" -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory "$work\elsewhere" | Out-Null
   Set-Content "$work\elsewhere\mine.txt" 'mine'
-  New-Item -ItemType Junction -Path "$app.$name" -Target "$work\elsewhere" | Out-Null
+  New-Item -ItemType Junction -Path "$app.$beside" -Target "$work\elsewhere" | Out-Null
+  Check 'the link is in place' (Test-Path "$app.$beside\mine.txt")
   Finish (Update $app)
   Check 'the file behind the link is still there' (Test-Path "$work\elsewhere\mine.txt")
   Check 'the old version is complete' (Is $app 'old')
-  [IO.Directory]::Delete("$app.$name") # Only the link.
+  [IO.Directory]::Delete("$app.$beside") # Only the link.
 }
 }
 
