@@ -4,7 +4,7 @@ Skink's own browser window, built from Firefox's source.
 
 This repo holds only Skink's changes. A build fetches a pinned Firefox release, adds Skink's files and a small patch, and builds the result.
 
-Skink turns off Firefox feature rollouts, studies and Firefox Labs. Feature changes come with Skink updates, not Mozilla experiments. Firefox's Remote Settings service still updates certificate revocations, the add-on blocklist, tracking protection lists and fixes for sites.
+Skink turns off Firefox feature rollouts, studies and Firefox Labs. Feature changes come with Skink updates, not Mozilla experiments. This does not turn off Firefox’s Remote Settings service.
 
 ## Using it
 

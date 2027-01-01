@@ -91,7 +91,7 @@ diff --git a/browser/base/content/nonbrowser-mac.js b/browser/base/content/nonbr
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
-@@ -409,6 +409,47 @@
+@@ -409,6 +409,53 @@
    });
  }
 
@@ -113,6 +113,12 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +    win.focus();
 +    return win;
 +  }
++  // Normandy waits for tabbed session restore. Skink has no tabbed session,
++  // so start Nimbus now to remove enrollments left by earlier builds.
++  const { ExperimentAPI } = ChromeUtils.importESModule(
++    "resource://nimbus/ExperimentAPI.sys.mjs"
++  );
++  ExperimentAPI.init().catch(console.error);
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
@@ -139,7 +145,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
  function openPreferences(cmdLine) {
    openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:preferences");
  }
-@@ -580,6 +621,21 @@
+@@ -580,6 +627,21 @@
        }
      } catch (e) {
        console.error(e);
@@ -161,7 +167,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1859,32 @@
+@@ -1803,6 +1865,32 @@
        }
      }
 

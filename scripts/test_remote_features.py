@@ -79,10 +79,16 @@ def browser(root, app, *, offline=True):
 
 
 STATE = r"""
-const [slug, seed, done] = arguments;
+const [slug, seed, prepare, done] = arguments;
 (async () => {
   const { ExperimentAPI: api } = ChromeUtils.importESModule("resource://nimbus/ExperimentAPI.sys.mjs");
-  await api.init();
+  if (prepare) {
+    // Only the pre-change control may start Nimbus explicitly. The candidate
+    // must restore and clean up enrollments as part of normal startup.
+    await api.init();
+  } else {
+    await api.manager.store.ready();
+  }
   const loader = api._rsLoader;
   let fetched = null;
   let recipeResult = null;
@@ -121,7 +127,7 @@ const [slug, seed, done] = arguments;
     }
   }
   done({
-    active: api.manager.store.get(slug)?.active ?? false,
+    active: api.manager.store.get(slug)?.active ?? null,
     fetched, recipeResult, loader: loader._enabled,
     normandy: Services.prefs.getBoolPref("app.normandy.enabled"),
     systemAddonUpdates: Services.prefs.getBoolPref("extensions.systemAddon.update.enabled"),
@@ -138,8 +144,8 @@ const [slug, seed, done] = arguments;
 """
 
 
-def state(m, slug, seed=False):
-    value = m.execute_async_script(STATE, script_args=[slug, seed])
+def state(m, slug, *, seed=False, prepare=False):
+    value = m.execute_async_script(STATE, script_args=[slug, seed, prepare], script_timeout=15000)
     print(slug, value, flush=True)
     assert "error" not in value, value
     return value
@@ -169,8 +175,8 @@ const done = arguments[0];
     RemoteSettings("webcompat-interventions")];
   done(await Promise.all(clients.map(async client => {
     try {
-      // Fetch from the real service in this isolated profile; no fixtures or
-      // server/signature overrides for these collections.
+      // This is an explicit transport check, not a claim that Skink starts
+      // these consumers on its own. There are no fixtures or signature overrides.
       await client.db.clear();
       await client.sync({loadDump: false});
       return [client.identifier, await client.db.getLastModified()];
@@ -198,14 +204,19 @@ def main():
                 old_app = Path(old_path) / app.name
                 subprocess.run(["ditto", args.upgrade_from, old_app], check=True)
                 with browser(root, old_app) as m:
-                    result = state(m, slug, seed=True)
+                    result = state(m, slug, seed=True, prepare=True)
                     assert result["active"] and result["value"] == slug, result
         subprocess.run(["ditto", args.app, app], check=True)
         with browser(root, app, offline=not args.live_security_check) as m:
             if args.upgrade_from:
                 prior = state(m, slug)
-                assert not prior["active"] and prior["value"] == "default", prior
-            result = state(m, slug + ("-new" if args.upgrade_from else ""), seed=True)
+                deadline = time.monotonic() + 10
+                while prior["active"] is not False or prior["value"] != "default":
+                    assert time.monotonic() < deadline, prior
+                    time.sleep(0.2)
+                    prior = state(m, slug)
+            result = state(m, slug + ("-new" if args.upgrade_from else ""),
+                           seed=True, prepare=args.expect_rollout)
             if args.expect_rollout:
                 assert result["active"] and result["value"] == slug, result
             else:

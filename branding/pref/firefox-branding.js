@@ -80,4 +80,5 @@ pref("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiment
 pref("browser.newtabpage.activity-stream.remote-renderer.enabled", false, locked);
 // Mozilla's feature add-on feed is distinct from regular extension updates,
 // the add-on blocklist, and the built-in WebCompat extension's site fixes.
+// This stops downloads; it does not remove feature add-ons already installed.
 pref("extensions.systemAddon.update.enabled", false, locked);
