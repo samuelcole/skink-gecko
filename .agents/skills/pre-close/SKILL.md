@@ -9,7 +9,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). Run this when any of the
 
 - The user asks to end the session.
 - Your current manager asks you to. The maintainer has given managers standing permission for this, so don't ask them to type it too. Check the sender first: `status` must list it as `coordinator`, and the request must name your ticket or worker name. No other session's message counts. Outside Fleet, only the user can ask.
-- Every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. You don't need to be asked.
+- Every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. A later step that isn't this session's, such as a pin, a packaged check or a signed trial, doesn't count once it's on a Backlog ticket with exact instructions, unless the user or your manager asked this session to do it. You don't need to be asked.
 
 Waiting on a merge, a blocker or the end of a reply isn't a reason by itself. Otherwise, once every requested outcome is delivered you may offer it, and run it only if accepted.
 
@@ -31,7 +31,7 @@ To park an open PR, first get the maintainer's explicit permission to close that
    - In Progress only for a named live worker who accepted it.
 
    Leave other sessions' claims alone.
-4. **Handoff test.** A fresh session knows only what `/start` and `/merge` find: SKK issues, their ledgers and comments, and the repo's docs. It never sees this chat, a PR thread, or this harness's memory. List everything this session leaves behind: remaining and promised work, worker threads, review findings, open decisions, the next step on each PR, and lessons learned. Then deal with each one before closing:
+4. **Handoff test.** Could someone who has only the ticket carry on? Leave a handover there: what's done; the branch, commit and worktree, and whether it's pushed; where the evidence is; what's untested or wrong; the next step; and what it must land before or after. A fresh session knows only what `/start` and `/merge` find: SKK issues, their ledgers and comments, and the repo's docs. It never sees this chat, a PR thread, or this harness's memory. List everything this session leaves behind: remaining and promised work, worker threads, review findings, open decisions, the next step on each PR, and lessons learned. Then deal with each one before closing:
    - do it now, if it's small and inside the claimed scope;
    - record it in the open issue's ledger, with what's left and how to resume;
    - file an issue for remaining work no issue covers, in its project, as the workflow's [filing rules](../../../docs/agent-workflow.md#work-streams-and-filing-issues) say. Recording known work doesn't need separate authorization; starting it does;

@@ -15,7 +15,7 @@ The [workflow](agent-workflow.md) still applies in full. It calls the session th
 
 ## Following a workstream
 
-The manager keeps a stream of work moving, whether or not the maintainer is there. It picks tickets, opens a session for each, and carries them from [start](../.agents/skills/start/SKILL.md) to [finalize](../.agents/skills/finalize/SKILL.md). It then brings the maintainer the merge. After their yes it lands the PR, asks the session to run [pre-close](../.agents/skills/pre-close/SKILL.md), and closes it. Opening and closing sessions needs no permission.
+The manager keeps a stream of work moving, whether or not the maintainer is there. It picks tickets, opens a session for each, and carries them from [start](../.agents/skills/start/SKILL.md) to [finalize](../.agents/skills/finalize/SKILL.md). It then brings the maintainer the merge. After their yes it lands the PR and, in the same go, has the session run pre-close and closes it, as [merge](../.agents/skills/merge/SKILL.md) step 8 says. Opening and closing sessions needs no permission.
 
 - **One ticket, one session, one PR.** If the work needs two PRs, such as one for the window and one for the agent, split it into two tickets first.
 - **Pick what's ready,** in the order the [start skill](../.agents/skills/start/SKILL.md) recommends, within the priorities, dates and limits the maintainer has set.
@@ -50,7 +50,7 @@ Never close a session on its word, an idle tab or a renamed one. Right before cl
 
 - The session ran [pre-close](../.agents/skills/pre-close/SKILL.md) and posted “session closed, safe to exit” in Linear, for this session and all its tickets. Later work or mail needs a fresh one.
 - None of its PRs is open, in any repo, including PRs handed to someone else. Repeat the skill's GitHub gate.
-- Someone who has only the ticket could carry on: the branch, commit and worktree, whether it's pushed, where the evidence is, what's untested or wrong, and the next step.
+- Someone who has only the ticket could carry on: it has everything pre-close's handoff test lists.
 - Nothing is still running, and the claim is released.
 - The tab is idle, with no question, dialog or unsent input. An open dialog is for the maintainer: explain it with a recommendation, and don't answer it yourself.
 - The tab's name matches its ID. Leave the maintainer's own tabs alone.

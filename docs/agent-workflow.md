@@ -2,7 +2,9 @@
 
 Skink Gecko is Skink's own browser window, built from Firefox's source in the public repo `samuelcole/skink-gecko`. This workflow is for building it. `AGENTS.md` has the build, the PR gates and Gecko's pitfalls, and [testing](testing.md) has the traps in checks; this document has the process around them.
 
-**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge, apart from the manager's [standing yes](#the-managers-standing-yes) for docs and tests. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
+**start → orchestrate → finalize → maintainer-approved merge.** These are procedures, not agents. They work in one terminal or with parallel workers. Finalize stops at a PR, and only the maintainer authorizes a merge, apart from the manager's [standing yes](#the-managers-standing-yes) for docs and tests. **release** ships what has merged, when the maintainer asks for a build. **pre-close** is cleanup at the end of a session, and a merge leads straight to it. Follow the skill's permission rules. Keep the session open until none of its PRs are open and pre-close succeeds, even after approval or reassignment.
+
+A session resolves one ticket, then closes. Record decisions, reasons and next steps as you go, on the ticket, in the PR or in the docs, so that closing costs nothing. If you find new work, file a ticket for a new session. Don't take it on yourself. Fixes that [Leave it better](#leave-it-better-than-you-found-it) allows still belong in your change. This is for sessions that own a ticket. The [manager](managing.md) and a standing reviewer stay open longer, and write their decisions onto tickets too.
 
 | Skill | Outcome |
 | --- | --- |
@@ -12,7 +14,7 @@ Skink Gecko is Skink's own browser window, built from Firefox's source in the pu
 | [finalize](../.agents/skills/finalize/SKILL.md) | A reviewed, verified change with evidence at its exact head, and a PR waiting for the maintainer |
 | [approve](../.agents/skills/approve/SKILL.md) | The maintainer's approval of one PR recorded at its exact commit, for a later merge-all |
 | [review-all](../.agents/skills/review-all/SKILL.md) | Every finalized open PR shown to the maintainer in one list |
-| [merge](../.agents/skills/merge/SKILL.md) | The approved PR landed on `main`, reconciled, and the root checkout brought up to date |
+| [merge](../.agents/skills/merge/SKILL.md) | The approved PR landed on `main`, reconciled, the root checkout brought up to date, and its session closed or the reason given |
 | [merge-all](../.agents/skills/merge-all/SKILL.md) | Every approved or just-shown PR tested together once and landed, with any that fail handed back |
 | [release](../.agents/skills/release/SKILL.md) | A signed, tested build published with release notes, once the maintainer says so |
 | [pre-close](../.agents/skills/pre-close/SKILL.md) | Work preserved, everything left recorded where `/start` finds it, unmerged work merged or explicitly parked by the maintainer, claims released, owned resources stopped |
