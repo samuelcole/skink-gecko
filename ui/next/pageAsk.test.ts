@@ -35,6 +35,18 @@ test("one step is a sentence that names the site", () => {
   assert.equal(text(sentence(read(step({ do: "press", key: "ArrowDown" }, { name: "Size" })))), "Skink wants to press the down arrow in “Size” under “Width” on fellside.example.");
 });
 
+test("a confirmed repeat is named in a question or in its own row of a list", () => {
+  const page = { name: "Remove", alike: 2, nth: 1, near: "Blue tent" };
+  const repeat = step({ repeat: true }, page);
+  const other = step({}, { ...page, nth: 2, near: "Red tent" });
+  assert.equal(text(sentence(read(repeat))), "Skink already pressed “Remove” for “Blue tent”. Press it again?");
+  const [first, second] = read(repeat, other).steps;
+  assert.equal(text(listed(first).what), "Press “Remove” for “Blue tent” again. Skink already pressed it.");
+  assert.equal(text(listed(second).what), "Click “Remove” next to “Red tent”");
+  assert.match(text(sentence(read(step({ repeat: "true" }, page)))), /^Skink wants to press/);
+  assert.match(text(sentence(read(step({ repeat: true, do: "type", text: "Blue" }, { role: "textbox" })))), /^Skink wants to type/);
+});
+
 test("nothing is said about what it's under when the page has no word for it", () => {
   assert.equal(text(sentence(read(step({}, { under: "" })))), "Skink wants to press “Wide” on fellside.example.");
   const { where } = listed(read(step({ do: "press", key: "Enter" }, { name: "Search", under: "" })).steps[0]);

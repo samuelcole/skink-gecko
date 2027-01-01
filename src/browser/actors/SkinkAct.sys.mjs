@@ -218,12 +218,95 @@ export function beside(el, hidden) {
   return words;
 }
 
+// A unique name isn't enough when a page swaps in the next item without
+// changing the heading. This identity stays in the browser. It is separate
+// from beside(), whose short text excerpt is for the model.
+export function completePressContext(el, name, hidden, cache) {
+  let section = el;
+  while (section && !section.matches("body,main,[role=main]")) section = section.parentElement;
+  if (!section) return "";
+  const read = () => {
+    const limit = 400;
+    const elements = section.querySelectorAll("*");
+    if (elements.length >= 500) return null; // including the section itself
+    const view = section.ownerDocument?.defaultView;
+    if (!view) return null;
+    const words = clean(section.innerText);
+    const usable = text => typeof text === "string" && text.length < limit && !conceal(text, hidden, hidden.all).includes("[private]");
+    if (!usable(words)) return null;
+    // Chrome's list includes closed author roots as well as Firefox's own
+    // widget roots. The form controls' values are read from their hosts below.
+    const roots = section.ownerDocument?.getConnectedShadowRoots?.() ?? [];
+    if (section.getRootNode?.()?.host ||
+        roots.some(root => section.contains(root.host) && root.isUAWidget?.() !== true)) return null;
+    const parts = [], svgs = [];
+    const unsupported = new Set(["canvas", "video", "frame", "iframe", "object", "embed", "audio", "math"]);
+    const field = new Set(["input", "select", "textarea"]);
+    const hasPicture = (node, pseudo) => {
+      const style = view.getComputedStyle(node, pseudo);
+      return [style.backgroundImage, style.maskImage, style.borderImageSource, style.listStyleImage]
+        .some(image => image && image !== "none") || /\burl\s*\(/i.test(style.content);
+    };
+    let size = words.length;
+    for (const node of [section, ...elements]) {
+      const { localName: tag, type } = node;
+      if (unsupported.has(tag) || secretField(node)) return null;
+      if (tag === "svg") svgs.push(node);
+      if (inView(node) && [null, "::before", "::after"].some(pseudo => hasPicture(node, pseudo))) return null;
+      if (tag !== "img" && !field.has(tag)) continue;
+      let part;
+      if (tag === "img" || (tag === "input" && type === "image")) {
+        if (!inView(node)) continue;
+        const src = node.currentSrc || node.src;
+        if (!src || !usable(src) || !usable(node.alt)) return null;
+        part = ["image", src, node.alt];
+      } else {
+        if (type === "hidden" || type === "button" || type === "submit" || type === "reset") continue;
+        // File names don't identify the contents and can be private.
+        if (type === "file") return null;
+        const values = tag === "select" && node.multiple ? [...node.selectedOptions].map(option => option.value) : [node.value];
+        if (values.some(value => !usable(value) || cardNumber(value))) return null;
+        part = [tag, type ?? "", ...values];
+        if (type === "checkbox" || type === "radio") part.push(node.checked);
+      }
+      size += JSON.stringify(part).length;
+      if (size >= limit) return null;
+      parts.push(part);
+    }
+    const key = JSON.stringify([words, parts]);
+    return key.length < limit ? { words, extra: parts.length > 0, svgs, key } : null;
+  };
+  if (!cache.has(section)) cache.set(section, read());
+  const result = cache.get(section);
+  // The cache belongs to the section; the icon exception belongs only to the
+  // button being checked, not to any other button in that section.
+  if (!result || result.svgs.some(svg => !el.contains(svg)) ||
+      (!result.extra && (!result.words || sameWords(result.words, name)))) return "";
+  return result.key;
+}
+
+// Only the opaque keys leave browser chrome, not the address or context.
+export function pressKey(keys, identity, mint) {
+  const key = keys.get(identity) ?? mint();
+  keys.delete(identity);
+  if (keys.size >= 32) keys.delete(keys.keys().next().value);
+  keys.set(identity, key);
+  return key;
+}
+
+export function pressPage(keys, shown, now, mint) {
+  if (!keys || !now || shown.global !== now.global || shown.uri.spec.length > 2048 || !now.uri.equals(shown.uri)) return undefined;
+  return pressKey(keys, `${shown.global.documentPrincipal.origin}\n${shown.uri.spec}`, mint);
+}
+
 /** What each of these is now. null for any that can't be used. Changes nothing. */
 export async function targets(document, els) {
   const service = await tree(els);
   const hidden = privateFields(document);
-  const now = els.map(el => describe(el, service, hidden));
-  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)) };
+  const now = els.map(el => describe(el, service, hidden)), cache = new Map();
+  return { targets: now, holds: els.map((el, i) => holds(el, now[i]?.name, hidden)), empty: els.map(el => emptyBeside(el, hidden)), around: els.map(el => beside(el, hidden)),
+    pressContexts: els.map((el, i) => now[i]?.role === "button" && now[i]?.alike === 1 && now[i]?.name
+      ? completePressContext(el, now[i].name, hidden, cache) : "") };
 }
 
 /** Every fact, and nothing missing: an odd answer never counts as the same. */
@@ -371,11 +454,9 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
   if (stopped()) return no("failed");
   if (hidden()) return no("hidden");
   if (taken()) return no("page_in_use");
-  const check = () => {
-    const now = describe(el, service);
-    return same(now, expect) ? refusal(step, now, approved) : "changed";
-  };
-  const refused = check();
+  const hiddenFields = privateFields(doc);
+  const now = describe(el, service, hiddenFields);
+  const refused = same(now, expect) ? refusal(step, now, approved) : "changed";
   if (refused) return no(refused);
   const target = used(el);
   if (target.matches(":disabled") || target.closest("[inert],[aria-disabled=true i]")) return no("disabled");
@@ -395,8 +476,11 @@ export async function act(el, step, { expect, approved, taken, acting, stopped =
   acting(true);
   try {
     if (step.do === "click") {
+      const pressAddress = doc.documentURI;
+      const pressContext = now.role === "button" && now.alike === 1 && now.name
+        ? completePressContext(el, now.name, hiddenFields, new Map()) : "";
       for (const type of ["mousemove", "mousedown", "mouseup"]) win.synthesizeMouseEvent(type, x, y, { button: 0, clickCount: 1 });
-      return { ok: true };
+      return { ok: true, pressAddress, pressContext };
     }
     // Nothing here takes the focus, in the page or the app: the person may be
     // typing somewhere else, and none of it may land in a page.

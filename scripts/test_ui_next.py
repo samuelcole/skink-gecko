@@ -17980,8 +17980,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
             const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
             window.held = [];
+            window.sawBellFieldIdentity = false;
             ChatGPT.fetch = (url, options) => {
                 const input = String(url).endsWith("/responses") ? JSON.parse(options.body).input : [];
+                window.sawBellFieldIdentity ||= JSON.stringify(input).includes("high-tone-id");
                 const words = JSON.stringify(input.at(-1) ?? "");
                 const turn = input.slice(input.findLastIndex(item => item.role === "user"));
                 const page = /Open (\\S+) and ring it/.exec(JSON.stringify(turn[0] ?? ""))?.[1];
@@ -18651,7 +18653,13 @@ sys.exit(proc.wait())
         """A task pressed something on a page, as the person allowed, and then
         didn't finish. Try again doesn't press it a second time by itself."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "bell.html").write_text("<!doctype html><title>Bell</title><h1>Bell</h1><button onclick=\"fetch('/rung')\">Ring the bell</button>")
+        (folder / "bell.html").write_text(
+            '<!doctype html><title>Bell</title><h1>Bell</h1>'
+            '<label>Name <input></label>'
+            '<label>Sound <select><option value="high-tone-id">High</option>'
+            '<option value="low-tone-id">Low</option></select></label>'
+            '<button onclick="fetch(\'/rung\')">Ring the bell</button>'
+        )
         base = self.pages_server(folder, "bells.example.com")
         rung = lambda: len([path for path in self.requests if path.endswith("/rung")])
         asks = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
@@ -18660,7 +18668,7 @@ sys.exit(proc.wait())
         self.assertEqual(rung(), 0)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: rung() == 1 and self.held(m, "function_call_output"), "the press, and ChatGPT to go on", timeout=30)
-        # What cut it off in release 5. Now it takes a failure at ChatGPT.
+        # The gateway fails after the page has already taken the press.
         self.memory_ready(m)
         time.sleep(1)
         if not self.held(m, "function_call_output")[0]["aborted"]:
@@ -18673,8 +18681,40 @@ sys.exit(proc.wait())
         self.screenshot(m, f"{self._testMethodName}-asks")
         time.sleep(3)
         self.assertEqual((rung(), asks()), (1, True), "it pressed again without asking")
+        question = m.execute_script("return document.querySelector('[data-testid=page-question]')?.innerText")
+        self.assertIn("Skink already pressed “Ring the bell”", question)
+        self.assertIn("Press it again?", question)
+        outputs = len(self.held(m, "function_call_output"))
         self.real_click(m, "[data-testid=permission-allow]")
-        self.wait(lambda: rung() == 2, "the press they allowed", timeout=30)
+        self.wait(lambda: rung() == 2 and len(self.held(m, "function_call_output")) > outputs,
+                  "the press they allowed and its tool result", timeout=30)
+        self.assertFalse(m.execute_script("return window.sawBellFieldIdentity"))
+
+        # A closed author root in the same document must still defeat the
+        # repeat identity, even though the field widgets did not.
+        control = m.execute_async_script(r"""
+            const done = arguments[0];
+            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            const actor = global.getActor("SkinkPage");
+            (async () => {
+                const { outline } = await actor.sendQuery("Skink:Outline", {});
+                const ref = outline.match(/"Ring the bell".*\[ref=(e\d+)\]/)[1];
+                const context = async () => (await actor.sendQuery("Skink:ActTargets", [ref])).pressContexts[0];
+                const before = await context();
+                const roots = await global.getActor("MarionetteCommands").executeScript(`
+                    const host = document.body.appendChild(document.createElement("div"));
+                    host.attachShadow({mode: "closed"}).textContent = "Another order";
+                    return document.getConnectedShadowRoots().map(root => [root.host.localName, root.mode, root.isUAWidget()]);
+                `, [], {sandboxName: "system", newSandbox: true, timeout: 5000});
+                return {before: Boolean(before), after: Boolean(await context()), roots};
+            })().then(done, error => done({error: String(error)}));
+        """)
+        self.assertNotIn("error", control)
+        self.assertTrue(control["before"], control)
+        self.assertFalse(control["after"], control)
+        self.assertIn(["input", "closed", True], control["roots"])
+        self.assertIn(["select", "closed", True], control["roots"])
+        self.assertIn(["div", "closed", False], control["roots"])
 
     def chatgpt_failure(self, failure, message, action):
         m = self.run_app(ui_next=True)
