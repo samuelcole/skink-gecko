@@ -85,7 +85,8 @@ const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") |
 // sees what's written, so that comes first when the label differs: one with the
 // same words in it can still say the opposite, "Pay" and "Don't pay". What a
 // field is called does no harm, so there the label only has to have the words.
-const sameWords = (a, b) => a.replace(/\s/g, "").toLowerCase() === b.replace(/\s/g, "").toLowerCase();
+const comparedWords = text => text.replace(/\s+/g, " ").trim().toLowerCase();
+const sameWords = (a, b) => comparedWords(a) === comparedWords(b);
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
   const written = ["submit", "button", "reset", "image"].includes(el.type), pressed = !field || written || ["checkbox", "radio"].includes(el.type);

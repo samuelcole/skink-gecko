@@ -10811,6 +10811,28 @@ class UINext(unittest.TestCase):
                     self.real_click(m, "[data-testid=permission-deny]")
                     self.wait(lambda: idle() and not question(), "the question to go", timeout=30)
 
+    def test_button_names_keep_word_boundaries(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "labels.html").write_text(
+            '<!doctype html><title>Labels</title>'
+            '<button aria-label="Shelf AB">Shelf A B</button>'
+            '<button aria-label="Garden A B">GARDEN<br>A B</button>')
+        url = self.pages_server(folder) + "/labels.html"
+        m = self.run_app(ui_next=True, url=url, extra_prefs=self.NO_DOWNLOADS)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "Labels", "the labels page")
+        names = m.execute_async_script(r"""
+            const done = arguments[0];
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            (async () => {
+                const {outline} = await actor.sendQuery("Skink:Outline", {});
+                const refs = [...outline.matchAll(/button "(?:Shelf AB|Garden A B)".*\[ref=(e\d+)\]/g)].map(match => match[1]);
+                const {targets} = await actor.sendQuery("Skink:ActTargets", refs);
+                return targets.map(target => target?.name);
+            })().then(done, error => done(String(error)));
+        """)
+        self.screenshot(m, self._testMethodName)
+        self.assertEqual(names, ["Shelf A B (Shelf AB)", "Garden A B"])
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):
         """A yes is for the button that was shown. One that has changed since,

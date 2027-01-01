@@ -99,6 +99,8 @@ test("the question says what a button shows, when its label says something else"
   };
   assert.equal(named("Show details", "Buy for $40"), "Buy for $40 (Show details)");
   assert.equal(named("Next", "Next"), "Next");
+  assert.equal(named("Shelf A B", "SHELF\n\tA B"), "Shelf A B", "case and layout alone don't give a second name");
+  assert.equal(named("Shelf AB", "Shelf A B"), "Shelf A B (Shelf AB)", "different word boundaries give different names");
   assert.equal(named("Close dialog", "\u00d7"), "Close dialog", "a sign isn't words");
   assert.ok(named("Show details ".repeat(60), "Buy for $40").startsWith("Buy for $40 ("), "a long label can't push it out");
   assert.equal(named("Add Moss and Stone to your list", "Add"), "Add (Add Moss and Stone to your list)");
