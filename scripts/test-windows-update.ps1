@@ -139,7 +139,7 @@ Test 'the installer names Skink and its build' {
 
 Test 'installing by hand works' {
   OldApp $app
-  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "`"/InstallDirectoryPath=$app`"")
+  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "/InstallDirectoryPath=`"$app`"")
   Check 'the new version is complete' (Is $app 'new')
   Copy-Item "$app\uninstall\helper.exe" "$work\helper.exe"
 }
@@ -255,7 +255,7 @@ function SignIn($Command) {
 
 Test 'installing by hand ends an interrupted update' {
   $retry = Interrupt
-  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "`"/InstallDirectoryPath=$app`"")
+  Finish (Start-Process "$work\setup\setup.exe" -PassThru -ArgumentList '/S', "/InstallDirectoryPath=`"$app`"")
   Check 'the version installed by hand is complete' (Test-Path "$app\last.txt")
   Check 'nothing is left beside it' (Clean $app)
   Check 'the retry is gone' (-not (Retry))
