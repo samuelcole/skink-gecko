@@ -612,3 +612,14 @@ index b3ceb31..d259799 100644
      def moz_gpu_process_bundle_id(app_displayname, gpu_process_name, distribution_id):
          if not app_displayname:
              return
+diff --git a/toolkit/components/nimbus/ExperimentAPI.sys.mjs b/toolkit/components/nimbus/ExperimentAPI.sys.mjs
+--- a/toolkit/components/nimbus/ExperimentAPI.sys.mjs
++++ b/toolkit/components/nimbus/ExperimentAPI.sys.mjs
+@@ -514,3 +514,6 @@
+   get labsEnabled() {
+-    return Services.policies.isAllowed("FirefoxLabs");
++    return (
++      Services.prefs.getBoolPref("skink.nimbus.labs.enabled", true) &&
++      Services.policies.isAllowed("FirefoxLabs")
++    );
+   }

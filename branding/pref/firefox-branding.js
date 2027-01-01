@@ -60,3 +60,24 @@ pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.aboutwelcome.enabled", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
 pref("datareporting.policy.dataSubmissionEnabled", false);
+
+// Ship feature changes in Skink updates, not through Mozilla experiments.
+// Lock these so older profiles and incoming Firefox Sync prefs can't re-enable
+// them. Leave Remote Settings itself and its security/compatibility lists on.
+pref("nimbus.rollouts.enabled", false, locked);
+pref("app.shield.optoutstudies.enabled", false, locked);
+pref("app.normandy.enabled", false, locked);
+// Firefox Labs is a separate Nimbus delivery kind (see ExperimentAPI).
+pref("skink.nimbus.labs.enabled", false, locked);
+pref("services.sync.prefs.sync.nimbus.rollouts.enabled", false, locked);
+pref("services.sync.prefs.sync.app.shield.optoutstudies.enabled", false, locked);
+
+// Disable remote messaging providers and replacement UI code in Firefox's
+// new tab page. The local onboarding provider is unaffected.
+pref("browser.newtabpage.activity-stream.asrouter.providers.message-groups", "{\"id\":\"message-groups\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.asrouter.providers.cfr", "{\"id\":\"cfr\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments", "{\"id\":\"messaging-experiments\",\"enabled\":false}", locked);
+pref("browser.newtabpage.activity-stream.remote-renderer.enabled", false, locked);
+// Mozilla's feature add-on feed is distinct from regular extension updates,
+// the add-on blocklist, and the built-in WebCompat extension's site fixes.
+pref("extensions.systemAddon.update.enabled", false, locked);

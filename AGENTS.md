@@ -67,6 +67,8 @@ Record each command's own exit code, never through a pipe.
 
 ## Pitfalls
 
+- Marionette normally applies Firefox's recommended automation prefs. It turns off health-report upload and system add-on updates and can replace the Remote Settings server. Set `remote.prefs.recommended=false` in the test profile before startup when checking the shipped defaults or live Remote Settings. Block network access explicitly in checks that don't need it.
+
 - To test the camera or microphone **indicator**, set `media.navigator.permission.fake` as well as `media.navigator.streams.fake`. With only the latter, a fake track can be live while `mediaCaptureWindowState` deliberately reports no capture (`MediaManager.cpp`), so Firefox’s indicator stays off too.
 
 - `mach package` can hang on Mozilla's desktop notifier. Stop its `terminal-notifier` process.

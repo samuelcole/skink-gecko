@@ -4,6 +4,8 @@ Skink's own browser window, built from Firefox's source.
 
 This repo holds only Skink's changes. A build fetches a pinned Firefox release, adds Skink's files and a small patch, and builds the result.
 
+Skink turns off Firefox feature rollouts, studies and Firefox Labs. Feature changes come with Skink updates, not Mozilla experiments. Firefox's Remote Settings service still updates certificate revocations, the add-on blocklist, tracking protection lists and fixes for sites.
+
 ## Using it
 
 Skink opens to your to-do list. Type what you want to do and press Enter, or pick one of the suggestions. Shift+Enter starts a task but keeps you on the list. To open a page without asking the AI, type just its web address.
