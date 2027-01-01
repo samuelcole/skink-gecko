@@ -1959,52 +1959,171 @@ class UINext(unittest.TestCase):
         self.answer(m, False)
         self.wait(lambda: self.ui_in_pane(m, tab, 'return document.title') == 'refused', 'location denied')
 
-    def test_video_stays_in_the_page(self):
-        # Run from the Firefox tree with mach python. Its eight-second test
-        # clip needs a shorter minimum than Firefox's usual 45 seconds.
+    def test_video_pops_out_and_stays_with_its_task(self):
         clip = Path('toolkit/components/pictureinpicture/tests/test-video-long.mp4')
-        if not clip.is_file():
-            self.skipTest('needs the Firefox test video; run with scripts/slot.sh tool -- ./mach python')
+        self.assertTrue(clip.is_file(), 'run from the Firefox tree with mach python')
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copyfile(clip, folder / 'clip.mp4')
         (folder / 'index.html').write_text('''<!doctype html>
-            <video controls muted autoplay loop width="480" src="clip.mp4"></video>
-            <script>
-              const video = document.querySelector('video');
-              video.dataset.media = typeof video.requestPictureInPicture;
-            </script>''')
+            <video controls muted autoplay loop width="320" src="clip.mp4"></video>''')
         url = self.pages_server(folder) + '/index.html'
-        m = self.run_app(True, extra_prefs={
-            'media.videocontrols.picture-in-picture.video-toggle.min-video-secs': 5,
-        })
-        self.wait(lambda: m.execute_script('return !!window.skinkPaneHost'), 'pane host')
-        m.execute_script('window.skinkPaneHost.open(arguments[0], {})', script_args=[url])
-        self.wait(lambda: m.execute_script(self.PAGE)['at'] == url, 'video page')
-        tab = str(m.execute_script(self.PAGE)['id'])
-        self.wait(lambda: self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            return v && !v.paused && v.currentTime > 0.5 && v.videoWidth > 0;
-        '''), 'video playing')
+        prefs = {'media.videocontrols.picture-in-picture.video-toggle.min-video-secs': 5}
+        # On the base build this reaches player setup behind the disabled button.
+        if os.environ.get('SKINK_TEST_ENABLE_VIDEO_POP_OUT') == '1':
+            prefs['media.videocontrols.picture-in-picture.enabled'] = True
+        m = self.run_app(True, agent=SCRIPTED_AGENT, extra_prefs=prefs)
+        (self.data_root / 'go').touch()
+        self.wait_agent_ready(m)
+
+        def player(tab, code):
+            return m.execute_script('''
+                const { PictureInPicture: pip } = ChromeUtils.importESModule(
+                    'moz-src:///toolkit/components/pictureinpicture/PictureInPicture.sys.mjs');
+                const b = window.skinkPaneHost.find(arguments[0]);
+                const w = [...Services.wm.getEnumerator('Toolkit:PictureInPicture')]
+                    .find(w => !w.closed && pip.weakWinToBrowser.get(w) === b);
+                if (!w) return null;
+            ''' + code, script_args=[tab])
+
+        def windows():
+            return m.execute_script('''
+                return [...Services.wm.getEnumerator('Toolkit:PictureInPicture')]
+                    .filter(w => !w.closed).length;
+            ''')
+
+        def task(name):
+            at = f'{url}?{name}'
+            self.run_item(m, f'open {at}')
+            self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, name + ' video page')
+            return str(m.execute_script(self.PAGE)['id'])
+
+        def pop(tab, *, check_menu=False):
+            self.ui_in_pane(m, tab, "document.querySelector('video')?.play().catch(() => {});")
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                const v = document.querySelector('video');
+                return v && !v.paused && v.currentTime > 0.5 && v.videoWidth > 0;
+            '''), 'source video playing')
+            self.assertEqual(self.ui_in_pane(m, tab, "return typeof document.querySelector('video').requestPictureInPicture"),
+                             'undefined', 'the site API is still off')
+            m.execute_script('''
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent('mousemove', r.x + 120, r.y + 80, {}, {});
+            ''')
+            def toggle():
+                return self.ui_in_pane(m, tab, '''
+                    const v = document.querySelector('video');
+                    const button = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
+                    // Firefox's slide-out wrapper is wider than its visible button.
+                    const r = button.querySelector('.pip-small').getBoundingClientRect();
+                    return v.matches(':hover') && !button.hidden && r.width && r.height
+                        ? [r.x + r.width / 2, r.y + r.height / 2] : null;
+                ''', sandbox='system')
+            self.wait(toggle, 'Firefox video pop-out control appears')
+            point = toggle()
+            m.execute_script('''
+                const [x, y] = arguments;
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                window.synthesizeMouseEvent('mousemove', r.x + x, r.y + y, {}, {});
+            ''', script_args=point)
+            time.sleep(0.5)  # Let Firefox's hover animation finish before pressing.
+            if check_menu:
+                with self.subTest('the pop-out menu cannot disable the only entry point'):
+                    m.execute_script('''
+                        const [x, y] = arguments;
+                        const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                        window.synthesizeMouseEvent('contextmenu', r.x + x, r.y + y, {button: 2}, {});
+                    ''', script_args=point)
+                    self.wait(lambda: m.execute_script('''
+                        return document.getElementById('pictureInPictureToggleContextMenu').state === 'open';
+                    '''), 'Firefox video pop-out menu')
+                    items = m.execute_script('''
+                        const menu = document.getElementById('pictureInPictureToggleContextMenu');
+                        const ids = [...menu.querySelectorAll('menuitem:not([hidden])')].map(item => item.id);
+                        menu.hidePopup();
+                        return ids;
+                    ''')
+                    self.assertEqual(items, ['context_MovePictureInPictureToggle'])
+            m.execute_script('''
+                const [x, y] = arguments;
+                const r = window.skinkPaneHost.selected().getBoundingClientRect();
+                for (const type of ['mousedown', 'mouseup']) {
+                    window.synthesizeMouseEvent(type, r.x + x, r.y + y, {button: 0, clickCount: 1}, {});
+                }
+            ''', script_args=point)
+            self.wait(lambda: player(tab, "return !!w.document.getElementById('browser').browsingContext;"),
+                      'player tracks the source pane')
+            self.wait(lambda: self.ui_in_pane(m, tab, '''
+                return document.querySelector('video').isCloningElementVisually;
+            ''', sandbox='system'), 'video clones into the player')
+
+        a = task('first')
+        pop(a, check_menu=True)
+        self.assertEqual(windows(), 1)
+        self.screenshot(m, 'video-source-with-pop-out')
+        self.assertTrue(player(a, '''
+            const flags = w.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor)
+                .getInterface(Ci.nsIAppWindow).chromeFlags;
+            return !!(flags & Ci.nsIWebBrowserChrome.CHROME_ALWAYS_ON_TOP);
+        '''), 'Firefox opened an always-on-top window')
+        player(a, "w.document.getElementById('close').click();")
+        self.wait(lambda: windows() == 0, 'close button closes player')
+        self.wait(lambda: self.ui_in_pane(m, a, '''
+            return !document.querySelector('video').isCloningElementVisually;
+        ''', sandbox='system'), 'closing stops the video clone')
+        pop(a)
+        b = task('second')
+        pop(b)
+        self.assertEqual(windows(), 2)
+        self.assertTrue(m.execute_script('return window.skinkPaneHost.find(arguments[0]).docShellIsActive;',
+                                         script_args=[a]), 'the background video source is still active')
+
+        player(a, "w.document.getElementById('unpip').click();")
+        self.wait(lambda: windows() == 1 and str(m.execute_script(self.PAGE)['id']) == a,
+                  'back closes only this player and selects its source page')
+        self.wait(lambda: any(row['open'] and row['name'].endswith('?first') for row in self.rows(m)),
+                  'the corresponding task is selected, not just its pane')
+        self.screenshot(m, 'video-returned-to-source-task')
+        self.assertTrue(player(b, 'return true;'), 'the second player remains')
+
+        pop(a)
+        m.execute_script('window.skinkPaneHost.close(arguments[0]);', script_args=[a])
+        self.wait(lambda: windows() == 1, 'closing the first source page closes only its player')
+        self.assertTrue(player(b, 'return true;'), 'the second player still remains')
         m.execute_script('''
-            const rect = window.skinkPaneHost.selected().getBoundingClientRect();
-            window.synthesizeMouseEvent('mousemove', rect.x + 120, rect.y + 120, {}, {});
+            [...document.querySelectorAll('[data-testid=item]')]
+                .find(row => row.querySelector('[data-testid=item-open]')?.textContent.includes('?second'))
+                .querySelector('[data-testid=item-check]').click();
         ''')
-        self.wait(lambda: self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            return v.matches(':hover') && v.currentTime > 1;
-        '''), 'pointer over the playing video')
-        state = self.ui_in_pane(m, tab, '''
-            const v = document.querySelector('video');
-            const toggle = v.openOrClosedShadowRoot.getElementById('pictureInPictureToggle');
-            return [toggle.hidden, v.dataset.media];
-        ''', sandbox='system')  # Only chrome can inspect Firefox's closed video controls.
-        self.screenshot(m, 'video-in-page')
-        self.assertEqual(state, [True, 'undefined'])
-        # Skink has neither Firefox's video menu nor its key binding. Check
-        # the switch used by nsContextMenu and PictureInPicture.onCommand.
-        self.assertFalse(m.execute_script('''
-            return Services.prefs.getBoolPref('media.videocontrols.picture-in-picture.enabled');
-        '''))
+        self.wait(lambda: windows() == 0, 'completing the second task closes its player')
+
+        with self.subTest('return to a completed task kept behind New task at 390 px'):
+            m.set_window_rect(width=390, height=800)
+            if m.execute_script("return !!document.querySelector('[data-testid=conversation]');"):
+                self.new_task_key(m)
+            self.real_type(m, '[data-testid=add-input]', 'second')
+            self.wait(lambda: m.execute_script(self.FOUND), 'the completed task in search')
+            self.real_click(m, '[data-testid=found] [data-testid=item-open]')
+            self.wait(lambda: m.execute_script('''
+                return document.querySelector('[data-testid=conversation]')?.textContent.includes('?second');
+            '''), 'reading the completed task')
+            at = f'{url}?completed'
+            m.execute_script('window.skinkPaneHost.open(arguments[0], {window: true});', script_args=[at])
+            self.wait(lambda: m.execute_script(self.PAGE)['at'] == at, 'video opened in the completed task')
+            done = str(m.execute_script(self.PAGE)['id'])
+            pop(done)
+            self.new_task_key(m)
+            self.wait(lambda: windows() == 1 and str(m.execute_script(self.PAGE)['id']) != done,
+                      'the list is on show and the completed task’s video is still popped out')
+            player(done, "w.document.getElementById('unpip').click();")
+            self.wait(lambda: windows() == 0, 'the return button closed the player')
+            self.wait(lambda: str(m.execute_script(self.PAGE)['id']) == done,
+                      'return shows the completed task’s original browser')
+            self.wait(lambda: m.execute_script('''
+                const conversation = document.querySelector('[data-testid=conversation][data-bar]');
+                return conversation?.querySelector('h2')?.textContent.endsWith('?second');
+            '''), 'the completed task’s conversation is selected at narrow width')
+            time.sleep(0.4)  # Let the narrow reply finish moving before the screenshot.
+            self.screenshot(m, 'video-returned-to-completed-task-narrow')
 
     def test_pref_on_page_pane_and_overlays_stack_over_it(self):
         """The new shell hosts a web page as a remote pane beside the
@@ -10291,14 +10410,14 @@ class UINext(unittest.TestCase):
                 const next = outline.match(/"Next".*\\[ref=(e\\d+)\\]/);
                 if (!next) throw new Error(`look ${i} has no Next button: ${outline}`);
                 const ref = next[1];
-                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+                const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", {refs: [ref]});
                 const pressed = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
                 ({outline} = await actor.sendQuery("Skink:Outline", {}));
                 seen.push([pressed.ok, new RegExp(`\\\\b${i}\\\\b`).test(outline.replace(/\\[ref=e\\d+\\]/g, ""))]);
               }
               // A frame that goes while the look waits doesn't hold it up.
               const ref = outline.match(/"Shut".*\\[ref=(e\\d+)\\]/)[1];
-              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", [ref]);
+              const {targets: [expect]} = await actor.sendQuery("Skink:ActTargets", {refs: [ref]});
               const before = outline.includes("inner");
               const {ok} = await actor.sendQuery("Skink:ActStep", {step: {ref, do: "click"}, expect, approved: true});
               const began = Date.now();
@@ -10517,7 +10636,7 @@ class UINext(unittest.TestCase):
 
         with self.subTest("the page refuses by itself, whatever the agent sends"):
             mine = ref("Expiry month")
-            expect = page("Skink:ActTargets", [mine])["targets"][0]
+            expect = page("Skink:ActTargets", dict(refs=[mine]))["targets"][0]
             done = page("Skink:ActStep", dict(step=dict(ref=mine, do="press", key="ArrowDown"), expect=expect, approved=True))
             self.assertEqual((done, month("card")), (dict(ok=False, reason="private"), "January"))
 
@@ -10536,6 +10655,212 @@ class UINext(unittest.TestCase):
             down("Delivery month")
             self.assertFalse(asks(), "it asked to change a card field")
             self.assertEqual(month("plain"), "February")
+
+    @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
+    def test_skink_chooses_an_entry_by_its_name(self):
+        """In one step, after a yes that names the entry. A list that changed, or
+        two entries of one name, never lead to a different one, and a card's list
+        is the person's, drawn closed or open."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        options = lambda *names: "".join(f"<option value='{i}'>{name}" for i, name in enumerate(names))
+        lists = {
+            "Country": ("country", "", options("Norway", "Peru", "Portugal", "Spain")),
+            "City": ("city", "", options("Pick one", "Springfield", "Springfield", "Shelbyville")),
+            "Expiry month": ("month", "autocomplete=cc-exp-month", options("January", "February", "March")),
+            "Expiry year": ("year", "autocomplete=cc-exp-year size=4", options("2027", "2028", "2029", "2030")),
+            "Size": ("size", "size=4", options("Small", "Medium", "Large", "Huge")),
+            "Card type": ("type", "autocomplete=cc-type size=4 role=menu", options("Red", "Green", "Blue", "Gold")),
+        }
+        (folder / "form.html").write_text("<!doctype html><meta charset=utf-8><title>Form</title><h1>Form</h1>"
+            + "".join(f"<p><label for={i}>{name}</label> <select id={i} {more}>{inside}</select>" for name, (i, more, inside) in lists.items())
+            + "<p id=host></p><iframe title=Frame srcdoc='<label>Town <select id=town><option>Oslo<option>Lima</select></label>'></iframe>"
+            + "<script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label>Colour <select id=colour><option>Red<option>Blue</select></label>';"
+            + "var told = []; for (const s of document.querySelectorAll('select')) for (const t of ['input', 'change']) s.addEventListener(t, e => told.push(s.id + ' ' + t + ' ' + s.selectedIndex));</script>")
+        base = self.pages_server(folder)
+        m = self.run_app(ui_next=True, scripted_model=True)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        asks = lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')")
+        idle = lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle"
+        turns = lambda: m.execute_script("return document.querySelectorAll('[data-testid=turn-text]').length")
+
+        def page(message, data):
+            return m.execute_async_script("""
+                const [message, data, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data).then(done, e => done(String(e)));
+            """, [message, data])
+
+        def in_page(body):
+            return m.execute_async_script("""
+                const [body, done] = arguments;
+                window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("MarionetteCommands")
+                  .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
+            """, [body])
+
+        chosen = lambda name: in_page(f"const s = document.getElementById('{lists[name][0]}'); return s.selectedOptions[0]?.label ?? 'nothing'")
+
+        def ref(name):
+            # Firefox rebuilds what it tells about the page just after a change.
+            look = lambda: re.search(rf'"{name}".*\[ref=(e\d+)\]', page("Skink:Outline", {})["outline"])
+            found = []
+            self.wait(lambda: found.append(look()) or found[-1], f"{name} in the outline")
+            return found[-1][1]
+
+        def ask_to(name, **step):
+            before = turns()
+            call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(step, ref=ref(name), why="To fill in the form", happens="The entry changes", effect="none")]))
+            self.real_type(m, "[data-testid=composer-input]", "Go on. CALL " + json.dumps([call]) + Keys.ENTER)
+            self.wait(lambda: asks() or (turns() > before and idle()), "the turn to end or ask", timeout=30)
+
+        def allow():
+            self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
+            self.real_click(m, "[data-testid=permission-allow]")
+            self.wait(lambda: not asks() and idle(), "the turn to end", timeout=30)
+
+        said = lambda: m.execute_script("return document.querySelector('[data-testid=turn]:last-child').innerText")
+        prompt = lambda: m.execute_script("return document.querySelector('[data-testid=permission-prompt]').innerText")
+
+        self.run_item(m, "Open it. CALL " + json.dumps([dict(name="pages__webpane_open", arguments=dict(url=base + "/form.html"))]))
+        self.wait(lambda: turns() == 1 and idle(), "the page", timeout=30)
+
+        with self.subTest("the one that was named"):
+            ask_to("Country", do="choose", option="Portugal")
+            self.assertTrue(asks(), said())
+            self.assertIn("Portugal", prompt())
+            self.assertIn("Country", prompt())
+            self.assertEqual(chosen("Country"), "Norway", "it chose before the yes")
+            self.screenshot(m, self._testMethodName + "-asks")
+            allow()
+            self.assertEqual(chosen("Country"), "Portugal")
+            self.assertEqual(in_page("return document.defaultView.wrappedJSObject.told.join()"), "country input 2,country change 2", "the page hears of it once")
+            # The AI on this Mac looks at the page again after it, so the two steps are one line that opens.
+            self.assertIn("Read the page and 1 more step", said())
+            self.assertNotIn("Chose “", said())
+            self.real_click(m, "[data-testid=turn]:last-child [data-testid=steps-toggle]")
+            self.wait(lambda: "Chose “Portugal” in “Country”" in said(), "the step to be named")
+            self.screenshot(m, self._testMethodName + "-chose")
+
+        with self.subTest("the list changes while the question is up"):
+            ask_to("Country", do="choose", option="Spain")
+            self.assertTrue(asks(), said())
+            in_page("const s = document.getElementById('country'); s.insertBefore(s.lastElementChild, s.firstElementChild)")
+            allow()
+            self.assertEqual(chosen("Country"), "Portugal")
+            self.assertIn("The page changed", said())
+
+        with self.subTest("two of one name, or none"):
+            for name, option in (("City", "Springfield"), ("Country", "Atlantis")):
+                before = chosen(name)
+                ask_to(name, do="choose", option=option)
+                self.assertFalse(asks(), option)
+                self.assertEqual(chosen(name), before)
+
+        with self.subTest("a card's list is the person's"):
+            for name, step in (("Expiry month", dict(do="choose", option="March")), ("Expiry year", dict(do="choose", option="2029")),
+                               ("Expiry year", dict(do="click")), ("Card type", dict(do="click"))):
+                before = chosen(name)
+                ask_to(name, **step)
+                self.assertFalse(asks(), (name, step))
+                self.assertEqual(chosen(name), before, (name, step))
+
+        with self.subTest("the page refuses by itself, whatever the agent sends"):
+            for name, step in (("Expiry year", dict(do="click")), ("Card type", dict(do="click")), ("Expiry month", dict(do="choose", option="March"))):
+                before, mine = chosen(name), ref(name)
+                expect = page("Skink:ActTargets", dict(refs=[mine], options=[step.get("option")]))["targets"][0]
+                done = page("Skink:ActStep", dict(step=dict(step, ref=mine), expect=expect, approved=True))
+                self.assertEqual((done.get("ok"), chosen(name)), (False, before), (name, step, done))
+
+        with self.subTest("a list inside a component"):
+            colour = lambda: in_page("return document.getElementById('host').shadowRoot.getElementById('colour').value")
+            ask_to("Colour", do="choose", option="Blue")
+            self.assertTrue(asks(), said())
+            allow()
+            self.assertEqual(colour(), "Blue", said())
+
+        with self.subTest("a list inside a frame has nothing to choose it by"):
+            town = lambda: in_page("return document.querySelector('iframe').contentDocument.getElementById('town').value")
+            line = next(line for line in page("Skink:Outline", {})["outline"].splitlines() if '"Town"' in line)
+            self.assertNotIn("[ref=", line)
+            self.assertEqual(town(), "Oslo")
+
+        with self.subTest("a click on the list names no entry; choosing by name works"):
+            before = chosen("Size")
+            in_page("const s = document.getElementById('size'); s.labels[0].appendChild(s)")
+            ask_to("Size", do="click")
+            self.assertFalse(asks(), said())
+            self.assertEqual(chosen("Size"), before)
+            ask_to("Size", do="choose", option="Large")
+            self.assertTrue(asks(), said())
+            self.assertIn("Large", prompt())
+            self.assertIn("Size", prompt())
+            self.assertNotIn("Small", prompt(), "the wrapping label must not include the entries")
+            self.assertEqual(chosen("Size"), before)
+            allow()
+            self.assertEqual(chosen("Size"), "Large")
+
+        with self.subTest("a wrapping label cannot hide behind an aria-label"):
+            in_page("document.getElementById('size').setAttribute('aria-label', 'Dimensions')")
+            self.wait(lambda: 'listbox "Dimensions"' in page("Skink:Outline", {})["outline"], "the new accessible name")
+            target = page("Skink:ActTargets", dict(refs=[ref("Dimensions")], options=["Small"]))["targets"][0]
+            self.assertNotIn("option", target, "a conflicting label isn't a clear list name")
+
+        with self.subTest("a button in a label cannot disguise a closed list from an arrow"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<label for=country><span role=button tabindex=0 aria-label=Region>Region</span></label>')")
+            self.wait(lambda: 'button "Region"' in page("Skink:Outline", {})["outline"], "the accessible button in the label", timeout=3)
+            mine = ref("Region")
+            self.assertEqual(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0]["role"], "combobox")
+            target = page("Skink:ActTargets", dict(refs=[mine], options=["Spain"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("two lists with the same name cannot be chosen from"):
+            in_page("document.body.insertAdjacentHTML('beforeend', '<select aria-label=Place><option>Lima<option>Oslo</select><select aria-label=Place><option>Porto</select>')")
+            self.wait(lambda: page("Skink:Outline", {})["outline"].count('combobox "Place"') == 2, "both lists in the outline")
+            target = page("Skink:ActTargets", dict(refs=[ref("Place")], options=["Oslo"]))["targets"][0]
+            self.assertNotIn("option", target)
+
+        with self.subTest("a list marked as required can be chosen from"):
+            in_page("""
+                document.body.insertAdjacentHTML('beforeend', '<style>.must::after { content: " *" }</style>' +
+                  '<p><label for=region>Region <span aria-hidden=true>*</span></label> <select id=region><option>North<option>South</select>' +
+                  '<p><label for=county class=must>County</label> <select id=county><option>East<option>West</select>');
+            """)
+            self.wait(lambda: 'combobox "County' in page("Skink:Outline", {})["outline"], "the lists in the outline")
+            for name, option in (("Region", "South"), ("County", "West")):
+                mine = re.search(rf'combobox "{name}[^"]*".*\[ref=(e\d+)\]', page("Skink:Outline", {})["outline"])[1]
+                found = page("Skink:ActTargets", dict(refs=[mine], options=[option]))
+                self.assertEqual(found["targets"][0].get("option"), option, found)
+                self.assertIn(found["targets"][0]["name"], (name, name + " *"))
+
+        with self.subTest("an entry inside something else in a group isn't offered or chosen"):
+            in_page("""
+                const list = document.createElement('select'), group = document.createElement('optgroup'), box = document.createElement('div');
+                list.setAttribute('aria-label', 'Delivery'); list.id = 'delivery';
+                group.label = 'Cancel my order'; box.append(new Option('Today')); group.append(box);
+                list.append(new Option('None'), group); document.body.append(list);
+            """)
+            self.assertEqual(in_page("return document.getElementById('delivery').options.length"), 2, "Firefox counts it as an entry")
+            self.wait(lambda: 'combobox "Delivery"' in page("Skink:Outline", {})["outline"], "the list in the outline")
+            for wanted in ("Today", "Missing"):
+                found = page("Skink:ActTargets", dict(refs=[ref("Delivery")], options=[wanted]))
+                self.assertNotIn("option", found["targets"][0], found)
+                self.assertNotIn("names", found["choices"][0], found)
+
+        with self.subTest("a card number beside other digits, or a password spelled another way, isn't suggested"):
+            in_page("""
+                document.body.insertAdjacentHTML('beforeend', '<input type=password id=made-up><select aria-label=Payment id=payment><option>None<option>Card 1 - 4111 1111 1111 1111</select>');
+                document.getElementById('made-up').value = 'Cafe\\u0301-noir';
+                document.getElementById('payment').append(new Option('Cafe\\u0301-noir'));
+            """)
+            self.assertEqual(in_page("return document.getElementById('payment').options.length"), 3)
+            self.wait(lambda: 'combobox "Payment"' in page("Skink:Outline", {})["outline"], "the list in the outline")
+            found = page("Skink:ActTargets", dict(refs=[ref("Payment")], options=["Missing"]))["choices"][0]
+            self.assertEqual(found.get("names"), ["None"], found)
+
+        with self.subTest("moving a referenced list into a frame invalidates the reference"):
+            mine = ref("Place")
+            self.assertIsNotNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
+            in_page("document.querySelector('iframe').contentDocument.body.appendChild(document.querySelector('select[aria-label=Place]'))")
+            self.assertIsNone(page("Skink:ActTargets", dict(refs=[mine]))["targets"][0])
 
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_on_pages_as_they_really_are(self):
@@ -11149,7 +11474,7 @@ class UINext(unittest.TestCase):
             (async () => {
                 const {outline} = await actor.sendQuery("Skink:Outline", {});
                 const ref = outline.match(/button "Show details".*\\[ref=(e\\d+)\\]/)?.[1];
-                done([(await actor.sendQuery("Skink:ActTargets", [ref])).targets[0]?.name, outline]);
+                done([(await actor.sendQuery("Skink:ActTargets", { refs: [ref] })).targets[0]?.name, outline]);
             })().catch(e => done([String(e)]));
         """)
         self.assertEqual(name[0], "Buy for $40 (Show details)", name)
@@ -18298,8 +18623,10 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])
             ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
             const {ChatGPT} = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs"), real = ChatGPT.fetch;
             window.held = [];
+            window.sawBellFieldIdentity = false;
             ChatGPT.fetch = (url, options) => {
                 const input = String(url).endsWith("/responses") ? JSON.parse(options.body).input : [];
+                window.sawBellFieldIdentity ||= JSON.stringify(input).includes("high-tone-id");
                 const words = JSON.stringify(input.at(-1) ?? "");
                 const turn = input.slice(input.findLastIndex(item => item.role === "user"));
                 const page = /Open (\\S+) and ring it/.exec(JSON.stringify(turn[0] ?? ""))?.[1];
@@ -18969,7 +19296,13 @@ sys.exit(proc.wait())
         """A task pressed something on a page, as the person allowed, and then
         didn't finish. Try again doesn't press it a second time by itself."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (folder / "bell.html").write_text("<!doctype html><title>Bell</title><h1>Bell</h1><button onclick=\"fetch('/rung')\">Ring the bell</button>")
+        (folder / "bell.html").write_text(
+            '<!doctype html><title>Bell</title><h1>Bell</h1>'
+            '<label>Name <input></label>'
+            '<label>Sound <select><option value="high-tone-id">High</option>'
+            '<option value="low-tone-id">Low</option></select></label>'
+            '<button onclick="fetch(\'/rung\')">Ring the bell</button>'
+        )
         base = self.pages_server(folder, "bells.example.com")
         rung = lambda: len([path for path in self.requests if path.endswith("/rung")])
         asks = lambda: m.execute_script("return document.querySelector('[data-testid=permission-allow]')?.disabled === false")
@@ -18978,7 +19311,7 @@ sys.exit(proc.wait())
         self.assertEqual(rung(), 0)
         self.real_click(m, "[data-testid=permission-allow]")
         self.wait(lambda: rung() == 1 and self.held(m, "function_call_output"), "the press, and ChatGPT to go on", timeout=30)
-        # What cut it off in release 5. Now it takes a failure at ChatGPT.
+        # The gateway fails after the page has already taken the press.
         self.memory_ready(m)
         time.sleep(1)
         if not self.held(m, "function_call_output")[0]["aborted"]:
@@ -18991,8 +19324,40 @@ sys.exit(proc.wait())
         self.screenshot(m, f"{self._testMethodName}-asks")
         time.sleep(3)
         self.assertEqual((rung(), asks()), (1, True), "it pressed again without asking")
+        question = m.execute_script("return document.querySelector('[data-testid=page-question]')?.innerText")
+        self.assertIn("Skink already pressed “Ring the bell”", question)
+        self.assertIn("Press it again?", question)
+        outputs = len(self.held(m, "function_call_output"))
         self.real_click(m, "[data-testid=permission-allow]")
-        self.wait(lambda: rung() == 2, "the press they allowed", timeout=30)
+        self.wait(lambda: rung() == 2 and len(self.held(m, "function_call_output")) > outputs,
+                  "the press they allowed and its tool result", timeout=30)
+        self.assertFalse(m.execute_script("return window.sawBellFieldIdentity"))
+
+        # A closed author root in the same document must still defeat the
+        # repeat identity, even though the field widgets did not.
+        control = m.execute_async_script(r"""
+            const done = arguments[0];
+            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            const actor = global.getActor("SkinkPage");
+            (async () => {
+                const { outline } = await actor.sendQuery("Skink:Outline", {});
+                const ref = outline.match(/"Ring the bell".*\[ref=(e\d+)\]/)[1];
+                const context = async () => (await actor.sendQuery("Skink:ActTargets", {refs: [ref], options: []})).pressContexts[0];
+                const before = await context();
+                const roots = await global.getActor("MarionetteCommands").executeScript(`
+                    const host = document.body.appendChild(document.createElement("div"));
+                    host.attachShadow({mode: "closed"}).textContent = "Another order";
+                    return document.getConnectedShadowRoots().map(root => [root.host.localName, root.mode, root.isUAWidget()]);
+                `, [], {sandboxName: "system", newSandbox: true, timeout: 5000});
+                return {before: Boolean(before), after: Boolean(await context()), roots};
+            })().then(done, error => done({error: String(error)}));
+        """)
+        self.assertNotIn("error", control)
+        self.assertTrue(control["before"], control)
+        self.assertFalse(control["after"], control)
+        self.assertIn(["input", "closed", True], control["roots"])
+        self.assertIn(["select", "closed", True], control["roots"])
+        self.assertIn(["div", "closed", False], control["roots"])
 
     def chatgpt_failure(self, failure, message, action):
         m = self.run_app(ui_next=True)
