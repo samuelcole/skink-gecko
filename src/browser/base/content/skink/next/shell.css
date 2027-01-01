@@ -645,8 +645,10 @@
 }
 
 /* With the list put away the words are too, and red never says it alone. */
-:root[tasks-hidden]:not([open]) [data-testid="add"] .skink-loading[data-kind="failed"] {
-  display: none;
+@media (min-width: 900px) {
+  :root[tasks-hidden][pages]:not([open]) [data-testid="add"] .skink-loading[data-kind="failed"] {
+    display: none;
+  }
 }
 
 /* Choosing an answer needs the line to itself. */

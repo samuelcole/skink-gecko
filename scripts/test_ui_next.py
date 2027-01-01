@@ -5733,6 +5733,12 @@ class UINext(unittest.TestCase):
         seen = self.loading(m)
         self.assertEqual([seen.get("box"), seen.get("gaps"), seen.get("corner")], ["add", [0, 0, 0], 0], seen)
         self.assertEqual(m.execute_script("return [...document.querySelectorAll('.skink-model [data-testid=memory-retry]')].filter(el => el.getClientRects().length).length"), 1, "a way to try again")
+        # With the list put away the words are too, and red never says it alone.
+        hide = lambda on: m.execute_script("document.documentElement.toggleAttribute('tasks-hidden', arguments[0])", script_args=[on])
+        hide(True)
+        self.assertEqual(self.loading(m)["bars"], 0)
+        hide(False)
+        self.assertEqual(self.loading(m)["bars"], 1)
         self.look(m, 390, 800)
         time.sleep(0.8)
         self.screenshot(m, f"{self._testMethodName}-page-390")
@@ -5740,6 +5746,9 @@ class UINext(unittest.TestCase):
         self.look(m, 1280, 800)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
+        hide(True)  # it's remembered, and there's no list to put away here
+        self.assertEqual(self.loading(m)["bars"], 1)
+        hide(False)
         m.execute_script("""
             const {Downloads} = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
             const real = Downloads.createDownload, url = arguments[0];
