@@ -23,6 +23,7 @@ export function startBrowserProtections() {
   ]) {
     // Keep each outside window load but don't wait indefinitely for idle.
     Services.tm.idleDispatchToMainThread(() => {
+      if (Services.startup.shuttingDown) return;
       try {
         start();
       } catch (error) {
