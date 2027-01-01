@@ -13631,7 +13631,7 @@ class UINext(unittest.TestCase):
         m.execute_script("""
             const { SkinkUpdate } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
             window.restarts = 0;
-            SkinkUpdate.restart = () => restarts++;
+            SkinkUpdate.restart = () => window.restarts++;
             SkinkUpdate.set({state: "ready", build: 99});
         """)
         bar = lambda: m.execute_script("""

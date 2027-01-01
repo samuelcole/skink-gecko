@@ -173,7 +173,7 @@ class WindowsUpdate(unittest.TestCase):
             window.asked = 0;
             window.browserDOMWindow = {
               QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
-              canClose() { asked++; return false; },
+              canClose() { window.asked++; return false; },
             };
             testUpdater.restart();
         """)
