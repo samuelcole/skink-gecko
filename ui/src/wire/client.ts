@@ -468,6 +468,7 @@ export class SkinkWireClient {
     chatLocalMemory: (session: string): Promise<boolean> => this.request("chatLocalMemory", session),
     /** Without a session, what new conversations use (new UI only). */
     chatModel: (session?: string): Promise<string> => this.request("chatModel", session),
+    activeModel: (): Promise<{ provider: string; model: string } | null> => this.request("chatModel", null, true),
     answerChoices: (provider: string, stop?: AnswerStop): Promise<AnswerChoices> =>
       this.request("answerChoices", provider, ...(stop === undefined ? [] : [stop])),
     chatModels: (session: string, choice?: string): Promise<ChatModelsResult> =>
@@ -481,9 +482,10 @@ export class SkinkWireClient {
         const [session, label] = args as [string, string];
         handler(session, label);
       }),
-    /** Pushed while installing the local model (`pane:"modelProgress", args:[text]`). */
-    onModelProgress: (handler: (text: string) => void): Unsubscribe =>
-      this.on("modelProgress", args => handler((args as [string])[0])),
+    /** Pushed while installing the local model (`pane:"modelProgress", args:[text, percent]`, the
+     * percent only while it downloads). */
+    onModelProgress: (handler: (text: string, percent?: number) => void): Unsubscribe =>
+      this.on("modelProgress", args => handler(...(args as [string, number?]))),
     /** Pushed just before `open` is refused because the saved sign-in is
      * missing or no longer works, or, with `yes`, because the provider was
      * never chosen in this UI (new UI only). */

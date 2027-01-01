@@ -258,9 +258,10 @@ async function handle(method, path, headers, body) {
           msg.params._meta?.skink, observe)
           : { text: "The page tool is no longer available.", isError: true };
         const structured = result.structuredContent;
-        // For the agent alone: preserve siteMenus() alongside browser observations.
+        // For the agent alone: preserve browser observations apart from tool data.
         const skink = {};
         if (result.navigation) skink.navigation = result.navigation;
+        if (document?.kind === "saved" && result.savedToolPage) skink.savedToolPage = result.savedToolPage;
         if (!result.isError && expected) skink.observedEffect = observedEffect;
         if (!result.isError && playbackStarted !== undefined) skink.playbackStarted = playbackStarted;
         return reply({ content: [{ type: "text", text: result.text }], isError: !!result.isError,

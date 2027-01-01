@@ -86,16 +86,33 @@ foreach ($folder in $data) {
   New-Item -ItemType Directory -Force $folder | Out-Null
   Set-Content "$folder\keep.txt" 'keep'
 }
+# Stand in for an update that was cut short. Installing or removing Skink by hand ends it.
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function CutShort {
+  New-Item -ItemType Directory -Force "$app.before-update\bin", "$app.update-trash" | Out-Null
+  Set-Content "$app.before-update\skink.exe" 'old'
+  Set-Content "$app.before-update\bin\old.dll" 'old'
+  if (-not (Test-Path $run)) { New-Item $run | Out-Null }
+  Set-ItemProperty $run SkinkUpdate 'a retry'
+}
+function CheckEnded($How) {
+  Check "$How clears what a cut-short update set aside" (-not (Test-Path "$app.before-update") -and -not (Test-Path "$app.update-trash"))
+  Check "$How cancels its retry" ($null -eq (Get-Item $run).GetValue('SkinkUpdate'))
+}
 # Stand in for an older version that had a file this one doesn't.
 Set-Content "$app\bin\old.dll" 'old'
 Add-Content -Path "$app\precomplete" -NoNewline -Value "remove `"bin/old.dll`"`n"
+CutShort
 Install
+CheckEnded 'installing by hand'
 Check "the update removes the old version's file" (-not (Test-Path "$app\bin\old.dll"))
 Check "the update replaces the old version's list" (-not (Select-String -Quiet 'old.dll' "$app\precomplete"))
+CutShort
 # The uninstaller copies itself elsewhere and returns at once unless told where it runs from.
 $p = Start-Process "$app\uninstall\helper.exe" -ArgumentList '/S', "_?=$app\uninstall" -Wait -PassThru
 Check 'the uninstaller succeeds' ($p.ExitCode -eq 0)
 Check 'the app is gone' (-not (Test-Path "$app\skink.exe"))
+CheckEnded 'removing Skink'
 # The uninstaller can't delete its own folder while it runs from there.
 $left = @(Get-ChildItem $app -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$app\uninstall\*" })
 Check "no files are left $($left.FullName)" ($left.Count -eq 0)

@@ -50,8 +50,8 @@ import { GATEWAY_PREF, LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatR
   MAY_STORE, mayKeep, newestPick, onlineRoute, otariStop, otariStops, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
-import { questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
-import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply } from "resource:///actors/SkinkOutline.sys.mjs";
+import { pressKey, pressPage, questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
+import { MAX_ONLINE_BYTES, outlineParts, outlineReply, partReply, savedToolAlreadyShown, savedToolShow, savedToolShowReply } from "resource:///actors/SkinkOutline.sys.mjs";
 import { ofOneSite, SkinkAgent } from "resource:///actors/SkinkAgent.sys.mjs";
 import { browsingVisits, forgetWhenCleared, learnSearches, removeCleared } from "resource:///actors/SkinkSearchParent.sys.mjs";
 
@@ -234,10 +234,12 @@ const WEBPANE_ACT = {
   inputSchema: { type: "object", required: ["actions"], properties: { actions: { type: "array", minItems: 1, maxItems: 50,
     items: { type: "object", required: ["ref", "do", "why", "happens", "effect"], properties: {
       ref: { type: "string", description: "A ref from webpane_snapshot, like e7." },
-      do: { type: "string", enum: ["click", "type", "press"] },
+      do: { type: "string", enum: ["click", "type", "press", "choose"] },
       text: { type: "string", description: "For type only: the text to put in the field." },
       key: { type: "string", enum: ["Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
         description: "For press only." },
+      option: { type: "string", description: "For choose only: the name of the entry to choose in a drop-down list. " +
+        "If you don't know its exact name, give your best guess: you'll be told the names, and nothing is chosen." },
       why: { type: "string", description: "Shown to the user." },
       happens: { type: "string", description: "What the site will do once this is done. One short sentence." },
       effect: { type: "string", enum: ["none", "pays", "publishes", "sends", "deletes", "unsure"],
@@ -266,7 +268,8 @@ const SET_SITE_LEVEL = {
 const WEBPANE_TARGETS = {
   name: "webpane_targets",
   description: "For Skink itself.",
-  inputSchema: { type: "object", required: ["refs"], properties: { refs: { type: "array", items: { type: "string" } } } },
+  inputSchema: { type: "object", required: ["refs"], properties: { refs: { type: "array", items: { type: "string" } },
+    options: { type: "array", items: { type: ["string", "null"] } } } },
   binding: { kind: "targets" },
 };
 
@@ -459,6 +462,12 @@ function readSiteFile(attributes, origin, path) {
   });
 }
 
+// Each open window's prompts being prepared or answered.
+const windowTurns = new Set();
+
+/** Whether Skink is working on a task in any window. */
+export const tasksWorking = () => [...windowTurns].some(turns => turns.size);
+
 /**
  * @param {Window} window - the chrome window calling in; must be the new
  *   UI's shell document itself, with the system principal.
@@ -525,7 +534,7 @@ export function connect(window) {
   // the address the agent knows it by.
   const lent = new Map();
   const lentKey = route => JSON.stringify([route.provider, route.account, route.provider === "Otari" ? route.destination : ""]);
-  const removals = new Map(); // id of a request to remove an item -> its session
+  const removals = new Map(); // removal request id -> session and whether to forget its saved AI choice
   const fresh = new Set(); // sessions made here that no model has seen yet
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
@@ -539,6 +548,8 @@ export function connect(window) {
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage, reading?}.
   const turns = new Map();
+  windowTurns.add(turns);
+  window.addEventListener("unload", () => windowTurns.delete(turns), {once: true});
   const running = turn => turns.get(turn.session) === turn;
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with
@@ -911,6 +922,8 @@ export function connect(window) {
     let selectionObserver = null;
     const pane = {
       task,
+      pressPages: new Map(),
+      pressContexts: new Map(),
       // shell.mjs replaces the browser after a crash, so watch whichever is current.
       get browser() {
         return paneBrowser;
@@ -980,7 +993,11 @@ export function connect(window) {
   function view(session) {
     // A step relying solely on the person's choice to put the page aside
     // can't finish in another task. A yes to finish after a switch is separate.
-    if (session !== viewing && panes.get(viewing)?.actingAside) stopActing(viewing);
+    if (session !== viewing) {
+      const prior = panes.get(viewing);
+      if (prior?.actingAside) stopActing(viewing);
+      prior?.stopSavedShow?.();
+    }
     viewing = session;
     const host = window.skinkPaneHost;
     if (!host) return;
@@ -1145,6 +1162,11 @@ export function connect(window) {
 
   const documentOf = ({ uri, global }) => ({ origin: uri.prePath, document: String(global.innerWindowId) });
 
+  // Separate, bounded tables per pane. Address and text stay in the browser.
+  const mintPressKey = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  const pressContextKey = (pane, text) => pane && typeof text === "string" && text.length > 0 && text.length < 400
+    ? pressKey(pane.pressContexts, text, mintPressKey) : undefined;
+
   // A popup can belong to the same task without owning its references.
   // Never substitute the selected browser for the one the task read.
   function visibleDocument(browser) {
@@ -1163,7 +1185,7 @@ export function connect(window) {
   // Only looks: the agent asks before it decides anything, and again before each step.
   // A task in the background may ask about its own page: the question waits, and
   // nothing is pressed until that page is in front. One behind its own popup may not.
-  async function describeTargets(session, { refs }, signal) {
+  async function describeTargets(session, { refs, options }, signal) {
     const page = () => {
       const browser = panes.get(session)?.browser;
       if (viewing === session) return visibleDocument(browser) ?? asideDocument(session, browser);
@@ -1173,17 +1195,23 @@ export function connect(window) {
     if (!shown || !Array.isArray(refs) || refs.length > 50 || !refs.every(ref => typeof ref === "string")) {
       return { text: "No page is open beside the chat.", isError: true };
     }
-    const found = await askPage(shown.global, "Skink:ActTargets", refs, signal);
-    if (!found || page()?.global !== shown.global) {
+    const wanted = Array.isArray(options) ? refs.map((_, i) => typeof options[i] === "string" ? options[i].slice(0, 1000) : null) : [];
+    const found = await askPage(shown.global, "Skink:ActTargets", { refs, options: wanted }, signal);
+    const now = page();
+    if (!found || now?.global !== shown.global) {
       return { text: "The page isn't answering.", isError: true };
     }
-    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), targets: found.targets, empty: found.empty, around: found.around, holds: found.holds } };
+    const pane = panes.get(session);
+    const key = pressPage(pane?.pressPages, shown, now, mintPressKey);
+    const pressContexts = key && Array.isArray(found.pressContexts)
+      ? found.pressContexts.slice(0, refs.length).map(text => pressContextKey(pane, text)) : undefined;
+    return { source: shown.global, text: "", structuredContent: { ...documentOf(shown), pressPage: key, pressContexts, targets: found.targets, empty: found.empty, around: found.around, holds: found.holds, choices: found.choices } };
   }
 
   // One step, already decided by the agent for the document and the target it
   // names in `order`. Anything else about either, and nothing is done.
   async function actOnPage(session, { actions }, order, signal) {
-    const result = (ok, reason) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok } : { ok, reason } });
+    const result = (ok, reason, key, context) => ({ text: ok ? "Done." : reason === "unconfirmed" ? "That may or may not have happened." : "That didn't happen.", structuredContent: ok ? { ok, pressPage: key, pressContext: context } : { ok, reason } });
     const { origin, document, expect, approved } = asObject(order);
     const pane = panes.get(session);
     const turn = turns.get(session);
@@ -1209,6 +1237,8 @@ export function connect(window) {
     // can't lead to an address on their computer or home network.
     SkinkAgent.localAddresses.acting(pane.browser);
     takePage(session);
+    const key = actions[0]?.do === "click" && expect?.role === "button"
+      ? pressPage(pane.pressPages, shown, webDocument(browser), mintPressKey) : undefined;
     pane.actingAside = !!aside;
     let done;
     try {
@@ -1221,7 +1251,11 @@ export function connect(window) {
     if (!done) return result(false, "unconfirmed");
     // The page noticed first: word of it may still be on its way here.
     if (done.reason === "page_in_use") return inUse(session, origin) || { text: PAGE_IN_USE, isError: true, structuredContent: { skink: "page_in_use", site: origin } };
-    return result(done.ok === true, done.reason);
+    // The actor checks the address at the click, after waiting to show the
+    // target. A click can itself navigate, so don't compare the address now.
+    const completedKey = done.pressAddress === shown.uri.spec ? key : undefined;
+    return result(done.ok === true, done.reason, completedKey,
+      completedKey && done.ok === true ? pressContextKey(pane, done.pressContext) : undefined);
   }
 
   // A cue belongs to one document, not to whatever happens to have the same
@@ -1462,7 +1496,7 @@ export function connect(window) {
   // is the person's own. `clicked`: so is the opening, and using the page from
   // before doesn't stop it, unless they go somewhere else from there. `search`:
   // words for the site's own search.
-  async function showPage(session, pane, url, signal, { given, clicked = false, search }) {
+  async function showPage(session, pane, url, signal, { given, clicked = false, search, savedShow }) {
     // Stop, or quitting, can come before it's known whether the page exists.
     // Until then the page from before stays the one to come back to.
     const { browser } = pane;
@@ -1478,6 +1512,7 @@ export function connect(window) {
     let taken = null, goes = false;
     const onUse = pane.onUse = input => {
       const leaves = ["address", "back", "forward", "reload"].includes(input);
+      if (savedShow && leaves) goes = true;
       // Scrolling the old page doesn't cancel a quotation click. Once the
       // destination is in use, though, never scroll it out from under them.
       if (clicked && !stillBefore()) {
@@ -1525,9 +1560,22 @@ export function connect(window) {
         there = !!webDocument(browser);
         return taken;
       }
+      if (savedShow) {
+        // Taking a picture let the person switch panes, use this one or leave
+        // the document. This is the last check before starting the load.
+        if (!savedShow()) {
+          there = !!webDocument(browser);
+          return { isError: true };
+        }
+        takePage(session);
+      }
       if (open) SkinkAgent.localAddresses.acting(browser);
       else SkinkAgent.localAddresses.opening(browser, url.href, given);
-      const { there: found, ...reply } = open || await visit(session, pane, url, signal, kept);
+      const { there: found, ...reply } = open || (savedShow
+        ? (await SkinkAgent.localAddresses.keepTo(browser, Services.io.newURI(url.href),
+          chosen => visit(session, pane, url, signal, kept, chosen, { origin: url.origin, left: () => goes }),
+          { exactOrigin: true })).result
+        : await visit(session, pane, url, signal, kept));
       if (kept()) {
         there = !!webDocument(browser);
         return taken;
@@ -1617,7 +1665,7 @@ export function connect(window) {
   // page to come back to, and is left out when it still has to be asked.
   // `chosen()`: the person has gone on from there, so whatever is on show is
   // where they went, and it stays.
-  async function visit(session, pane, url, signal, kept, chosen = () => false) {
+  async function visit(session, pane, url, signal, kept, chosen = () => false, savedShow = null) {
     let browser, before, within;
     try {
       before = pane.browser.browsingContext?.currentWindowGlobal;
@@ -1639,28 +1687,35 @@ export function connect(window) {
       browser.stop();
       if (webDocument(browser)) return { text: "The page did not open.", isError: true };
     }
-    if (chosen()) return { text: "The user went to another page.", isError: true };
+    const personLeft = () => chosen() && (!savedShow || savedShow.left());
+    if (personLeft()) return { text: "The user went to another page.", isError: true };
     const loaded = webDocument(browser);
-    if (!loaded) {
+    if (!loaded || (savedShow && loaded.uri.prePath !== savedShow.origin)) {
+      if (chosen()) return { text: "The user went to another page.", isError: true };
       await takeAway(session, browser);
-      return { text: "The page did not load.", isError: true };
+      return { text: loaded ? "The page left the requested site." : "The page did not load.", isError: true };
     }
     // Asked of the page's own process: the channel isn't visible from here.
     const status = await askPage(loaded.global, "Skink:ResponseStatus", {}, signal);
     if (signal.aborted) return { text: "Stopped", isError: true };
-    if (chosen()) return { text: "The user went to another page.", isError: true };
-    if (webDocument(browser)?.global !== loaded.global) {
+    if (personLeft()) return { text: "The user went to another page.", isError: true };
+    const current = webDocument(browser);
+    if (current?.global !== loaded.global || (savedShow && current.uri.spec !== loaded.uri.spec)) {
       return { text: "The page pane changed before it finished loading.", isError: true };
     }
     // A redirect can add credentials to the address; the agent doesn't get them.
-    const finalUrl = Services.io.createExposableURI(loaded.uri).spec;
+    const page = { url: Services.io.createExposableURI(loaded.uri).spec, title: browser.contentTitle || "" };
     if (typeof status === "number" && status >= 400) {
-      const text = JSON.stringify({ url: finalUrl, title: browser.contentTitle || "", status });
-      if (!NO_SUCH_PAGE.has(status)) return { source: loaded.global, text, isError: true, there: true };
+      page.status = status;
+      const text = JSON.stringify(page);
+      if (!NO_SUCH_PAGE.has(status) || (savedShow && inUse(session))) {
+        return { source: loaded.global, text, isError: true, there: true, ...(savedShow && { page }) };
+      }
       await takeAway(session, browser);
       return { text, isError: true };
     }
-    return { from: loaded.global, text: JSON.stringify({ url: finalUrl, title: browser.contentTitle || "" }), there: true };
+    if (savedShow && typeof status === "number") page.status = status;
+    return { from: loaded.global, text: JSON.stringify(page), there: true, ...(savedShow && { page }) };
   }
 
   async function callPageTool(session, name, binding, args, signal, expectedEffect, observe) {
@@ -1740,8 +1795,8 @@ export function connect(window) {
 
   // Runs a tool Skink wrote, if the person's last yes in this answer was for
   // exactly this code and input, on this document. One yes is one run. One that
-  // says it only reads is held to that, so it needs no yes, and like any
-  // reading it doesn't take the page from the person.
+  // says it only reads is held to that, so it needs no yes. Its code never
+  // moves the pane; Skink can follow a returned `show` while it has control.
   async function callSavedTool(session, saved, args, signal) {
     const failed = (text, fault) => ({ text, isError: true, ...(fault && { structuredContent: { skink: "saved_tool_failed" } }) });
     const turn = turns.get(session);
@@ -1766,7 +1821,48 @@ export function connect(window) {
     }
     const { text, error, fault } = await global.getActor("SkinkPage")
       .runTool({ origin: saved.origin, code: saved.code, input: args, reads }, signal, () => now() === global);
-    return error ? failed(error, fault) : { text };
+    if (error) return failed(error, fault);
+    const show = savedToolShow(text, saved.origin);
+    if (!show) return { text };
+
+    // The result is still useful if the pane can't move. The saved code never
+    // gets the pane: only the host can follow its suggestion, on a live turn.
+    const pane = panes.get(session);
+    const stopShow = new AbortController();
+    const stop = () => stopShow.abort();
+    const mayShow = () => !signal.aborted && !stopShow.signal.aborted &&
+      turn?.sent && !turn.cancelled && !turn.stopping && running(turn) &&
+      panes.get(session) === pane && pane?.browser === browser && viewing === session &&
+      now() === global && !browser.webProgress.isLoadingDocument && !inUse(session);
+    const onShow = () => {
+      const page = viewing === session && visibleDocument(browser);
+      return page && { global: page.global, url: Services.io.createExposableURI(page.uri).spec };
+    };
+    const before = onShow();
+    if (!signal.aborted && before?.global === global && now() === global &&
+        !browser.webProgress.isLoadingDocument && savedToolAlreadyShown(before.url, show.url)) {
+      // Reporting what is already there doesn't need control of the pane.
+      const status = await askPage(global, "Skink:ResponseStatus", {}, signal);
+      const page = { url: before.url, title: browser.contentTitle || "", ...(typeof status === "number" && { status }) };
+      return savedToolShowReply(show.value, { source: global, page }, signal.aborted ? null : onShow());
+    }
+    if (!mayShow()) return savedToolShowReply(show.value, null, null, true);
+    if (pane.stopSavedShow) return savedToolShowReply(show.value);
+    pane.stopSavedShow = stop;
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const opened = await showPage(session, pane, show.url, stopShow.signal, { given: false, savedShow: mayShow });
+      const current = onShow();
+      const stayed = current?.global === before?.global && current?.url === before?.url && !!current;
+      const shown = { page: opened.page, source: opened.source ?? opened.from };
+      return savedToolShowReply(show.value, shown, stopShow.signal.aborted ? null : current, stayed);
+    } catch {
+      // A failed opening doesn't turn a successful tool run into a failure.
+      return savedToolShowReply(show.value);
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (pane.stopSavedShow === stop) pane.stopSavedShow = null;
+    }
   }
 
   // The page on show beside this chat, for tools/list's _meta, so that a
@@ -1880,7 +1976,7 @@ export function connect(window) {
     if (turn && running(turn) && !signal.aborted) {
       const page = webDocument(panes.get(session)?.browser);
       const match = page && page.global === source ? { global: source, url: page.uri.spec } : null;
-      if (["read", "snapshot", "open"].includes(binding?.kind)) turn.lastRead = match;
+      if (["read", "snapshot", "open"].includes(binding?.kind) || result.savedToolPage) turn.lastRead = match;
       if (binding?.kind === "targets" && result.structuredContent?.targets?.some(t => t?.secret)) {
         const prior = turn.secretPage;
         turn.secretPage = prior === undefined || (prior && prior.global === source && prior.url === match?.url) ? match : null;
@@ -2050,7 +2146,15 @@ export function connect(window) {
               return;
             }
             if (removals.has(parsed.id)) {
-              if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
+              const { session, forgetRoute } = removals.get(parsed.id);
+              if (!parsed.error) {
+                const registry = registries.get(session);
+                if (registry) {
+                  SkinkPagesServer.revoke(registry.token);
+                  registries.delete(session);
+                }
+                if (forgetRoute) forgetChatRoute(session);
+              }
               removals.delete(parsed.id);
             }
             if (initializing !== undefined && parsed.id === initializing) {
@@ -2336,6 +2440,15 @@ export function connect(window) {
       });
     }
     if (route.provider === "ChatGPT") endChatGPT(route.account);
+  }
+
+  // Signed out of an account that may not have been used since Skink started.
+  // The agent can still have something for it from before that, which is given
+  // up. It looks at nothing else without an address, and an older agent then
+  // does nothing.
+  function forgetWaiting(account) {
+    proc?.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: LEAVE + Services.uuid.generateUUID(), method: "_skink/leave",
+      params: { api: "", account } }) + "\n").catch(() => {}); // closed meanwhile
   }
 
   // What a task that ended with its account says.
@@ -2853,8 +2966,11 @@ export function connect(window) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
     if (removes) {
-      const [session] = [...addresses].find(([, record]) => record.item === params.id) ?? [];
-      if (session) removals.set(msg.id, session);
+      const [withAddress] = [...addresses].find(([, record]) => record.item === params.id) ?? [];
+      // A completed task can still have a registry after its pane closes and
+      // drops its address. Use the task's session for page-key cleanup only.
+      const session = withAddress ?? moved.get("item:" + params.id);
+      if (session) removals.set(msg.id, { session, forgetRoute: Boolean(withAddress) });
     }
     const rebuilt = { jsonrpc: "2.0", method: msg.method, params };
     if (msg.id !== undefined) rebuilt.id = msg.id;
@@ -3236,7 +3352,7 @@ export function connect(window) {
       cancel: () => {
         if (modelJob === job && !job.cancelled) cancelModel();
       },
-      progress: text => emit({ pane: "modelProgress", args: [text] }),
+      progress: (...args) => emit({ pane: "modelProgress", args }),
       ended: Promise.withResolvers(),
     };
     modelJobs.add(job);
@@ -3325,6 +3441,7 @@ export function connect(window) {
     // Also if it was signed out of already, as in another window: a task here
     // can still be using it. Otari's have ended by now (watchSignIns).
     if (several && provider === "ChatGPT") endAccount({ provider, account: id }, "gone");
+    if (provider === "ChatGPT") forgetWaiting(id); // an Otari account has a new id when it's signed in again
     check(["revoked", "unrevoked", "gone", "failed", "locked"].includes(outcome));
     const lost = inUse && outcome !== "failed" && outcome !== "locked";
     if (lost) {
@@ -3349,20 +3466,25 @@ export function connect(window) {
     return useByDefault(LOCAL_ROUTE, result);
   }
 
+  // Whether it's still to come, so that the window can show both as one wait.
+  const memoryFollows = () => memoryDownload().then(service => service.status().state !== "installed", () => false);
+
   // The local model comes first: the two never download at the same time.
   // again: the service can have ended, or work again, since the agent said. Until
   // it answers, `asking` goes with what's known.
   async function memoryState(again = false) {
-    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) return { enabled: false, install: null };
+    if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) {
+      return { enabled: false, install: null, follows: await memoryFollows() };
+    }
     if (again && memoryWorks !== null) startMemory();
     if (memoryWorks === false) return { enabled: true, asking: memoryStarting, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
     // This agent started without memory, because the file couldn't be written
     // or the service didn't start. The shell starts another once nothing is running.
-    if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
+    if (!memoryOn) return { enabled: true, install: { state: "waiting" }, follows: await memoryFollows() };
     const liveProc = proc;
     const service = await memoryDownload();
-    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null };
+    if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null, follows: service.status().state !== "installed" };
     service.ensureInstalled();
     const install = service.status();
     if (install.state !== "installed" || memoryWorks) return { enabled: true, asking: memoryStarting, install };
@@ -3740,6 +3862,11 @@ export function connect(window) {
 
       // What new conversations use.
       if (action === "chatModel") {
+        if (args[1] === true) {
+          const route = defaultRoute;
+          if (!route || route.provider === "Local" || route.missing || !route.model) return null;
+          return { provider: route.provider, model: route.model };
+        }
         if (!defaultRoute) return "";
         const { provider, name, destination } = defaultRoute;
         if (provider === "ChatGPT") return provider + " · " + (defaultRoute.missing ? "Unavailable" : defaultRoute.stop);
