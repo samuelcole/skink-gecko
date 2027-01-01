@@ -277,7 +277,15 @@ window only shows the question, and never as a system dialog. There are two:
   `signInNeeded` with a third argument, `true`, and fails: no agent starts and
   no request is made. `startAgent` refuses an online provider without the
   grant that the yes gives. A yes in the old UI doesn't count.
-- Before a conversation goes to another provider, the host pushes
+- When a conversation follows a new default online AI, the host asks the
+  current agent privately for `_skink/chat_provenance` (`{sessionId}`). Only
+  `priorUse: "online"`, a known and agreed saved online route, and a different
+  online destination the person chose let the host skip the sharing question.
+  Another sign-in at the same destination does not count as a different AI.
+  Local, unknown, unavailable and older agents take the asking path. The host
+  checks the account and choice again before honoring the reply. Storage
+  warnings and the checks before sending still apply.
+- When sharing needs an answer, the host pushes
   `shareQuestion` with every open question (`{id, session, provider}`,
   at most one per conversation) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
@@ -305,8 +313,9 @@ The chosen model is kept per conversation in the old UI's own record
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
 old UI writes the record without it. `byDefault` means the conversation wasn't
 moved: it went to the model for everything, and goes with that one when it
-changes, after a question if that's another provider or account. `session/prompt` reads the record every
-time and asks first if it names an online provider without that yes, or if the
+changes. The record says where the conversation was directed, not whether
+anything reached that AI. `session/prompt` reads the record every time and
+asks first if it names an online provider without that yes, or if the
 sign-in was replaced since. Without a record it asks before going online,
 unless no model has had the conversation yet. With ChatGPT as the default, a change of its active
 account is noticed at the next prompt, which is refused until Skink is reopened

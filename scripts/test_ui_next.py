@@ -21394,6 +21394,12 @@ sys.exit(proc.wait())
 
     def test_an_online_conversation_continues_on_another_server(self):
         """The new AI gets the selected chat after a restart, without asking again."""
+        self.online_switch_after_restart()
+
+    def test_an_online_switch_still_asks_about_storage(self):
+        self.online_switch_after_restart(warn=True)
+
+    def online_switch_after_restart(self, warn=False):
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, first, "first-key")
@@ -21412,9 +21418,20 @@ sys.exit(proc.wait())
         self.assertEqual(self.chats(second), [], "choosing an AI does not send the chat")
         self.real_click(m, "[data-testid=item-open]")
         self.wait(lambda: answers() == 1, "the conversation from the first server")
+        if warn:
+            m.execute_script("""
+                const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+                p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+            """)
         self.real_type(m, "[data-testid=composer-input]", "Go on" + Keys.ENTER)
         self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new AI")
-        if self.question(m):
+        if warn:
+            self.assertEqual(self.chats(second), [], "nothing goes before the storage answer")
+            self.assertIn("This AI may store", self.question(m) or "")
+            self.screenshot(m, f"{self._testMethodName}-warning")
+            self.accept_storage_warning(m)
+            self.wait(lambda: self.chats(second), "the send after the storage answer")
+        elif self.question(m):
             self.wait(lambda: m.execute_script('return document.querySelector("[data-testid=share-no]")?.disabled === false'),
                       "the question to settle")
             self.screenshot(m, self._testMethodName)
