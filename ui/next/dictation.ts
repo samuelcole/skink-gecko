@@ -8,10 +8,9 @@ const MIN_COMMAND_VOICE = DICTATION_RATE * 0.12;
 const MAX_PHRASE = DICTATION_RATE * 18;
 const SPLIT_WINDOW = DICTATION_RATE * 0.5;
 const MAX_PENDING = 8; // under 10 MiB of PCM even if every phrase hits the cap
-const MAX_COMMAND_PENDING = 12;
 const VOICED = 0.015 ** 2;
 
-export type DictationWarning = "recognition" | "timeout" | "queue" | "no-signal" | "long-command" | "command-queue";
+export type DictationWarning = "recognition" | "timeout" | "queue" | "no-signal" | "long-command" | "command-busy";
 export type DictationState = (
   | { status: "idle" | "starting" | "listening" }
   | { status: "transcribing"; listening: boolean }
@@ -56,6 +55,8 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
     blocks: Frame[]; count: number; voiced: number; quiet: number;
     continued: boolean; pending: number; queue: Promise<void>;
     noise: number[]; discarding: boolean;
+    /** A command is at work, and the phrase being said began before it ended. */
+    answering: boolean; late: boolean;
     recognize?: RecognizeDictation; warning?: DictationWarning;
   };
   let active: Take | null = null;
@@ -82,7 +83,8 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
   }
 
   function flush(take: Take, mode: "pause" | "stop" | "limit") {
-    const { blocks, count, voiced, continued, recognize } = take;
+    const { blocks, count, voiced, continued, recognize, late } = take;
+    take.late = false;
     // A fragment is never a command. Keep the tail on our side of the pipe.
     const canSubmit = !commands && mode !== "limit" && !continued;
     take.continued = mode === "limit";
@@ -108,12 +110,13 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
     // As in Goose, minimum duration includes the quiet that ends the phrase.
     if (!recognize || voiced === take.voiced || (commands ? voiced < MIN_COMMAND_VOICE :
       mode === "pause" && !continued && length < MIN_PHRASE)) return;
-    if (commands && take.pending >= MAX_COMMAND_PENDING) {
-      take.warning = "command-queue";
+    // A command means the page as it is now, so none waits behind another.
+    if (commands && (take.pending || late)) {
+      take.warning = "command-busy";
       report(take);
       return;
     }
-    if (take.warning === "long-command" || take.warning === "command-queue") take.warning = undefined;
+    if (take.warning === "long-command" || take.warning === "command-busy") take.warning = undefined;
     const pcm = new Float32Array(length);
     let offset = 0;
     for (let i = 0; i < split; i++) { pcm.set(blocks[i].pcm, offset); offset += blocks[i].pcm.length; }
@@ -122,10 +125,15 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
       if (active !== take) return;
       try {
         const words = await recognize(pcm, take.abort.signal);
-        if (active === take && words.trim()) await onWords(words, canSubmit, take.abort.signal);
+        if (active === take && words.trim()) {
+          take.answering = true;
+          if (take.count) take.late = true;
+          await onWords(words, canSubmit, take.abort.signal);
+        }
       } catch (error) {
         if (active === take) take.warning = timedOut(error) ? "timeout" : "recognition";
       }
+      take.answering = false;
       if (active !== take) return;
       take.pending--;
       report(take);
@@ -164,6 +172,7 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
       const size = Math.min(block.length - offset, MAX_PHRASE - take.count);
       take.blocks.push({ pcm: block.slice(offset, offset + size), power: level });
       take.count += size;
+      if (take.answering) take.late = true;
       offset += size;
       if (speech) {
         take.voiced += size;
@@ -178,6 +187,7 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
         // In command mode neither half of an overlong utterance can act.
         take.blocks = [];
         take.count = take.voiced = take.quiet = 0;
+        take.late = false;
         take.discarding = true;
         take.warning = "long-command";
         report(take);
@@ -192,7 +202,7 @@ export function createDictation({ capture, open, onState, onWords, mode = "dicta
       const take: Take = {
         abort: new AbortController(), listening: false, blocks: [],
         count: 0, voiced: 0, quiet: 0, continued: false, pending: 0, queue: Promise.resolve(),
-        noise: [], discarding: false,
+        noise: [], discarding: false, answering: false, late: false,
       };
       active = take;
       onState({ status: "starting" });

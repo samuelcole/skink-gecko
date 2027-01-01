@@ -14305,6 +14305,23 @@ while head := sys.stdin.buffer.read(4):
         self.wait(lambda: not busy(), "the turn to end", timeout=30)
         self.assertEqual(title(), "down quiet")
 
+        # What's said while Skink is at work isn't kept for after it, whether the
+        # turn ends by itself or by Stop.
+        for button in ("permission-deny", "item-stop"):
+            say("Play it." + control("play"), question=True)
+            before = count()
+            words.write_text("Zoom out." + control("zoom_out"))
+            m.execute_script("window.sayIt()")
+            time.sleep(2)
+            told = m.execute_script("return document.querySelector('[data-testid=commands-status]').textContent")
+            self.real_click(m, f"[data-testid={button}]")
+            self.wait(lambda: not busy(), "the turn to end", timeout=30)
+            time.sleep(2)
+            self.assertEqual(count(), before, f"a command said while Skink was busy ran after {button}")
+            self.assertAlmostEqual(zoom(), 1.1, places=2)
+            self.assertIn("Skink is busy. Say that again when it’s done.", told)
+        self.screenshot(m, f"{self._testMethodName}-busy")
+
         def allow():
             self.wait(lambda: not m.execute_script("return document.querySelector('[data-testid=permission-allow]').disabled"), "Allow to be ready")
             self.real_click(m, "[data-testid=permission-allow]")

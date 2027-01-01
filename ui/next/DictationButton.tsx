@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createDictation, type DictationState } from "./dictation.ts";
 import { captureDictationMic, type LocalDictation } from "./dictationMic.ts";
 
+export const BUSY = "Skink is busy. Say that again when it’s done.";
+
 function notice(state: DictationState, commands: boolean, note: string): string {
   const timeout = "Dictation took too long. Some words couldn’t be added.";
   const listening = commands ? "Listening for commands" : "Listening";
@@ -10,7 +12,7 @@ function notice(state: DictationState, commands: boolean, note: string): string 
     state.warning === "recognition" ? "Couldn’t add some of those words." :
     state.warning === "no-signal" ? "Waiting for microphone signal. Check your input device." :
     state.warning === "long-command" ? "That was too long for a command." :
-    state.warning === "command-queue" ? "That one was left out. Wait for the others first." : note;
+    state.warning === "command-busy" ? BUSY : note;
   switch (state.status) {
     case "idle": return warning;
     case "starting": return commands ? "Preparing voice commands…" : "Preparing dictation…";

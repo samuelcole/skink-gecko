@@ -7,7 +7,7 @@ import { captureDictationMic, openDictationMic } from "./dictationMic.ts";
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const block = (value: number, ms: number) => new Float32Array(ms * 16).fill(value);
 
-function fixture({ waitForMic = false, mode = "dictation" }: { waitForMic?: boolean; mode?: "dictation" | "commands" } = {}) {
+function fixture({ waitForMic = false, mode = "dictation", turn }: { waitForMic?: boolean; mode?: "dictation" | "commands"; turn?: () => Promise<void> } = {}) {
   let feed = (_pcm: Float32Array) => {};
   let noSignal = (_waiting: boolean) => {};
   let release = () => {};
@@ -26,7 +26,7 @@ function fixture({ waitForMic = false, mode = "dictation" }: { waitForMic?: bool
     },
     open: async () => (pcm, signal) => new Promise((done, reject) => jobs.push({ pcm, signal, done, fail: () => reject(new Error("failed")) })),
     onState: state => states.push(state),
-    onWords: (text, submit) => { heard.push(text); canSubmit.push(submit); },
+    onWords: (text, submit) => { heard.push(text); canSubmit.push(submit); return turn?.(); },
   });
   return { recorder, states, jobs, heard, canSubmit, feed: (value: number, ms: number) => feed(block(value, ms)),
     noSignal: (waiting: boolean) => noSignal(waiting), release: () => release(), closes: () => closes };
@@ -204,6 +204,53 @@ test("stopping spoken commands cancels queued work and ignores a late result", a
   await tick();
   assert.deepEqual(f.heard, []);
   assert.equal(f.jobs.length, 1);
+});
+
+test("a command said while another is at work is dropped, not run later", async () => {
+  let done = () => {};
+  const f = fixture({ mode: "commands", turn: () => new Promise<void>(resolve => { done = resolve; }) });
+  const say = () => { f.feed(0.1, 150); f.feed(0, 550); };
+  await f.recorder.start();
+  say();
+  await tick();
+  f.jobs[0].done("open the next page");
+  await tick();
+  assert.deepEqual(f.heard, ["open the next page"]);
+  say();
+  say();
+  await tick();
+  assert.deepEqual(f.states.at(-1), { status: "transcribing", listening: true, warning: "command-busy" });
+  done(); // finished, or the person pressed Stop
+  await tick();
+  assert.equal(f.jobs.length, 1, "nothing was held");
+  assert.deepEqual(f.states.at(-1), { status: "listening", warning: "command-busy" });
+  say();
+  await tick();
+  f.jobs[1].done("scroll down");
+  await tick();
+  assert.deepEqual(f.heard, ["open the next page", "scroll down"]);
+  assert.equal(f.states.at(-1)?.warning, undefined);
+  f.recorder.cancel();
+});
+
+test("a command begun before Stop, and finished after it, is dropped too", async () => {
+  let done = () => {};
+  const f = fixture({ mode: "commands", turn: () => new Promise<void>(resolve => { done = resolve; }) });
+  await f.recorder.start();
+  f.feed(0.1, 150);
+  f.feed(0, 550);
+  await tick();
+  f.feed(0.1, 150); // already speaking as the turn starts
+  f.jobs[0].done("open the next page");
+  await tick();
+  done();
+  await tick();
+  f.feed(0.1, 150);
+  f.feed(0, 550);
+  await tick();
+  assert.equal(f.jobs.length, 1);
+  assert.equal(f.states.at(-1)?.warning, "command-busy");
+  f.recorder.cancel();
 });
 
 test("long dictation sends consecutive chunks without dropping samples or treating the tail as submit", async () => {

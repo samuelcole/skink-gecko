@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { DictationButton } from "./DictationButton.tsx";
+import { BUSY, DictationButton } from "./DictationButton.tsx";
 import { dictationEdit } from "./dictation.ts";
 import type { LocalDictation } from "./dictationMic.ts";
 
@@ -37,7 +37,7 @@ export function ComposerDictation({ source, visible, draft, replace, submit, inp
   if (!source.commands || !command) return dictation;
   return <div className="skink-voice">
     {dictation}
-    <DictationButton mode="commands" source={source} disabled={using === "dictation"} note={missed ? "Skink is busy. Say that again when it’s done." : ""}
+    <DictationButton mode="commands" source={source} disabled={using === "dictation"} note={missed ? BUSY : ""}
       onActive={on => {
         if (on) setMissed(false);
         setUsing(now => on ? "commands" : now === "commands" ? null : now);
@@ -45,7 +45,7 @@ export function ComposerDictation({ source, visible, draft, replace, submit, inp
       onWords={async (words, _, signal) => {
         if (pageFullscreen() || signal.aborted) return;
         setMissed(false);
-        // The next one waits for this one's answer.
+        // Until this settles, the recorder drops whatever else is said.
         if (await command(words.trim()) === null && !signal.aborted) setMissed(true);
       }} />
   </div>;
