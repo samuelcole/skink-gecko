@@ -14180,6 +14180,43 @@ class UINext(unittest.TestCase):
         self.wait(lambda: self.rows(m)[0]["status"] == "Stopped.", "Stop to take effect", 15)
         self.assertFalse(m.execute_script("return !!document.querySelector('[data-testid=turn-text]')"))
 
+    def test_restart_to_update_asks_while_skink_is_working(self):
+        server = self.stand_in()
+        server.issues, server.hold_answer = "a-key", threading.Event()
+        self.addCleanup(server.hold_answer.set)
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const { SkinkUpdate } = ChromeUtils.importESModule("resource:///actors/SkinkUpdate.sys.mjs");
+            window.restarts = 0;
+            SkinkUpdate.restart = () => window.restarts++;
+            SkinkUpdate.set({state: "ready", build: 99});
+        """)
+        bar = lambda: m.execute_script("""
+            return [restarts, ...[...document.querySelectorAll("#skink-update > *")].map(part => part.textContent)];
+        """)
+        press = lambda label: m.execute_script("""
+            [...document.querySelectorAll("#skink-update button")].find(b => b.textContent === arguments[0]).click();
+        """, script_args=[label])
+        ready = bar()
+        self.assertEqual(ready[2:], ["Restart to update"])
+        self.run_item(m, "Name a tree")
+        self.pick_otari(m, server)
+        self.wait(lambda: self.chats(server), "the outstanding request", 30)
+        press("Restart to update")
+        self.assertEqual(bar(), [0, "Skink is still working. Restarting now stops it.", "Restart now", "Later"])
+        self.wait(lambda: m.execute_script("return !document.querySelector('.skink-rows-travel')"), "the rows to be there")
+        self.screenshot(m, self._testMethodName)
+        press("Later")
+        self.assertEqual(bar(), ready)
+        press("Restart to update")
+        press("Restart now")
+        self.assertEqual(bar()[0], 1)
+        server.hold_answer.set()
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the turn to end", 30)
+        press("Restart to update")
+        self.assertEqual(bar()[0], 2, "nothing is working, so nothing is asked")
+
     def test_online_answer_survives_a_quit(self):
         """Choose a stand-in online AI, then reopen its answer without asking again."""
         server = self.stand_in()
