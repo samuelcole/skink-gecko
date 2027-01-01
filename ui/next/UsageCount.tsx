@@ -8,11 +8,13 @@ export interface UsageControl {
   pending: boolean;
   enabled: boolean;
   set(enabled: boolean, acknowledge?: boolean): boolean;
+  openPrivacy(): Promise<boolean>;
 }
 
-export function UsageRow({ enabled, change }: {
+export function UsageRow({ enabled, change, openPrivacy }: {
   enabled: boolean;
   change: (enabled: boolean) => void;
+  openPrivacy?: () => void;
 }) {
   return <div className="skink-usage-row">
     <h3 id="skink-usage-label">Share usage counts</h3>
@@ -25,7 +27,10 @@ export function UsageRow({ enabled, change }: {
     <details className="skink-usage-more">
       <summary>What’s sent</summary>
       <p>Skink sends its version, Mac or Windows, and whether this is its first counted use today, this week or this month. Vercel hosts meetskink.com and may log the connection’s IP address. Skink doesn’t keep the address or the report.</p>
-      <p>Privacy page: <span className="skink-usage-address">meetskink.com/privacy</span></p>
+      {openPrivacy ? <a className="skink-usage-link" href="https://meetskink.com/privacy" onClick={event => {
+        event.preventDefault();
+        openPrivacy();
+      }}>Privacy on meetskink.com</a> : <p>Privacy page: <span className="skink-usage-address">meetskink.com/privacy</span></p>}
     </details>
   </div>;
 }

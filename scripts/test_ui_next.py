@@ -1701,6 +1701,7 @@ class UINext(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         app = self.run_app(True, extra_prefs={
+            **self.NO_DOWNLOADS,
             'skink.test.usagePort': server.server_port,
             'intl.accept_languages': 'en-US,x-count-canary',
             'ui.prefersReducedMotion': 1,
@@ -1721,6 +1722,7 @@ class UINext(unittest.TestCase):
         self.assertTrue(app.execute_script('return document.querySelector(".skink-usage-notice details").open'))
         self.assertEqual(app.execute_script('return document.querySelector(".skink-usage-address").textContent'),
                          'meetskink.com/privacy')
+        self.screenshot(app, 'usage-first-details')
         self.assertEqual(requests, [])
         app.execute_script('document.querySelector(".skink-usage-notice .skink-main").click()')
         self.wait(lambda: app.execute_script('return !document.querySelector(arguments[0])', script_args=[notice]), 'the notice to close')
@@ -1760,6 +1762,28 @@ class UINext(unittest.TestCase):
         ''')
         self.settled(lambda: len(requests), 'stable usage count with the switch off')
         self.assertEqual(len(requests), 1, 'Off still suppresses the next day’s report')
+
+        privacy = '[data-testid=settings][open] .skink-usage-link'
+        app.execute_script('document.querySelector("[data-testid=settings] .skink-usage-more summary").click()')
+        self.assertEqual(app.execute_script('return document.querySelector(arguments[0])?.href', script_args=[privacy]),
+                         'https://meetskink.com/privacy')
+        self.screenshot(app, 'usage-settings-details')
+        app.execute_script('''
+            const host = window.skinkPaneHost;
+            const open = host.open;
+            host.open = async function(url, options) {
+                host.open = open;
+                const pane = await open.call(this, url, options);
+                window.usagePrivacyPane = [url, pane.browserId];
+                return pane;
+            };
+            document.querySelector(arguments[0]).click();
+        ''', script_args=[privacy])
+        self.wait(lambda: app.execute_script('''
+            const [url, id] = window.usagePrivacyPane ?? [];
+            return !document.querySelector('[data-testid=settings][open]') &&
+                url === 'https://meetskink.com/privacy' && window.skinkPaneHost.selected()?.browserId === id;
+        '''), 'the privacy page to open in its own selected Skink pane')
 
     def opens_the_new_window(self, m, name):
         self.assertEqual(m.execute_script("return document.documentURI"), "chrome://browser/content/skink/next/shell.xhtml")

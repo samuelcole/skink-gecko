@@ -2453,6 +2453,13 @@
 .skink-usage-row p { grid-column: 1 / -1; max-width: 480px; }
 .skink-pane-root .skink-usage-notice h2:focus-visible { outline: none; }
 .skink-usage-address { user-select: text; }
+.skink-usage-link {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  min-height: 32px;
+  text-underline-offset: .2em;
+}
 .skink-usage-more { grid-column: 1 / -1; }
 .skink-usage-more summary {
   cursor: pointer;
@@ -2495,6 +2502,7 @@
 @media (max-width: 899px) {
   .skink-usage-row .skink-plain,
   .skink-usage-more summary,
+  .skink-usage-link,
   .skink-usage-notice .skink-main { min-height: 44px; }
   .skink-usage-more summary { padding-block: 13px; }
 }

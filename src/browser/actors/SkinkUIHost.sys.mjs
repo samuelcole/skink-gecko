@@ -561,6 +561,13 @@ async function usageControls(window) {
   return {
     get pending() { return choice() <= 0; },
     get enabled() { return choice() === 1 || choice() === 0; },
+    async openPrivacy() {
+      try {
+        // Open a new pane using the same path as the shell's Learn More links.
+        await window.skinkPaneHost.open("https://meetskink.com/privacy", {window: true});
+        return true;
+      } catch { return false; }
+    },
     set(enabled, acknowledge = false) {
       try {
         prefs.setIntPref(`${USAGE_PREF}choice`, acknowledge || choice() > 0 ? (enabled ? 1 : 2) : (enabled ? 0 : -1));

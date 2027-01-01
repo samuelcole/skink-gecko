@@ -238,7 +238,7 @@ With the keyboard, one more press of the arrow at the edge's limit goes past it.
 
 **The whole window.** Only a question that has to be settled first, or Settings, which you opened yourself, takes over everything: no list, address or page, just that and the window's own three buttons. Settings always has a way out. It's the same mat, not a box over a dimmed window.
 
-**Share usage counts.** Before the first AI choice, or once on opening a release that adds the count, show “Help us count” on the mat. Under it, place the switch, its On or Off state, and “What’s sent”. Continue comes after the whole notice. Leaving without continuing acknowledges nothing. The same row lives in Settings, without Continue. In a narrow window the words wrap below the label and switch; each control has a 44px target.
+**Share usage counts.** Before the first AI choice, or once on opening a release that adds the count, show “Help us count” on the mat. Under it, place the switch, its On or Off state, and “What’s sent”. Continue comes after the whole notice. Leaving without continuing acknowledges nothing. The same row lives in Settings, without Continue. The notice shows the privacy page’s address without leaving the notice; the Settings link opens the page in a new Skink pane. In a narrow window the words wrap below the label and switch; each control has a 44px target.
 
 **Sites Skink knows.** When Skink has saved notes about a site, Settings offers the list even if learning is now off. Each row has the site’s saved icon or a globe, its name, and one “Remove” button. A short line below the name describes a saved search only when Skink knows there is one. “Show more” follows the first fifty. “‹ Settings” goes back.
 
