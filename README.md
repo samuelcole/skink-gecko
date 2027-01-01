@@ -10,6 +10,8 @@ Skink turns off Firefox feature rollouts, studies and Firefox Labs. Feature chan
 
 Skink opens to your to-do list. Type what you want to do and press Enter, or pick one of the suggestions. Shift+Enter starts a task but keeps you on the list. To open a page without asking the AI, type just its web address.
 
+A thin line shows that the page is loading. The × beside Back stops it; that button becomes **Reload** when the load ends. Either the page’s × or Skink’s **Stop** ends both the load and Skink’s turn in that task. Reload also ends that turn, without clearing your reply draft or touching your other tasks.
+
 The first time you start a task with the AI, choose **Otari**, **On this Mac** (or this computer) or **ChatGPT**. **Not now** leaves the task on your list. Press the AI’s name to see the available stops, such as **Quick**, **Everyday** and **Deep**. A new stop applies to the next message, not one already sent or waiting. To switch providers, choose **Change AI**. The current provider’s card shows the exact model when known. **Using now** marks the default for new tasks. **Signed in** means you’re signed in to another AI you can choose. If continuing a conversation would send it to another online provider, Skink asks first. Choose **Share** or **Not now**. You can still read the conversation if you say no.
 
 When ChatGPT offers **Deep**, Skink asks for high effort if the model supports it. If not, Skink uses the highest effort below high, or the lowest above it if those are the only listed levels. If the model lists no levels, ChatGPT uses its own default.
