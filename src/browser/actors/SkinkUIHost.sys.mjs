@@ -3693,6 +3693,11 @@ export function connect(window) {
 
       // What new conversations use.
       if (action === "chatModel") {
+        if (args[1] === true) {
+          const route = defaultRoute;
+          if (!route || route.provider === "Local" || route.missing || !route.model) return null;
+          return { provider: route.provider, model: route.model };
+        }
         if (!defaultRoute) return "";
         const { provider, name, destination } = defaultRoute;
         if (provider === "ChatGPT") return provider + " · " + (defaultRoute.missing ? "Unavailable" : defaultRoute.stop);
