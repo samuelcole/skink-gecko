@@ -277,15 +277,17 @@ window only shows the question, and never as a system dialog. There are two:
   `signInNeeded` with a third argument, `true`, and fails: no agent starts and
   no request is made. `startAgent` refuses an online provider without the
   grant that the yes gives. A yes in the old UI doesn't count.
-- When a conversation follows a new default online AI, the host asks the
-  current agent privately for `_skink/chat_provenance` (`{sessionId, account}`).
-  The account ID is the previous one in the chat's saved route. Only an
-  `online` reply verifying use by that account, an agreed saved online route,
-  and a different online AI the person chose let the host skip the question.
-  Another sign-in at the same destination does not count as a different AI.
-  Local, unknown, unavailable and older agents take the asking path. The host
-  checks the account and choice again before honoring the reply. Storage
-  warnings and the checks before sending still apply.
+- Before sending to an online AI, the host asks the agent privately for
+  `_skink/chat_provenance`, naming the previous route's account and, when
+  available, the target pair and its retention. It uses only the agent's
+  classifications, not raw records. A verified online conversation may follow
+  a different default online AI the person chose without asking again, but not
+  across a retention boundary. The latter can apply even within one Otari
+  account. Unknown history, local first sends, older agents and another sign-in
+  still take the ordinary asking path where required. Storage warnings and the
+  checks before sending still apply. Browser chrome, not bundle callers, adds
+  `_meta.skinkAI` to the prompt. It is recorded by the agent at send time, not
+  saved as another window preference. Private windows don't add these facts.
 - When sharing needs an answer, the host pushes
   `shareQuestion` with every open question (`{id, session, provider}`,
   at most one per conversation) and waits. The window shows it

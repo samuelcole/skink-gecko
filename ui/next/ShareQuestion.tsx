@@ -19,14 +19,23 @@ export const USE_ANYWAY = "Use it anyway";
 export const ANOTHER_AI = "Choose another AI";
 export const SHARE = "Share";
 export const NOT_NOW = "Not now";
+export const OPENAI_RETENTION = "OpenAI says it stores content and, on personal plans, may use it to train its models.";
+export const shareLabel = (asked: ShareAsked) => asked.custom ? "Use it" : asked.instead ? USE_ANYWAY :
+  asked.retention ? `Send to ${asked.provider}` : SHARE;
 
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
   const { question, what } = asked.instead ? { question: asked.instead, what: "" } : words(asked.provider);
+  const heading = asked.retention ? `Send this chat to ${asked.provider}?` : question;
+  const keeps = asked.provider === "ChatGPT" ? OPENAI_RETENTION :
+    "Skink can’t tell whether this Otari AI stores what you send.";
   return (
-    <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
+    <div data-testid="share-question" role="group" aria-label={heading} className="skink-permission">
       <QuestionScroll>
         <div role="alert">
-          <p className={asked.instead && "skink-may-store"}>{question}</p>
+          <p className={asked.instead && "skink-may-store"}>{heading}</p>
+          {asked.retention && <p className="skink-share-what">
+            {asked.retention === "fromZero" && "This chat used an Otari AI marked as keeping nothing. "}{keeps}
+          </p>}
           {what && <p className="skink-share-what">{what}</p>}
         </div>
       </QuestionScroll>
