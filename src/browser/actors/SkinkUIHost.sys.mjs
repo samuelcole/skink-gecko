@@ -79,6 +79,7 @@ function memoryDownload() {
 // The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
 const LEAVE = "skink-leave-";
+const CHAT_PROVENANCE = "skink-chat-provenance-";
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -504,6 +505,7 @@ export function connect(window) {
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once. Each with the request itself.
   const pendingAgentRequests = new Map();
+  const provenanceCalls = new Map();
   let agentRoute = null; // what the live agent was started with
   // What new conversations use. Choosing another model changes only this:
   // the agent takes a route with each prompt, so it needn't restart.
@@ -1958,6 +1960,8 @@ export function connect(window) {
     memoryWorks = null;
     visits.discard();
     endEpisode(false);
+    for (const resolve of provenanceCalls.values()) resolve(false);
+    provenanceCalls.clear();
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
     const pending = starting;
@@ -2020,6 +2024,10 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
+            if (typeof parsed.id === "string" && parsed.id.startsWith(CHAT_PROVENANCE)) {
+              provenanceCalls.get(parsed.id)?.(!parsed.error && parsed.result?.priorUse === "online");
+              return;
+            }
             if (layoutRequests.has(parsed.id)) {
               layoutReply(parsed, text);
               return;
@@ -2436,9 +2444,31 @@ export function connect(window) {
 
   const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault);
 
-  // The route this conversation's next message takes, asking first if it was
-  // switched online without a yes here, the sign-in has changed since, or
-  // the model for everything has.
+  async function wasUsedOnline(session) {
+    if (!proc || !registries.has(session)) return false;
+    const id = CHAT_PROVENANCE + Services.uuid.generateUUID();
+    const { promise, resolve } = Promise.withResolvers();
+    provenanceCalls.set(id, resolve);
+    const timer = setTimeout(() => resolve(false), 2000);
+    try {
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/chat_provenance",
+        params: { sessionId: session } }) + "\n").catch(() => resolve(false));
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+      provenanceCalls.delete(id);
+    }
+  }
+
+  // A different online AI, not another sign-in for the same destination.
+  function changedOnlineAI(from, to) {
+    const online = r => r?.provider === "Otari" || r?.provider === "ChatGPT";
+    return online(from) && online(to) && (from.provider !== to.provider ||
+      (from.provider === "Otari" && from.destination !== to.destination));
+  }
+
+  // The next route, asking before an online switch whose prior use or
+  // consent isn't established. Storage is checked separately, in sendPrompt.
   async function agreedRoute(session, chosen, current) {
     const record = chatRoute(session);
     if (!record || record.byDefault) {
@@ -2467,7 +2497,24 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      if (!same && !await agree(session, route, true)) throw new Told(notShared(route));
+      if (!same) {
+        // A saved route can be written before a storage refusal or other
+        // unsent message. Let the agent establish prior use; the route alone
+        // only identifies the kind of switch. Never infer a yes for a new account.
+        if (record?.agreed && chosen === defaultRoute && changedOnlineAI(record.route, route) &&
+            await wasUsedOnline(session)) {
+          current();
+          const signedIn = sameAccount(await onlineRoute(route), route);
+          current();
+          if (!signedIn || chosen !== defaultRoute || !agreedToUse(route)) {
+            throw new Told("Not sent. Choose another AI, then send it again.");
+          }
+          saveChatRoute(session, route, true);
+        } else {
+          current();
+          if (!await agree(session, route, true)) throw new Told(notShared(route));
+        }
+      }
       current();
       return route;
     }

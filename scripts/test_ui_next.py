@@ -121,7 +121,7 @@ record every request, need no model either:
   from before Otari moved too, and goes to where Otari is now.
 - test_another_choice_ends_the_question: choosing another AI or signing out is
   no yes, even if that is stopped or fails, and the words come back.
-- test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
+- test_a_conversation_without_its_route_asks_first: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_closing_the_window_loses_no_words, test_quitting_loses_no_words: both
   boxes and a reply still waiting its turn are back in the next window, and
@@ -16955,15 +16955,10 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.check_places(m)
         self.pick_otari(m, second)
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
-        self.real_type(m, reply, "And a tree")
-        self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, False)
-        self.wait(lambda: "You chose not to share" in said(), "the no to show")
-        self.assertEqual((len(self.chats(first)), self.chats(second)), (1, []))
         self.real_type(m, reply, "And a bird")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True)
-        self.wait(lambda: self.chats(second), "the message to go to the new server")
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new server")
+        self.assertIsNone(self.question(m))
         self.assertIn("Name a flower", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
@@ -20695,8 +20690,8 @@ sys.exit(proc.wait())
         self.assertIn("chose not to share", sent()["error"]["message"])
         self.assertEqual((self.chats(first), self.chats(second)), ([], []))
 
-    def test_a_conversation_outlives_its_server(self):
-        """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
+    def test_a_conversation_without_its_route_asks_first(self):
+        """An old chat can open on a new server, but denial, stop and restart aren't consent."""
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, first, "first-key")
@@ -20707,6 +20702,7 @@ sys.exit(proc.wait())
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
         self.wait(lambda: answers() == 1, "the first answer")
+        m.execute_script('Services.prefs.deleteBranch("skink.chatRoute.")')
 
         self.choose_in_old_ui(m, second)
         m = self.restart(m)
@@ -20922,13 +20918,14 @@ sys.exit(proc.wait())
         self.wait(lambda: any("say fay" in r["body"] for r in other.requests), "a new task to go to the new AI", 30)
         self.conversation(m, "eve")
         self.real_type(m, "[data-testid=composer-input]", "say gus" + Keys.ENTER)
-        self.wait(lambda: self.question(m), "eve's chat to ask before it goes to the new AI", 20)
-        self.assertFalse(any("say gus" in r["body"] for r in (*server.requests, *other.requests)))
+        self.wait(lambda: self.question(m) or any("say gus" in r["body"] for r in other.requests),
+                  "eve's chat to go to the new AI", 20)
+        self.assertIsNone(self.question(m))
+        self.assertFalse(any("say gus" in r["body"] for r in server.requests))
 
     def test_a_reply_after_another_ai_is_chosen_goes_to_that_one(self):
         """Two replies wait in one chat, one written before another Otari server
-        is chosen and one after. Each goes to the AI it was written for, and the
-        second only after a yes."""
+        is chosen and one after. Each goes to the AI it was written for."""
         m, server, _ = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         reply = lambda words: self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
@@ -20942,10 +20939,8 @@ sys.exit(proc.wait())
         time.sleep(1)
         self.let_go(server, "ann")
         self.wait(lambda: "For bob: done." in self.conversation(m, "ann"), "the first reply's answer", 30)
-        self.wait(lambda: self.question(m), "a question before the second goes to the new AI", 20)
-        self.assertFalse(any("say cat" in r["body"] for r in (*server.requests, *other.requests)), "sent before a yes")
-        self.accept_storage_warning(m)
-        self.wait(lambda: "Noted." in self.conversation(m, "ann"), "the second reply's answer", 30)
+        self.wait(lambda: self.question(m) or "Noted." in self.conversation(m, "ann"), "the second reply", 30)
+        self.assertIsNone(self.question(m))
         self.assertFalse(any("say cat" in r["body"] for r in server.requests), "the second went to the old AI")
         self.assertTrue(any("say cat" in r["body"] for r in other.requests))
 
