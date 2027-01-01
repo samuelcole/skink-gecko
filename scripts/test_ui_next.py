@@ -4154,6 +4154,34 @@ class UINext(unittest.TestCase):
         self.conversation(m, 'bob')
         self.wait(lambda: 'For bob: done.' in m.execute_script(conversation), 'Bob finishes normally')
 
+    def test_page_reload_outlasts_the_turn_that_opened_it(self):
+        release_page = threading.Event()
+        release_page.set()
+        m, model, _ = self.errands(release_page=release_page)
+        self.addCleanup(release_page.set)
+        action = 'button[data-testid=page-reload]:enabled'
+        url = f'{model.site}/loading.html'
+
+        self.run_item(m, 'visit loading')
+        self.wait(lambda: self.showing(m) == url and m.execute_script(
+            'return document.querySelector(arguments[0])?.ariaLabel', [action]) == 'Reload page', 'first load', 30)
+        self.assertNotIn('loading', model.thinking, 'Skink is still opening the page, not waiting to answer')
+        was = m.execute_script('return String(window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.innerWindowId)')
+        release_page.clear()
+        self.real_click(m, action)
+
+        # Give the old turn's cancellation time to reach Firefox, but keep the
+        # new response held until then. A cancelled reload cannot show its tail.
+        time.sleep(3)
+        self.assertTrue(m.execute_script('return window.skinkPaneHost.selected().webProgress.isLoadingDocument'),
+                        'the old turn must not stop the person’s reload')
+        reloaded = m.execute_script('return String(window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.innerWindowId)')
+        self.assertNotEqual(reloaded, was, 'Reload started a new document')
+        release_page.set()
+        self.wait(lambda: not m.execute_script('return window.skinkPaneHost.selected().webProgress.isLoadingDocument'), 'reload finished')
+        browser = str(m.execute_script('return window.skinkPaneHost.selected().browserId'))
+        self.assertEqual(self.ui_in_pane(m, browser, "return document.querySelector('p:last-of-type')?.textContent"), 'Second')
+
     def test_page_back_paint_stays_inside_its_target(self):
         site = self.two_pages()
         m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
