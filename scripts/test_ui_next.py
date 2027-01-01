@@ -4973,7 +4973,13 @@ class UINext(unittest.TestCase):
         # Nothing on the list yet: box-on-top, and a suggestion with no fill.
         alone = ghost()
         self.assertEqual(alone[0], "rgba(0, 0, 0, 0)")
-        self.assertEqual(early, self.box_rect(m), "the box moved once the list arrived, items null until then")
+        # Memory can't download here. The bar that says so goes under the box's
+        # last line, and nothing above it moves.
+        self.wait_memory(m, "failed", 30)
+        time.sleep(0.8)
+        now = self.box_rect(m)
+        for side in ("left", "top", "width"):
+            self.assertAlmostEqual(early[side], now[side], delta=0.5, msg="the box moved once the list arrived, items null until then")
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
         p0 = self.box_rect(m)
         self.assertGreater(p0["width"], 0, "the box must actually be laid out")
@@ -5626,7 +5632,8 @@ class UINext(unittest.TestCase):
             m.execute_script("for (const move of window.held) move.finish()")
             self.rows_settled(m)
 
-        self.wait_memory(m, "failed", 30)  # its line moves nothing from here on
+        self.wait_memory(m, "failed", 30)  # its bar stays from here on
+        time.sleep(0.8)
         self.rows_settled(m)
         middle = look()
         self.hold_rows(m)
@@ -5647,7 +5654,7 @@ class UINext(unittest.TestCase):
         self.wait(lambda: look()["height"] >= 100, "the box at its full size over the page")
         self.screenshot(m, f"{self._testMethodName}-over")
         self.real_type(m, "[data-testid=add-input]", Keys.ESCAPE)
-        self.wait(lambda: look()["height"] < 40, "one line again")
+        self.wait(lambda: look()["height"] < 40 + 28, "one line again")
         self.hold_rows(m)
         m.execute_script("window.skinkPaneHost.close(String(window.skinkPaneHost.selected().browserId))")
         self.wait(lambda: not m.execute_script("return document.documentElement.hasAttribute('pages')"), "no page")
@@ -5807,6 +5814,8 @@ class UINext(unittest.TestCase):
 
         self.real_click(m, "[data-testid=item] [data-testid=item-open]")
         self.wait(lambda: self.loading(m).get("box") == "composer", "the bar in the reply")
+        time.sleep(0.8)
+        self.assertEqual(m.execute_script("return document.querySelector('[data-testid=add]').getBoundingClientRect().height"), 32, "the box at the top has no room for it")
         more.set()
         self.wait(lambda: self.loading(m).get("filled") == 75, f"three quarters, not {self.loading(m)}")
         check("reply", box="composer", kind="filling", filled=75, now="75", words="Downloading memory engine 75%")
@@ -8740,8 +8749,10 @@ class UINext(unittest.TestCase):
             return m.execute_script("""
                 const form = document.querySelector(`[data-testid=${arguments[0]}]`), f = form.getBoundingClientRect();
                 const b = form.querySelector(".skink-work, button[type=submit]").getBoundingClientRect(), row = (b.top + b.bottom) / 2;
+                // Skink's bar is under it, with a button of its own.
+                const bottom = form.querySelector(".skink-loading[data-kind]")?.getBoundingClientRect().top ?? f.bottom;
                 return {"left of the button": [b.left - 12, row], "the row's start": [f.left + 14, row],
-                        "the bottom edge": [(f.left + f.right) / 2, f.bottom - 4], "under the button": [(b.left + b.right) / 2, f.bottom - 4]};
+                        "the bottom edge": [(f.left + f.right) / 2, bottom - 4], "under the button": [(b.left + b.right) / 2, bottom - 4]};
             """, [box])
         def presses(box):
             for name, (x, y) in places(box).items():

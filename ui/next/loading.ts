@@ -13,7 +13,7 @@ export interface MemoryState {
   word: MemoryWord;
   /** How much of it is here, while it downloads. Null when that isn't known. */
   percent: number | null;
-  /** Downloading, rather than unpacking what came. */
+  /** Downloading, rather than unpacking what came. Not there before either. */
   downloading?: boolean;
   /** It will download once the local AI has. */
   follows: boolean;
@@ -32,7 +32,7 @@ export function memoryState(said: { enabled: boolean; follows?: boolean; install
   if (state === "installed" || state === "failed" || state === "waiting" || state === "checking") return { word: state, percent: null, follows };
   // Between two tries it's neither, for a moment.
   const downloading = install?.step === "python";
-  return { word: "installing", percent: downloading ? install.percent ?? null : null, downloading, follows };
+  return { word: "installing", percent: downloading ? install.percent ?? null : null, ...(install?.step && { downloading }), follows };
 }
 
 /** What a screen reader says once, as each begins. */
@@ -83,6 +83,8 @@ export function loadingOf({ working, error, asking, progress, percent }: ChoiceS
   // Between the two, until the host says how memory is doing.
   if (memory.word === "" && afterAI && memory.follows) return { ...filling, percent: ofBoth(100, 0) };
   if (memory.word === "" || memory.word === "installed") return null;
+  // Nor is the bar full, and then not, while the download has yet to begin.
+  if (afterAI && memory.downloading === undefined && memory.word !== "checking") return { ...filling, percent: ofBoth(100, 0) };
   if (!memory.downloading) return { of: "memory", kind: "starting", percent: null, words: "Starting memory engine" };
   return { ...filling, percent: afterAI ? ofBoth(100, memory.percent ?? 0) : memory.percent };
 }

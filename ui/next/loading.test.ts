@@ -37,12 +37,15 @@ test("the local AI and memory are one bar that only goes forward", () => {
     loadingOf(ai(60), follows, true),
     loadingOf(ai(100), follows, true),
     loadingOf(idle, follows, true),
+    loadingOf(idle, memory({ state: "waiting" }), true),
+    loadingOf(idle, memory({ state: "not-installed" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python", percent: 50 }), true),
     loadingOf(idle, memory({ state: "installing", step: "python", percent: 100 }), true),
   ];
-  assert.deepEqual(steps.map(step => step?.percent), [0, 0, 56, 93, 93, 93, 96, 100]);
-  assert.deepEqual(steps.map(step => step?.words), [...Array(4).fill("Downloading Skink’s AI"), ...Array(4).fill("Downloading memory engine")]);
+  assert.deepEqual(steps.map(step => step?.percent), [0, 0, 56, 93, 93, 93, 93, 93, 96, 100]);
+  assert.deepEqual(steps.map(step => step?.words), [...Array(4).fill("Downloading Skink’s AI"), ...Array(6).fill("Downloading memory engine")]);
+  assert.equal(loadingOf(idle, memory({ state: "installing", step: "packages" }), true)?.kind, "starting");
   assert.equal(loadingOf(idle, follows, false), null, "an AI that was never downloaded has no part in it");
   // With memory here already, there's only the AI to wait for.
   assert.equal(loadingOf(ai(60), NO_MEMORY, false)?.percent, 60);

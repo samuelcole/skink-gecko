@@ -507,8 +507,18 @@
   --room: calc(var(--loading-room) * 1.25);
 }
 
-:root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
+:root:is([open], [pages]) [data-testid="add"]:not([data-over]):has(> .skink-loading) {
   --room: var(--loading-room);
+}
+
+/* In a short window the choices of AI can fill the box, and it scrolls. They
+   come first. (Closed ones can stay in the document, inert.) */
+@media (height < 700px) {
+  [data-testid="add"]:has(.skink-answer-options):not(:has(.skink-answer-reveal[inert])) {
+    --room: 0px !important;
+
+    & > .skink-loading { display: none; }
+  }
 }
 
 /* Across the bottom, against the inside of the box's edge: it belongs to the

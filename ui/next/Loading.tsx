@@ -57,7 +57,7 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
   }, [wire, about, tries]);
 
   if (choosing.working) settled.current = false;
-  else if (memory.word !== "" && memory.word !== "installing") settled.current = true;
+  else if (memory.word !== "" && memory.word !== "installing" && memory.word !== "waiting") settled.current = true;
   afterAI.current = !choosing.working && choosing.percent === 100 && !settled.current;
   const loading = loadingOf(choosing, memory, afterAI.current);
   const tryAgain = () => {
@@ -82,7 +82,7 @@ export function LoadingBar() {
     const row = rowRef.current;
     if (!on || !row) return;
     const root = document.documentElement;
-    const fit = () => root.style.setProperty("--loading-room", `${row.offsetHeight}px`);
+    const fit = () => root.style.setProperty("--loading-room", `${row.parentElement!.offsetHeight}px`);
     fit();
     root.setAttribute("loading", "");
     const sized = new ResizeObserver(fit); // larger text can take two lines
