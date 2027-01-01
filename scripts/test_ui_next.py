@@ -15179,7 +15179,10 @@ class UINext(unittest.TestCase):
                 """), "the choices to finish opening")
                 self.screenshot(m, f"{provider}-{width}-{mode}-open")
                 self.assertTrue(m.execute_script("""
-                    const buttons = [...document.querySelectorAll('.skink-answer-options button')];
+                    const options = document.querySelector('.skink-answer-options');
+                    const buttons = [...options.querySelectorAll('button')];
+                    const track = options.querySelector('[role=slider]');
+                    if (innerWidth < 900 && [track, ...buttons].some(control => control.getBoundingClientRect().height < 44)) return false;
                     return buttons.length >= 3 && buttons.every(button => {
                       const r = button.getBoundingClientRect();
                       return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
