@@ -11547,6 +11547,77 @@ class UINext(unittest.TestCase):
                     self.real_click(m, "[data-testid=permission-deny]")
                     self.wait(lambda: idle() and not question(), "the question to go", timeout=30)
 
+    def test_button_checks_the_full_name_before_pressing(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prefix = "Details about the garden layout. " * 12
+        (folder / "garden.html").write_text(
+            '<!doctype html><title>Garden</title>'
+            f'<button data-name="visible" aria-label="Garden map" onclick="this.dataset.pressed = 1">{prefix}North</button>'
+            f'<button data-name="accessible" aria-label="{prefix}North" onclick="this.dataset.pressed = 1">Garden paths</button>')
+        url = self.pages_server(folder) + "/garden.html"
+        m = self.run_app(ui_next=True, url=url, extra_prefs=self.NO_DOWNLOADS)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "Garden", "the garden page")
+        results = m.execute_async_script(r"""
+            const done = arguments[0];
+            const global = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal;
+            const actor = global.getActor("SkinkPage"), content = global.getActor("MarionetteCommands");
+            const page = (body, ...args) => content.executeScript(body, args, {sandboxName: "system", newSandbox: true, timeout: 5000});
+            (async () => {
+                const {outline} = await actor.sendQuery("Skink:Outline", {});
+                const refs = [...outline.matchAll(/- button .*\[ref=(e\d+)\]/g)].map(match => match[1]);
+                if (refs.length !== 2) throw new Error("missing button references");
+                const {targets} = await actor.sendQuery("Skink:ActTargets", {refs});
+                const press = async (i, expect) => {
+                    const {ok, reason} = await actor.sendQuery("Skink:ActStep", { step: { do: "click", ref: refs[i] }, expect, approved: true });
+                    return ok ? {ok} : {ok, reason};
+                };
+                const unchanged = [];
+                for (const [i, target] of targets.entries()) unchanged.push(await press(i, target));
+                const control = await page("return document.querySelectorAll('[data-pressed]').length");
+                await page(`
+                    document.querySelectorAll('[data-pressed]').forEach(el => delete el.dataset.pressed);
+                    const visible = document.querySelector('[data-name=visible]');
+                    visible.textContent = visible.textContent.replace(/North$/, 'South');
+                    const accessible = document.querySelector('[data-name=accessible]');
+                    accessible.setAttribute('aria-label', accessible.getAttribute('aria-label').replace(/North$/, 'South'));
+                `);
+                const changed = [];
+                for (const [i, target] of targets.entries()) changed.push(await press(i, target));
+                const {targets: after} = await actor.sendQuery("Skink:ActTargets", {refs});
+                const {nameVersion, ...missing} = after[0];
+                const malformed = await press(0, {...after[0], nameVersion: 7});
+                return {unchanged, control, changed, malformed, missing: await press(0, missing),
+                    displaySame: after.every((target, i) => target.name === targets[i].name),
+                    pressed: await page("return document.querySelectorAll('[data-pressed]').length")};
+            })().then(done, error => done(String(error)));
+        """, script_timeout=15000)
+        self.screenshot(m, self._testMethodName)
+        refused = {"ok": False, "reason": "changed"}
+        self.assertEqual(results, dict(unchanged=[{"ok": True}] * 2, control=2, changed=[refused] * 2,
+                                       malformed=refused, missing=refused, displaySame=True, pressed=0))
+
+    def test_button_names_keep_word_boundaries(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "labels.html").write_text(
+            '<!doctype html><title>Labels</title>'
+            '<button aria-label="Shelf AB">Shelf A B</button>'
+            '<button aria-label="Garden A B">GARDEN<br>A B</button>')
+        url = self.pages_server(folder) + "/labels.html"
+        m = self.run_app(ui_next=True, url=url, extra_prefs=self.NO_DOWNLOADS)
+        self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == "Labels", "the labels page")
+        names = m.execute_async_script(r"""
+            const done = arguments[0];
+            const actor = window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage");
+            (async () => {
+                const {outline} = await actor.sendQuery("Skink:Outline", {});
+                const refs = [...outline.matchAll(/button "(?:Shelf AB|Garden A B)".*\[ref=(e\d+)\]/g)].map(match => match[1]);
+                const {targets} = await actor.sendQuery("Skink:ActTargets", {refs});
+                return targets.map(target => target?.name);
+            })().then(done, error => done(String(error)));
+        """)
+        self.screenshot(m, self._testMethodName)
+        self.assertEqual(names, ["Shelf A B (Shelf AB)", "Garden A B"])
+
     @unittest.skipUnless(os.environ.get("SKINK_SCRIPTED_AGENT"), "needs SKINK_SCRIPTED_AGENT, skink-agent's memory-agent")
     def test_skink_checks_a_button_again_before_it_presses(self):
         """A yes is for the button that was shown. One that has changed since,
@@ -11561,7 +11632,9 @@ class UINext(unittest.TestCase):
             def do_GET(self):
                 self.reply("<!doctype html><title>Shop</title><h1>Shop</h1><button id=b onclick=\"navigator.sendBeacon('/did', this.textContent)\">Next</button>"
                            "<form method=post action=/order><button>See more</button></form>"
-                           "<button aria-label='Show details' onclick=\"navigator.sendBeacon('/did', 'mislabelled')\">Buy for $40</button>")
+                           "<button aria-label='Show details' onclick=\"navigator.sendBeacon('/did', 'mislabelled')\">Buy for $40</button>"
+                           f"<button id=long aria-label='Garden map' onclick=\"navigator.sendBeacon('/did', 'garden')\">{'Garden layout and directions. ' * 12}North</button>"
+                           f"<button id=accessible aria-label='{'Park layout and directions. ' * 12}North' onclick=\"navigator.sendBeacon('/did', 'park')\">Park map</button>")
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
@@ -11593,12 +11666,13 @@ class UINext(unittest.TestCase):
                   .executeScript(body, [], {sandboxName: "system", newSandbox: true, timeout: 5000}).then(value => done(value ?? null), e => done(String(e)));
             """, [body])
 
-        def ask(name):
+        def ask(name, prefix=False):
             outline = m.execute_async_script("""
                 const done = arguments[0];
                 window.skinkPaneHost.selected().browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery("Skink:Outline", {}).then(done, e => done({outline: String(e)}));
             """)["outline"]
-            ref = re.search(rf'button "{re.escape(name)}".*\[ref=(e\d+)\]', outline)
+            rest = '[^"\n]*' if prefix else ''
+            ref = re.search(rf'button "{re.escape(name)}{rest}".*\[ref=(e\d+)\]', outline)
             self.assertTrue(ref, outline)
             before = turns()
             call = dict(name="pages__webpane_act", arguments=dict(actions=[dict(
@@ -11630,6 +11704,21 @@ class UINext(unittest.TestCase):
                 self.assertEqual(did, [], "it pressed something nobody agreed to")
                 if back:
                     in_page(back)
+        for name, prefix, change, hit in (
+            ("Garden map", False, "const b = document.querySelector('#long'); b.textContent = b.textContent.replace(/North$/, 'South')", "garden"),
+            ("Park layout", True, "const b = document.querySelector('#accessible'); b.ariaLabel = b.ariaLabel.replace(/North$/, 'South')", "park"),
+        ):
+            with self.subTest(long_name=name):
+                ask(name, prefix)
+                self.assertTrue(asks(), "it asks before the change")
+                in_page(change)
+                allow()
+                self.assertEqual(did, [], "the old approval didn't press the changed button")
+                ask(name, prefix)
+                self.assertTrue(asks(), "it asks for the current name")
+                allow()
+                self.assertEqual(did, [hit], "an unchanged long name still works through the agent")
+                did.clear()
         ask("Next")
         allow()
         self.assertEqual(did, ["Next"], "unchanged, a yes presses it")

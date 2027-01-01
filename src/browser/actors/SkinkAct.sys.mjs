@@ -14,7 +14,20 @@ const TIME_TYPES = new Set(["date", "time", "datetime-local", "month", "week"]);
 // Pressing Enter in these doesn't send the form they're in.
 const NO_ENTER = new Set(["button", "checkbox", "radio", "file", "reset", "hidden", "range", "color"]);
 const KEYS = { Enter: 13, Escape: 27, Tab: 9, Space: 32, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
-const FACTS = ["role", "name", "under", "secret", "goes", "alike", "nth", "near", "clickAlwaysAsks", "enterAlwaysAsks"];
+const FACTS = ["role", "name", "nameVersion", "under", "secret", "goes", "alike", "nth", "near", "clickAlwaysAsks", "enterAlwaysAsks"];
+const nameSalts = new WeakMap();
+
+// The readable name is shortened. Bind approval to the full redacted names
+// without sending them or retaining them in chrome. The agent echoes this fact.
+function versionOfName(document, names) {
+  let salt = nameSalts.get(document);
+  if (!salt) nameSalts.set(document, salt = Services.uuid.generateUUID().toString());
+  const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
+  hash.init(hash.SHA256);
+  const bytes = new TextEncoder().encode(JSON.stringify([salt, ...names]));
+  hash.update(bytes, bytes.length);
+  return hash.finish(true);
+}
 const SHOW_MS = 400;
 
 /** What a click on `el` really uses: the button around an icon, or the field a label is for. */
@@ -96,19 +109,20 @@ const onButton = el => el.type === "image" ? el.alt : el.hasAttribute("value") |
 // "Country *" is the same field as "Country": the mark says it must be filled in,
 // and a page often keeps it from a screen reader, or draws it with a style.
 const unmarked = text => clean(text.replace(/^[\s*\u2217\uff0a]+|[\s*\u2217\uff0a]+$/gu, ""));
-const sameWords = (a, b) => a.replace(/\s/g, "").toLowerCase() === b.replace(/\s/g, "").toLowerCase();
+const comparedWords = text => text.replace(/\s+/g, " ").trim().toLowerCase();
+const sameWords = (a, b) => comparedWords(a) === comparedWords(b);
 function seen(el, name, hidden) {
   const field = ["input", "select", "textarea"].includes(el.localName);
   const written = ["submit", "button", "reset", "image"].includes(el.type), pressed = !field || written || ["checkbox", "radio"].includes(el.type);
-  if (el.isContentEditable) return name;
+  if (el.isContentEditable) return { name, words: "" };
   const label = field && [...(el.labels ?? [])].find(inView);
   // A wrapping label's innerText includes the entries themselves. Firefox's
   // accessible name excludes the list when reading its own label.
-  if (el.localName === "select" && label?.contains(el)) return name;
+  if (el.localName === "select" && label?.contains(el)) return { name, words: "" };
   const text = el.localName === "input" && written ? onButton(el) : field ? label?.innerText : el.innerText;
   const words = clean(conceal(text ?? "", hidden, hidden.around.has(el) ? hidden.all : undefined)), short = cut(words, 100);
   const told = pressed ? sameWords(name, words) : name.toLowerCase().includes(unmarked(words).toLowerCase());
-  return !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short;
+  return { name: !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short, words };
 }
 
 const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
@@ -178,13 +192,13 @@ export function describe(el, service, hidden) {
   };
   const about = read(el);
   if (!about?.role) return null;
-  let name = seen(el, clean(about.name), hidden);
+  const accessible = clean(about.name);
+  const shown = seen(el, accessible, hidden);
   // Pressing a label presses what it's for, which may go by another name.
   const target = used(el);
-  if (el.localName === "label" && target !== el) {
-    const other = clean(read(target)?.name);
-    if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
-  }
+  const other = el.localName === "label" && target !== el ? clean(read(target)?.name) : "";
+  let name = shown.name;
+  if (other && !sameWords(name, other)) name = name ? `${cut(name, 120)} (${other})` : other;
   // For clicks and arrows, classify the control the step actually touches.
   const open = openList(el) ?? openList(target);
   const list = open ?? (target.localName === "select" ? target : null);
@@ -194,7 +208,9 @@ export function describe(el, service, hidden) {
   // `select` says the role came from a real <select>, never from a page's own
   // role on something else: a div with role="listbox" still reads "listbox",
   // but choose() can't act on it, so the agent must tell the two apart.
-  return { role: open ? (el.localName === "option" ? "option" : "listbox") : list ? "combobox" : about.role.slice(0, 64), name: cut(name, 256), under: headingAbove(el, hidden),
+  const names = [accessible, shown.words, other];
+  const nameVersion = versionOfName(el.ownerDocument, list ? names.map(word => containsCard(word) ? "" : word) : names);
+  return { role: open ? (el.localName === "option" ? "option" : "listbox") : list ? "combobox" : about.role.slice(0, 64), name: cut(name, 256), nameVersion, under: headingAbove(el, hidden),
     secret: !!secretField(list ?? target), select: !!list,
     ...alikeAs(target, hidden),
     goes: target.localName === "a" ? String(target.href ?? "") : "", // never shown, only compared
@@ -478,7 +494,8 @@ export async function targets(document, els, options = []) {
 /** Every fact, and nothing missing: an odd answer never counts as the same. */
 export function same(now, expect, step) {
   const facts = step?.do === "choose" ? [...FACTS, "option", "list"] : FACTS;
-  return !!now && !!expect && facts.every(fact => fact in expect && now[fact] !== undefined && now[fact] === expect[fact]);
+  return !!now && !!expect && typeof expect === "object" && typeof now.nameVersion === "string" && !!now.nameVersion &&
+    facts.every(fact => fact in expect && now[fact] !== undefined && now[fact] === expect[fact]);
 }
 
 /** Why a step may not run on a target that is what it was, or "". */

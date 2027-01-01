@@ -507,7 +507,7 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 ## Acting on a page
 
-Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
+Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. The new UI rechecks the whole name before acting, even if it showed a shorter name when it asked. A changed or replaced target needs a fresh snapshot.
 
 In the new UI, Skink can choose an entry in a page's own drop-down list by its name, in one step. It always asks first, and names the entry, its group and the list. It leaves the list to you if two entries or two lists share a name, if a name is unclear or too long to show in full, if several entries can be chosen, or if the list is for a card, password or code. If the list changes while Skink asks, nothing is chosen.
 
