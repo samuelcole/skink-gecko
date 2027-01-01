@@ -60,10 +60,18 @@ $secret = ConvertTo-SecureString "Sk1nk-$([guid]::NewGuid())" -AsPlainText -Forc
 New-LocalUser skinkperson -Password $secret | Out-Null
 Add-LocalGroupMember -SID S-1-5-32-545 -Member skinkperson
 $person = @{ Credential = [pscredential]::new("$env:COMPUTERNAME\skinkperson", $secret); LoadUserProfile = $true; WorkingDirectory = $env:PUBLIC }
+$mine = @{}
+foreach ($name in 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP') { $mine[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
   # Signing in once makes the profile folder.
   Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', 'exit' -Wait @person
-  $own = Join-Path (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*skinkperson*' }).LocalPath 'AppData\Local\Programs\Skink'
+  $theirs = (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*skinkperson*' }).LocalPath
+  $own = "$theirs\AppData\Local\Programs\Skink"
+  # Start-Process passes on this administrator's folders, and the installer can't unpack in a Temp it can't write to.
+  $env:USERPROFILE = $theirs
+  $env:APPDATA = "$theirs\AppData\Roaming"
+  $env:LOCALAPPDATA = "$theirs\AppData\Local"
+  $env:TEMP = $env:TMP = "$theirs\AppData\Local\Temp"
   $p = Start-Process $installer -PassThru @person -ArgumentList '/S', "/InstallDirectoryPath=`"$own`"" # Mozilla's installer skips an option that is quoted whole.
   if (-not $p.WaitForExit(300000)) { throw 'The install did not finish within five minutes' }
   Check 'installed for one person' (Test-Path "$own\skink.exe")
@@ -73,6 +81,7 @@ try {
   Check "the same files as a first install $($changed.InputObject)" ($changed.Count -eq 0)
   Check 'the copy in Program Files is still there' (Test-Path "$app\skink.exe")
 } finally {
+  foreach ($name in $mine.Keys) { [Environment]::SetEnvironmentVariable($name, $mine[$name]) }
   if ($own) { Close $own; Remove-Item $own -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-LocalUser skinkperson
   Remove-Item $installer -ErrorAction SilentlyContinue # An installer that hangs still holds it. Don't hide why.
