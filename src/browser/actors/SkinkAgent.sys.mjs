@@ -85,15 +85,15 @@ const LocalAddresses = {
 
   began: new WeakMap(), // browser -> the last load to begin there, and whether it was the person's
 
-  kept: new WeakMap(), // browser -> the site it can't leave while a search opens there
+  kept: new WeakMap(), // browser -> the site it can't leave during a search or saved-tool opening
 
   /** While `open` runs, nothing but the person takes `browser` off this site:
    * a request for a page elsewhere is stopped before it's sent. `theirs`: the
    * person did something there meanwhile, which ended that. `open` is given a
    * function that says so. */
-  async keepTo(browser, site, open) {
+  async keepTo(browser, site, open, { exactOrigin = false } = {}) {
     this.start();
-    const rule = { site, theirs: false };
+    const rule = { site, exactOrigin, theirs: false };
     this.kept.set(browser, rule);
     try {
       const result = await open(() => rule.theirs);
@@ -275,7 +275,7 @@ const LocalAddresses = {
     const direct = !proxy || proxy.type === "direct";
     if (topic === "http-on-modify-request") {
       const rule = this.kept.get(browser);
-      if (rule && !ofOneSite(uri, rule.site)) {
+      if (rule && (rule.exactOrigin ? uri.prePath !== rule.site.prePath || uri.userPass : !ofOneSite(uri, rule.site))) {
         subject.cancel(Cr.NS_BINDING_ABORTED);
         return;
       }

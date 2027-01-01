@@ -35,11 +35,12 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
 ];
 
 /** `servers` gives the Otari servers already signed in to. */
-export function ChoiceScreen({ choice, servers, accounts, model }: {
+export function ChoiceScreen({ choice, servers, accounts, model, activeModel }: {
   choice: ModelChoice;
   servers: () => Promise<string[]>;
   accounts: () => Promise<SignedInAccount[]>;
   model: string;
+  activeModel: () => Promise<{ provider: string; model: string } | null>;
 }) {
   const state = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
   const ref = useRef<HTMLDialogElement | null>(null);
@@ -57,6 +58,16 @@ export function ChoiceScreen({ choice, servers, accounts, model }: {
     }, () => {});
     return () => { current = false; };
   }, [state.asking, accounts]);
+
+  const [exact, setExact] = useState<{ provider: string; model: string } | null>(null);
+  useEffect(() => {
+    setExact(null);
+    if (!state.asking) return;
+    let current = true;
+    void activeModel().then(result => { if (current) setExact(result); }, () => {});
+    return () => { current = false; };
+  }, [state.asking, model, activeModel]);
+  const [provider, stop] = model.split(" · ");
 
   // Otari's server address, once Otari is picked.
   const [server, setServer] = useState<string | null>(null);
@@ -176,6 +187,11 @@ export function ChoiceScreen({ choice, servers, accounts, model }: {
           onClick={() => void pick(place)}
         >
           <strong>{name} <small>{choiceNote(place, signedIn, model)}</small></strong>
+          {exact && exact.provider === provider && provider === name && stop !== "Unavailable" && (
+            <small className="skink-choice-exact" data-testid="choice-exact-model">
+              {stop && ["Quick", "Everyday", "Deep"].includes(stop) ? `${stop} · ` : ""}{exact.model}
+            </small>
+          )}
           <span>{detail}</span>
           <small>{needs}</small>
         </button>

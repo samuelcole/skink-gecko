@@ -125,7 +125,7 @@ export async function installModel(job, replace) {
     let last = -1;
     download.onchange = () => {
       const percent = Math.floor(100 * download.currentBytes / bytes);
-      if (percent !== last && !job.cancelled) job.progress("Downloading " + percent + "%");
+      if (percent !== last && !job.cancelled) job.progress("Downloading " + percent + "%", percent);
       last = percent;
     };
     await download.start();

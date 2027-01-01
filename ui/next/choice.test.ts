@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ModelChoice, offeredServer, type Place } from "./choice.ts";
 
 function setup() {
-  const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
+  const calls: { place: Place; progress: (text: string, percent?: number) => void; end: PromiseWithResolvers<boolean> }[] = [];
   const cancelled: Place[] = [];
   const over: string[] = [];
   const choice = new ModelChoice({
@@ -41,7 +41,7 @@ test("ChatGPT's question stays until its sign-in page is in this window", async 
   const chosen = choice.choose("chatgpt");
   assert.equal(choice.getSnapshot().asking, true);
   calls[0].progress("Waiting for you to sign in");
-  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", error: null });
+  assert.deepEqual(choice.getSnapshot(), { asking: false, working: "chatgpt", progress: "Waiting for you to sign in", percent: null, error: null });
   calls[0].end.reject(new Error("Couldn't sign in."));
   await chosen;
   assert.equal(choice.getSnapshot().asking, true);
@@ -66,6 +66,26 @@ test("a download closes the question, reports progress, and holds later tasks to
   assert.deepEqual(await Promise.all([first, later]), [true, true]);
 });
 
+test("a download that brought an AI stays at 100, and a cancelled one leaves nothing", async () => {
+  const { choice, calls } = setup();
+  const first = choice.choose("local");
+  calls[0].progress("Downloading 100%", 100);
+  choice.cancel();
+  assert.equal(choice.getSnapshot().percent, null);
+  calls[0].end.resolve(false);
+  await first;
+  const second = choice.choose("local");
+  calls[1].progress("Downloading 100%", 100);
+  calls[1].end.resolve(true);
+  await second;
+  assert.equal(choice.getSnapshot().percent, 100);
+  const third = choice.choose("local");
+  calls[2].progress("Checking Skink’s AI…");
+  calls[2].end.resolve(true);
+  await third;
+  assert.equal(choice.getSnapshot().percent, null, "one that was here already wasn't downloaded");
+});
+
 test("an interrupted download says why, and the next start asks again", async () => {
   const { choice, calls } = setup();
   const task = choice.ask();
@@ -75,7 +95,7 @@ test("an interrupted download says why, and the next start asks again", async ()
   assert.equal(await task, false);
   assert.equal(choice.getSnapshot().error, "The download stopped.");
   void choice.ask();
-  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, percent: null, error: null });
 });
 
 test("a failed sign-in keeps the question and the task, for another try", async () => {
@@ -84,7 +104,7 @@ test("a failed sign-in keeps the question and the task, for another try", async 
   const failed = choice.choose("otari");
   calls[0].end.reject(new Error("Couldn't sign in."));
   await failed;
-  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "Couldn't sign in." });
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, percent: null, error: "Couldn't sign in." });
   const again = choice.choose("otari");
   assert.equal(choice.getSnapshot().error, null);
   calls[1].end.resolve(true);
@@ -98,7 +118,7 @@ test("backing out of a sign-in leaves the question up without an error", async (
   const chosen = choice.choose("chatgpt");
   calls[0].end.resolve(false);
   await chosen;
-  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, percent: null, error: null });
 });
 
 test("cancelling stops the work, and its late result changes nothing", async () => {
@@ -112,7 +132,7 @@ test("cancelling stops the work, and its late result changes nothing", async () 
   calls[0].progress("late");
   calls[0].end.resolve(true);
   await chosen;
-  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: null });
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, percent: null, error: null });
   choice.cancel();
   assert.equal(await next, false);
 });
@@ -162,7 +182,7 @@ test("a download the person started and lost says why when they try again", asyn
   calls[0].end.reject(new Error("The download stopped."));
   await chosen;
   choice.change();
-  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, error: "The download stopped." });
+  assert.deepEqual(choice.getSnapshot(), { asking: true, working: null, progress: null, percent: null, error: "The download stopped." });
 });
 
 test("the server offered is the last one, and Otari's own is at its new address", () => {
