@@ -84,7 +84,7 @@ export function loadingOf({ working, error, asking, progress, percent }: ChoiceS
   if (memory.word === "" && afterAI && memory.follows) return { ...filling, percent: ofBoth(100, 0) };
   if (memory.word === "" || memory.word === "installed") return null;
   // Nor is the bar full, and then not, while the download has yet to begin.
-  if (afterAI && memory.downloading === undefined && memory.word !== "checking") return { ...filling, percent: ofBoth(100, 0) };
+  if (afterAI && memory.downloading === undefined && memory.word !== "checking" && (memory.word !== "waiting" || memory.follows)) return { ...filling, percent: ofBoth(100, 0) };
   if (!memory.downloading) return { of: "memory", kind: "starting", percent: null, words: "Starting memory engine" };
   return { ...filling, percent: afterAI ? ofBoth(100, memory.percent ?? 0) : memory.percent };
 }

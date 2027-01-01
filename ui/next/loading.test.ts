@@ -37,7 +37,7 @@ test("the local AI and memory are one bar that only goes forward", () => {
     loadingOf(ai(60), follows, true),
     loadingOf(ai(100), follows, true),
     loadingOf(idle, follows, true),
-    loadingOf(idle, memory({ state: "waiting" }), true),
+    loadingOf(idle, memoryState({ enabled: true, install: { state: "waiting" }, follows: true }), true),
     loadingOf(idle, memory({ state: "not-installed" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python", percent: 50 }), true),
@@ -47,7 +47,9 @@ test("the local AI and memory are one bar that only goes forward", () => {
   assert.deepEqual(steps.map(step => step?.words), [...Array(4).fill("Downloading Skink’s AI"), ...Array(6).fill("Downloading memory engine")]);
   assert.equal(loadingOf(idle, memory({ state: "installing", step: "packages" }), true)?.kind, "starting");
   assert.equal(loadingOf(idle, follows, false), null, "an AI that was never downloaded has no part in it");
-  // With memory here already, there's only the AI to wait for.
+  // With memory here already, there's only the AI to wait for. Then memory
+  // starts with the next agent, and nothing says it downloads.
+  assert.deepEqual(loadingOf(idle, memory({ state: "waiting" }), true), { of: "memory", kind: "starting", percent: null, words: "Starting memory engine" });
   assert.equal(loadingOf(ai(60), NO_MEMORY, false)?.percent, 60);
 });
 

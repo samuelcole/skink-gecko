@@ -3302,21 +3302,22 @@ export function connect(window) {
     return useByDefault(LOCAL_ROUTE, result);
   }
 
+  // Whether it's still to come, so that the window can show both as one wait.
+  const memoryFollows = () => memoryDownload().then(service => service.status().state !== "installed", () => false);
+
   // The local model comes first: the two never download at the same time.
   // again: the service can have ended, or work again, since the agent said. Until
   // it answers, `asking` goes with what's known.
   async function memoryState(again = false) {
     if (!defaultRoute || modelJobs.size || (defaultRoute.provider === "Local" && (modelDamaged || !await IOUtils.exists(ownModel ?? modelPath())))) {
-      // Whether it's still to come, so that the window can show both as one wait.
-      const follows = await memoryDownload().then(service => service.status().state !== "installed", () => false);
-      return { enabled: false, install: null, follows };
+      return { enabled: false, install: null, follows: await memoryFollows() };
     }
     if (again && memoryWorks !== null) startMemory();
     if (memoryWorks === false) return { enabled: true, asking: memoryStarting, install: { state: "failed", reason: memoryUnreadable ? "unreadable" : "start" } };
     if (!memoryOn && !await turnMemoryOn()) return { enabled: true, install: { state: "failed" } };
     // This agent started without memory, because the file couldn't be written
     // or the service didn't start. The shell starts another once nothing is running.
-    if (!memoryOn) return { enabled: true, install: { state: "waiting" } };
+    if (!memoryOn) return { enabled: true, install: { state: "waiting" }, follows: await memoryFollows() };
     const liveProc = proc;
     const service = await memoryDownload();
     if (proc !== liveProc || !defaultRoute) return { enabled: false, install: null, follows: service.status().state !== "installed" };
