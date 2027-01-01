@@ -7868,7 +7868,7 @@ class UINext(unittest.TestCase):
 
     def choose(self, m: Marionette, answer: str) -> None:
         """Answers the question of where Skink's AI should run."""
-        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]')"):
+        if m.execute_script("return !document.querySelector('[data-testid=choice]')?.open && !!document.querySelector('[data-testid=change-provider]:not([inert] *)')"):
             self.real_click(m, "[data-testid=change-provider]")
         self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=choice]')?.open"), "the question")
         self.real_click(m, f"[data-testid=choice-{answer}]")
@@ -18844,7 +18844,7 @@ sys.exit(proc.wait())
         self.wait(lambda: "Deep" in self.model_line(m), "the choices to open again")
         self.real_click(m, field)
         self.wait(lambda: "Deep" not in self.model_line(m), "a click away to close the choices")
-        self.real_type(m, field, Keys.COMMAND + "a" + Keys.NULL + Keys.BACKSPACE)
+        self.real_type(m, field, Keys.COMMAND + "a" + Keys.NULL + Keys.BACK_SPACE)
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "Deep" in self.model_line(m), "the three choices to reappear")
         self.photograph_answer_choices(m, "ChatGPT")
