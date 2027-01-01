@@ -15240,18 +15240,16 @@ class UINext(unittest.TestCase):
         self.assertNotIn("Which AI is it?", self.model_line(m))
         self.assertTrue(m.execute_script("return !!document.querySelector('[role=slider][aria-valuetext=Quick]')"))
         self.photograph_answer_choices(m, "Otari")
-        m.execute_script("""
-            Services.prefs.setIntPref('ui.prefersReducedMotion', 1);
-            const track = document.querySelector('[role=slider]');
-            const r = track.getBoundingClientRect();
-            window.synthesizeMouseEvent('mousedown', r.left + 2, r.top + r.height / 2, {button: 0}, {});
-        """)
+        m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', 1)")
+        self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches"),
+                  "the chrome window to receive the motion preference")
         self.assertEqual(m.execute_script("""
             return getComputedStyle(document.querySelector('.skink-answer-reveal')).transitionDuration;
         """), "0s, 0s")
         m.execute_script("""
             const r = document.querySelector('[role=slider]').getBoundingClientRect();
             const x = r.right - 2, y = r.top + r.height / 2;
+            window.synthesizeMouseEvent('mousedown', r.left + 2, y, {button: 0}, {});
             window.synthesizeMouseEvent('mousemove', x, y, {button: 0}, {});
             window.synthesizeMouseEvent('mouseup', x, y, {button: 0}, {});
         """)
