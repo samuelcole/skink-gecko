@@ -21406,7 +21406,7 @@ sys.exit(proc.wait())
 
     def online_switch_after_restart(self, warn=False, replace_account=False):
         first, second = self.stand_in(), self.stand_in()
-        m = self.run_app(ui_next=True)
+        m = self.run_app(ui_next=True, extra_prefs={"ui.prefersReducedMotion": 1})
         self.sign_in(m, first, "first-key")
         self.sign_in(m, second, "second-key")
         self.choose_in_old_ui(m, first)
@@ -21454,6 +21454,7 @@ sys.exit(proc.wait())
             self.accept_storage_warning(m)
             self.wait(lambda: self.chats(second), "the send after the storage answer")
         elif self.question(m):
+            self.assertEqual(self.chats(second), [], "a pending sharing question must hold the send")
             self.wait(lambda: m.execute_script('return document.querySelector("[data-testid=share-no]")?.disabled === false'),
                       "the question to settle")
             self.screenshot(m, self._testMethodName)
