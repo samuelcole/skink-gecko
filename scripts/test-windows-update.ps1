@@ -42,7 +42,7 @@ python "$PSScriptRoot\windows-installer-icon.py" "$repo\branding\firefox.ico" "$
 if ($LASTEXITCODE) { throw 'No branded stub' }
 icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 
-$runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $env:SKINK_TEST_FOLDER = $work
 
 function Check($What, $Ok) {
@@ -65,7 +65,7 @@ function StopAll {
 function OldApp($Folder) {
   StopAll
   Remove-Item "$Folder*", "$work\opened.txt", "$work\installed.txt", "$work\hanging" -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-ItemProperty $runOnce SkinkUpdate -ErrorAction SilentlyContinue
+  Remove-ItemProperty $run SkinkUpdate -ErrorAction SilentlyContinue
   New-Item -ItemType Directory "$Folder\bin" | Out-Null
   Copy-Item "$work\old.exe" "$Folder\skink.exe"
   Set-Content "$Folder\bin\agent.txt" 'old agent'
@@ -81,10 +81,10 @@ function Is($Folder, $Version) {
     (Test-Path "$Folder\kept.txt")
 }
 function Clean($Folder) { @(Get-Item "$Folder.*" -ErrorAction SilentlyContinue).Count -eq 0 }
-function Retry { (Get-ItemProperty $runOnce -ErrorAction SilentlyContinue).PSObject.Properties['SkinkUpdate'] }
-function Update($Folder, $Id = 0, $More = @()) {
-  Start-Process "$work\setup\setup.exe" -PassThru -WorkingDirectory $work -ArgumentList (
-    @('/S', "/SkinkUpdate=$Id", "`"/InstallDirectoryPath=$Folder`"", "`"/SkinkInstaller=$work\setup\setup.exe`"") + $More)
+function Retry { (Get-ItemProperty $run -ErrorAction SilentlyContinue).PSObject.Properties['SkinkUpdate'] }
+function Update($Folder, $Id = 0) {
+  Start-Process "$work\setup\setup.exe" -PassThru -WorkingDirectory $Folder -ArgumentList (
+    @('/S', "/SkinkUpdate=$Id", "`"/InstallDirectoryPath=$Folder`"", "`"/SkinkInstaller=$work\setup\setup.exe`""))
 }
 # Windows says so itself when policy refuses an administrator request. Close that message, as a person would.
 Add-Type @'
@@ -155,14 +155,6 @@ Test 'an update waits for Skink, installs and reopens it' {
   Check 'the retry is gone' (-not (Retry))
 }
 
-Test 'an update on quitting does not reopen Skink' {
-  OldApp $app
-  Finish (Update $app 0 '/SkinkReopen=false')
-  Check 'the new version is complete' (Is $app 'new')
-  Start-Sleep 1
-  Check 'nothing opened' (@(Opened).Count -eq 0)
-}
-
 foreach ($how in 'partial', 'error') {
   Test "a failed install ($how) puts the old version back" {
     OldApp $app
@@ -203,6 +195,9 @@ Test 'a copy that stays open stops the update before anything changes' {
   Check 'the old version is complete' (Is $app 'old')
   Check 'no install was tried' (-not (Test-Path "$work\installed.txt"))
   Check 'nothing is left beside it' (Clean $app)
+  Start-Sleep 1
+  Check 'no second copy opened' (@(Opened).Count -eq 1)
+  Check 'the retry is gone' (-not (Retry))
 }
 
 # A standard user, whose requests for an administrator Windows refuses by itself.

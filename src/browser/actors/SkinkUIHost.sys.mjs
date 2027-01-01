@@ -458,6 +458,12 @@ function readSiteFile(attributes, origin, path) {
   });
 }
 
+// Each open window's prompts being prepared or answered.
+const windowTurns = new Set();
+
+/** Whether Skink is working on a task in any window. */
+export const tasksWorking = () => [...windowTurns].some(turns => turns.size);
+
 /**
  * @param {Window} window - the chrome window calling in; must be the new
  *   UI's shell document itself, with the system principal.
@@ -537,6 +543,8 @@ export function connect(window) {
   const passageClicks = new Map(); // session -> the click on a passage still being answered
   // The prompts being prepared or answered, by session: {id, session, route, sent, cancelled, at, hasPage, reading?}.
   const turns = new Map();
+  windowTurns.add(turns);
+  window.addEventListener("unload", () => windowTurns.delete(turns), {once: true});
   const running = turn => turns.get(turn.session) === turn;
   let localVerified = false;
   let ownModel = null; // a model file other than Skink's own that the agent was started with

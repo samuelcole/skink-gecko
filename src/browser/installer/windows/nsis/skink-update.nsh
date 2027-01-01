@@ -4,7 +4,7 @@
 
 # Skink's update mode for Firefox's installer. Skink runs the new installer as
 #   setup.exe /SkinkUpdate=<pid> /InstallDirectoryPath=<folder>
-#             [/SkinkInstaller=<this installer's path>] [/SkinkReopen=false]
+#             [/SkinkInstaller=<this installer's path>]
 # and keeps running until the file <folder>.ready-<pid> appears, which means
 # that permission was given. If the installer exits without it, nothing changed.
 #
@@ -16,17 +16,17 @@
 #   <folder>.old   the whole old version. While it exists, the update isn't finished
 #   <folder>.trash a folder being deleted
 #
-# After a power cut, RunOnce starts the same update again at the next sign-in.
-# It finds <folder>.old and starts over from that.
+# After a power cut, Windows starts the same update again at each sign-in until
+# it finishes. It finds <folder>.old and starts over from that. (RunOnce would
+# forget it after one try, even if the person said no.)
 
 !ifndef SkinkProgressText
 !define SkinkProgressText "Updating Skink${U+2026}"
 !endif
-!define SKINK_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
+!define SKINK_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Var SkinkPid
 Var SkinkInstaller
-Var SkinkReopen
 Var SkinkElevated
 Var SkinkTries
 Var SkinkResult
@@ -92,7 +92,7 @@ FunctionEnd
 ; These two run as the person who started the update, not as the administrator
 ; who approved it. UAC.dll gives them that process's own variables.
 Function SkinkForget
-  DeleteRegValue HKCU "${SKINK_RUN_ONCE}" "SkinkUpdate"
+  DeleteRegValue HKCU "${SKINK_RUN}" "SkinkUpdate"
 FunctionEnd
 
 Function SkinkOpen
@@ -171,7 +171,6 @@ Function SkinkUpdate
 
   ${SkinkOption} InstallDirectoryPath $INSTDIR
   ${SkinkOption} SkinkInstaller $SkinkInstaller
-  ${SkinkOption} SkinkReopen $SkinkReopen
   StrCpy $0 "$INSTDIR" 1 -1
   ${If} $0 == "\"
     StrCpy $INSTDIR "$INSTDIR" -1
@@ -190,7 +189,8 @@ Function SkinkUpdate
   ${IfNot} ${Errors}
     StrCpy $SkinkElevated "1"
   ${ElseIf} $SkinkInstaller != ""
-    WriteRegStr HKCU "${SKINK_RUN_ONCE}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR" "/SkinkInstaller=$SkinkInstaller"'
+    ; Windows reads at most 260 characters here, so it's kept short.
+    WriteRegStr HKCU "${SKINK_RUN}" "SkinkUpdate" '"$SkinkInstaller" /SkinkUpdate=0 "/InstallDirectoryPath=$INSTDIR"'
   ${EndIf}
 
   ; With permission given, ElevateUAC runs this program again as an
@@ -283,7 +283,7 @@ Function SkinkUpdate
   ${If} $SkinkResult != "not restored"
     !insertmacro SkinkAsPerson SkinkForget
   ${EndIf}
-  ${If} $SkinkReopen != "false"
+  ${If} $SkinkResult != "in use" ; Then a copy is still open.
     !insertmacro SkinkAsPerson SkinkOpen
   ${EndIf}
   ${If} $SkinkResult == "ok"

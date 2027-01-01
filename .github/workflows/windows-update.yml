@@ -1,14 +1,19 @@
 name: Check the Windows update mode
 
-# Minutes, not hours: it builds a stand-in app and installer, not Firefox.
+# Minutes, not hours: it builds a stand-in app and installer, not Firefox, and
+# puts this branch's updater in the last signed release.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/windows-update.yml
       - firefox.txt
+      - scripts/overlay-windows.py
       - scripts/test-windows-update.ps1
+      - scripts/test_windows_update.py
       - scripts/windows-update/**
+      - src/browser/actors/SkinkUpdate.sys.mjs
+      - src/browser/base/content/skink/next/update.mjs
       - src/browser/installer/windows/**
 
 permissions:
@@ -17,7 +22,7 @@ permissions:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,6 +32,33 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
           & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /VERSION
-      - name: Check updates
+      - name: Check the installer's update mode
         shell: pwsh
         run: scripts/test-windows-update.ps1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Put the updater in a signed release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory release | Out-Null
+          gh release download build-6 --repo $env:GITHUB_REPOSITORY --pattern 'skink-*-setup.exe' --output release/setup.exe
+          $hash = (Get-FileHash release/setup.exe).Hash
+          if ($hash -ne '910c9cae12e2387a0606b2876f13424b2e8ddc4b45c1ae072372fc09efbf9cf8') { throw "Unexpected digest $hash" }
+          7z x -y -orelease/files release/setup.exe | Out-Null
+          python scripts/overlay-windows.py release/files/core
+          python -m pip install -q marionette_driver==3.8.0 psutil==5.9.8
+      - name: Check the updater
+        env:
+          PYTHONUTF8: 1
+        run: python scripts/test_windows_update.py release/files/core release/setup.exe --output results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-update-results
+          path: results
+          if-no-files-found: ignore
