@@ -8071,6 +8071,15 @@ class UINext(unittest.TestCase):
         self.choose(m, "local")
         self.wait(lambda: "Skink’s AI didn’t download. Try again" in line(), "the line to say so")
         self.screenshot(m, f"{self._testMethodName}-line")
+        # Try again asks again. After a no the button is gone, and the box has the keyboard.
+        m.execute_script("document.querySelector('[data-testid=model-retry]').focus()")
+        self.real_click(m, "[data-testid=model-retry]")
+        self.choose(m, "cancel")
+        self.wait(lambda: m.execute_script("return document.activeElement?.dataset.testid") == "add-input", "the box to have the keyboard")
+        self.assertEqual(self.loading(m)["bars"], 0)
+        self.real_click(m, "[data-testid=model-change]")
+        self.choose(m, "local")
+        self.wait(lambda: "Skink’s AI didn’t download. Try again" in line(), "the line to say so again")
         self.real_click(m, "[data-testid=model-change]")
         self.wait(lambda: "couldn’t finish the download" in (m.execute_script(
             "return document.querySelector('[data-testid=choice-error]')?.textContent") or ""), "the question to say why")

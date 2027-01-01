@@ -601,7 +601,8 @@
   }
 
   /* The box's edge is a real one here, and focus is a line outside it. */
-  :is([data-testid="add"], [data-testid="composer"]) .skink-loading {
+  :is([data-testid="add"], [data-testid="composer"]) .skink-loading,
+  :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
     --edge-line: 0px;
   }
 }
@@ -641,6 +642,11 @@
 
 .skink-model .skink-loading-failed {
   margin-inline-start: 0;
+}
+
+/* With the list put away the words are too, and red never says it alone. */
+:root[tasks-hidden]:not([open]) [data-testid="add"] .skink-loading[data-kind="failed"] {
+  display: none;
 }
 
 /* Choosing an answer needs the line to itself. */

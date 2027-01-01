@@ -10,11 +10,13 @@ import { loadingOf, memoryState, NO_MEMORY, type Loading, type MemoryState } fro
 
 export interface LoadingNow {
   loading: Loading | null;
+  /** The question where the AI should run is open, with the keyboard. */
+  asking: boolean;
   tryAgain: () => void;
 }
 
 /** What's on its way, for whichever box is there to type in. */
-export const LoadingContext = createContext<LoadingNow>({ loading: null, tryAgain: () => {} });
+export const LoadingContext = createContext<LoadingNow>({ loading: null, asking: false, tryAgain: () => {} });
 
 /** Asks the host how memory is doing, again whenever `about` changes, and each
  * second while that can change by itself. */
@@ -23,8 +25,9 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
   const [saveFailed, setSaveFailed] = useState(false);
   useEffect(() => wire.memory.onSaveFailed(() => setSaveFailed(true)), [wire]);
   const [tries, setTries] = useState(0);
-  // The AI's piece stays until memory has come, or hasn't. Only once all of
-  // the AI is here: a download that's stopped leaves nothing behind.
+  // The AI's piece stays until memory has come, or hasn't. Only for an AI that
+  // works now: the choice forgets the percent of a download that's stopped.
+  const settled = useRef(false);
   const afterAI = useRef(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,14 +56,15 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
     };
   }, [wire, about, tries]);
 
-  if (choosing.working) afterAI.current = choosing.working === "local" && memory.follows && choosing.percent === 100;
-  else if (choosing.error || (memory.word !== "" && memory.word !== "installing")) afterAI.current = false;
+  if (choosing.working) settled.current = false;
+  else if (memory.word !== "" && memory.word !== "installing") settled.current = true;
+  afterAI.current = !choosing.working && choosing.percent === 100 && !settled.current;
   const loading = loadingOf(choosing, memory, afterAI.current);
   const tryAgain = () => {
     if (loading?.of === "ai") choice.change();
     else void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1));
   };
-  return { memory, saveFailed, now: { loading, tryAgain } };
+  return { memory, saveFailed, now: { loading, asking: choosing.asking, tryAgain } };
 }
 
 /** The bar along the bottom of a box. It's always there, so that it can fade
@@ -89,13 +93,13 @@ export function LoadingBar() {
 /** A failure's few words, in the box, with the way to try again. A screen
  * reader hears memory's from the line in the list. */
 export function LoadingFailed() {
-  const { loading, tryAgain } = useContext(LoadingContext);
+  const { loading, asking, tryAgain } = useContext(LoadingContext);
   // The button goes with the failure. If it had the keyboard, or the question
   // it opened gives the keyboard back to it, the box gets it instead.
   const pressed = useRef(false);
   const there = !!loading?.words;
   useEffect(() => {
-    if (there || !pressed.current) return;
+    if (there || asking || !pressed.current) return;
     pressed.current = false;
     const timer = setTimeout(() => {
       const now = document.activeElement;
@@ -103,7 +107,7 @@ export function LoadingFailed() {
       ["composer-input", "add-input"].map(name => document.querySelector<HTMLElement>(`[data-testid=${name}]`)).find(el => el?.getClientRects().length)?.focus();
     });
     return () => clearTimeout(timer);
-  }, [there]);
+  }, [there, asking]);
   if (!loading?.words) return null;
   const [words, again] = loading.words;
   const ai = loading.of === "ai";

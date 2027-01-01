@@ -62,7 +62,9 @@ const FAILED: Partial<Record<MemoryWord, [string, string]>> = {
 };
 
 /** `afterAI`: the local AI was downloaded just before, so its piece stays, full. */
-export function loadingOf({ working, error, asking, percent }: ChoiceState, memory: MemoryState, afterAI: boolean): Loading | null {
+export function loadingOf({ working, error, asking, progress, percent }: ChoiceState, memory: MemoryState, afterAI: boolean): Loading | null {
+  // A file that was here already is only checked.
+  if (working === "local" && progress && percent === null) return { of: "ai", kind: "starting", parts: [] };
   // Empty until the first of it is here: a full line would drop back to nothing.
   if (working === "local") return { of: "ai", kind: "filling", parts: memory.follows ? [percent ?? 0, 0] : [percent ?? 0] };
   if (working) return null;

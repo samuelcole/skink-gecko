@@ -139,7 +139,7 @@ function useTaskAI(item: Item, state: ListState) {
   const corner = useContext(ModelName).split(" · ")[0];
   const provider = item.sessionId && state.providers.get(item.sessionId);
   if (!state.together || !provider || (provider === "Local" && item.status === "queued")) return null;
-  const name = provider === "Local" ? (navigator.platform.startsWith("Mac") ? "On this Mac" : "On this computer")
+  const name = provider === "Local" ? (navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device")
     : provider === "ChatGPT" || provider === "Otari" ? provider : null;
   if (!name || name === corner) return null;
   return provider === "Local" ? `Using ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI` : `Using ${name}`;
@@ -2701,7 +2701,13 @@ function MemoryRow({ memory: { word }, saveFailed, hidden }: { memory: MemorySta
   // That it works is news only to someone who heard that it didn't yet.
   const missed = useRef(false);
   if (status && status !== "installed" && status !== "checking") missed.current = true;
-  else if (!status && word === "installed") missed.current = false; // heard, before another AI was chosen
+  // Heard, and then another AI was chosen: it's no news when that's done.
+  const told = useRef(false);
+  if (status === "installed" && missed.current) told.current = true;
+  else if (told.current) {
+    told.current = false;
+    missed.current = !!status && status !== "checking";
+  }
   const said = state === "saveFailed" || (status === "installed" && !missed.current) ? "" : MEMORY_WORDS[status];
 
   const rowsRef = useRef<Map<string, RowSnap> | null>(null);
@@ -2758,7 +2764,7 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   // The bar shows a download, so its words are only read out.
   return choosing.working === "local" ? (
     <span className="skink-model-coming">
-      {navigator.platform.startsWith("Mac") ? "On this Mac" : "On this computer"}
+      {navigator.platform.startsWith("Mac") ? "On this Mac" : "On this device"}
       <span data-testid="model-progress" className="skink-visually-hidden">{progress}</span>
       <button type="button" data-testid="model-cancel" aria-label="Cancel the download" title="Cancel the download" onClick={() => choice.cancel()}>
         <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" /></svg>

@@ -24,6 +24,7 @@ test("memory alone fills one piece, then starts, then is gone", () => {
 test("the local AI comes first, and the bar never goes back", () => {
   const follows = memoryState({ enabled: false, install: null, follows: true });
   const ai = (percent: number | null) => ({ ...idle, working: "local" as const, percent });
+  assert.equal(loadingOf({ ...ai(null), progress: "Checking Skink’s AI…" }, follows, false)?.kind, "starting", "a file that was here already");
   const steps = [
     loadingOf(ai(null), follows, false),
     loadingOf(ai(0), follows, true),

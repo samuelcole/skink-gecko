@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ModelChoice, offeredServer, type Place } from "./choice.ts";
 
 function setup() {
-  const calls: { place: Place; progress: (text: string) => void; end: PromiseWithResolvers<boolean> }[] = [];
+  const calls: { place: Place; progress: (text: string, percent?: number) => void; end: PromiseWithResolvers<boolean> }[] = [];
   const cancelled: Place[] = [];
   const over: string[] = [];
   const choice = new ModelChoice({
@@ -64,6 +64,26 @@ test("a download closes the question, reports progress, and holds later tasks to
   calls[0].end.resolve(true);
   await chosen;
   assert.deepEqual(await Promise.all([first, later]), [true, true]);
+});
+
+test("a download that brought an AI stays at 100, and a cancelled one leaves nothing", async () => {
+  const { choice, calls } = setup();
+  const first = choice.choose("local");
+  calls[0].progress("Downloading 100%", 100);
+  choice.cancel();
+  assert.equal(choice.getSnapshot().percent, null);
+  calls[0].end.resolve(false);
+  await first;
+  const second = choice.choose("local");
+  calls[1].progress("Downloading 100%", 100);
+  calls[1].end.resolve(true);
+  await second;
+  assert.equal(choice.getSnapshot().percent, 100);
+  const third = choice.choose("local");
+  calls[2].progress("Checking Skink’s AI…");
+  calls[2].end.resolve(true);
+  await third;
+  assert.equal(choice.getSnapshot().percent, null, "one that was here already wasn't downloaded");
 });
 
 test("an interrupted download says why, and the next start asks again", async () => {

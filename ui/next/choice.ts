@@ -48,7 +48,8 @@ export interface ChoiceState {
   asking: boolean;
   working: Place | null;
   progress: string | null;
-  /** How much of a download is here. */
+  /** How much of a download is here. Once the local AI it brought is in use,
+   * it stays at 100; nothing is kept of one that stopped. */
   percent: number | null;
   error: string | null;
 }
@@ -177,7 +178,8 @@ export class ModelChoice {
     this.#unmarked = unmarked && address !== undefined ? address : null;
     // A failed sign-in asks again. Closing its last page counts as Cancel.
     const ready = result === true;
-    this.#set({ asking: result === false && place !== "local", working: null, progress: null, percent: null, error });
+    const percent = ready && place === "local" && this.#state.percent !== null ? 100 : null;
+    this.#set({ asking: result === false && place !== "local", working: null, progress: null, percent, error });
     if (ready) this.#host.ready?.(attempt, place);
     if (!this.#state.asking) this.#settle(ready);
   }
