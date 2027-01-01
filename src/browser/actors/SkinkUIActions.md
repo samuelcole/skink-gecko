@@ -335,6 +335,11 @@ HTTP 4xx/5xx response is an error, not a success, and so is a local address
 the agent didn't mark `_meta.skink.typed`; with `search`, see below) and the visible pane's own
 WebMCP tools (`SkinkAgent.page()`), exposed as `<host_port>_page__<tool>` so
 skink-agent's `siteTool()` regex finds them and asks before every call.
+Deleting a task revokes its registry when the agent confirms the removal.
+With several tasks on, a session's registry otherwise lasts until it is
+replaced by a reload or the agent disconnects. With several tasks off,
+starting another session retires the previous registry.
+
 Tools are offered only while the pane is the shown one, and republished
 whenever it reports, navigates, or is shown or hidden. Every dispatch
 re-checks, immediately before running it, that the pane is connected and

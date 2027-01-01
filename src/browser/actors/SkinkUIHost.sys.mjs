@@ -523,7 +523,7 @@ export function connect(window) {
   // the address the agent knows it by.
   const lent = new Map();
   const lentKey = route => JSON.stringify([route.provider, route.account, route.provider === "Otari" ? route.destination : ""]);
-  const removals = new Map(); // id of a request to remove an item -> its session
+  const removals = new Map(); // removal request id -> session and whether to forget its saved AI choice
   const fresh = new Set(); // sessions made here that no model has seen yet
   // The live agent's ChatGPT adapters, by account. Each keeps its account's
   // port until the agent stops, so going back to an account uses it again.
@@ -2126,7 +2126,15 @@ export function connect(window) {
               return;
             }
             if (removals.has(parsed.id)) {
-              if (!parsed.error) forgetChatRoute(removals.get(parsed.id));
+              const { session, forgetRoute } = removals.get(parsed.id);
+              if (!parsed.error) {
+                const registry = registries.get(session);
+                if (registry) {
+                  SkinkPagesServer.revoke(registry.token);
+                  registries.delete(session);
+                }
+                if (forgetRoute) forgetChatRoute(session);
+              }
               removals.delete(parsed.id);
             }
             if (initializing !== undefined && parsed.id === initializing) {
@@ -2890,8 +2898,11 @@ export function connect(window) {
       params.mcpServers = startSession(msg.id, msg.method, msg.method === "session/load" ? params.sessionId : undefined);
     }
     if (removes) {
-      const [session] = [...addresses].find(([, record]) => record.item === params.id) ?? [];
-      if (session) removals.set(msg.id, session);
+      const [withAddress] = [...addresses].find(([, record]) => record.item === params.id) ?? [];
+      // A completed task can still have a registry after its pane closes and
+      // drops its address. Use the task's session for page-key cleanup only.
+      const session = withAddress ?? moved.get("item:" + params.id);
+      if (session) removals.set(msg.id, { session, forgetRoute: Boolean(withAddress) });
     }
     const rebuilt = { jsonrpc: "2.0", method: msg.method, params };
     if (msg.id !== undefined) rebuilt.id = msg.id;
