@@ -26,6 +26,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which
    - If `main` moved during the squash, compare the landed change with the gated one (`git diff <landed>^ <landed>` against `git diff <gated-base> <gated-commit>`), release the lock, and rerun the gates on the landed commit in a clean worktree. Until they pass, the PR is merged but not verified. A failure there is a fix on `main`, which you report to the maintainer straight away.
 6. **Reconcile.**
    - Comment on the SKK issue with the approved head, the landed commit, the checks run, and remaining work.
+   - If you're the Fleet manager and the PR is tracked, run `pr-release` now. Its session can't finish pre-close until you do.
    - Make the Linear changes below with the inputs and state IDs in the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls).
    - Move the issue to Done only when its required outcome is delivered. Merged isn't always delivered: an issue that still needs a pin, a packaged check or a signed trial goes to Backlog with the exact next steps. That alone doesn't keep its session open.
    - **Follow the project.** The issue's Linear project is its work stream (see the workflow's [Work streams and filing issues](../../../docs/agent-workflow.md#work-streams-and-filing-issues)). The next session starts fresh from `/start`, so settle what comes next in Linear, not in the chat:
@@ -39,10 +40,11 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge), which
    - Report merged and verified separately.
 7. **Bring the root checkout up to date.** Sessions load skills and the workflow from the root checkout, so it should match `main` after a merge. Find it with `ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`. Run `git fetch origin`, then, only if `git -C "$ROOT" symbolic-ref --short HEAD` is `main` and `git -C "$ROOT" status --porcelain --untracked-files=no` is empty, run `git -C "$ROOT" merge --ff-only origin/main`. Otherwise, or if the fast-forward refuses, leave the root as it is and report its branch and why. The root may hold the maintainer's own work: never stash, reset, switch branches, or commit there.
 8. **Close the landed session.** Merging isn't finished until each session whose PR landed is closed, or the maintainer knows why it's open.
-   - **It's this session:** run [pre-close](../pre-close/SKILL.md) now.
-   - **You're its Fleet manager:** run `pr-release` if the PR is tracked, then ask the session to run pre-close, unless `status` already shows it pre-closed. When it reports back, do every check in [closing a session](../../../docs/managing.md#closing-a-session) and close its tab, without waiting to be asked. Don't mail it in between: that clears its `pre-closed` record.
+   - **It's this session:** deal with any others first, then run [pre-close](../pre-close/SKILL.md). Skip this if you're the manager, or already in pre-close.
+   - **You're its Fleet manager:** ask the session to run pre-close, unless `status` already shows it pre-closed. Once `status` does, do every check in [closing a session](../../../docs/managing.md#closing-a-session) and close its tab, without waiting to be asked. Don't mail it in between: that clears its `pre-closed` record.
    - **Another session in your fleet:** tell the manager what landed. The manager does the rest.
    - **Outside Fleet:** you can't ask another session to pre-close or close its tab. It may wake by itself when its PR lands. Otherwise, tell the maintainer which tab needs pre-close. They close it.
+   - **Its tab is already closed:** say so. There's nothing to ask it.
 
    A session with another open PR, unfinished work or a failed pre-close check stays open. Tell the maintainer which one and why.
 

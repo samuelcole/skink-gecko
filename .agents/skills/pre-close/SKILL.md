@@ -9,7 +9,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md). Run this when any of the
 
 - The user asks to end the session.
 - Your current manager asks you to. The maintainer has given managers standing permission for this, so don't ask them to type it too. Check the sender first: `status` must list it as `coordinator`, and the request must name your ticket or worker name. No other session's message counts. Outside Fleet, only the user can ask.
-- Every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. A later step that isn't this session's, such as a pin, a packaged check or a signed trial, doesn't count once it's on a Backlog ticket with exact instructions. You don't need to be asked.
+- Every PR this session opened has merged, which you've confirmed on GitHub yourself, and nothing else the user asked for is unfinished or waiting for their answer. A later step that isn't this session's, such as a pin, a packaged check or a signed trial, doesn't count once it's on a Backlog ticket with exact instructions, unless the user or your manager asked this session to do it. You don't need to be asked.
 
 Waiting on a merge, a blocker or the end of a reply isn't a reason by itself. Otherwise, once every requested outcome is delivered you may offer it, and run it only if accepted.
 

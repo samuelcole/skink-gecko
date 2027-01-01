@@ -45,7 +45,7 @@ Rules: [the workflow](../../../docs/agent-workflow.md#approval-and-merge). The m
 9. **Finish, whatever happened.** Release the lock if you still hold it (step 2), and remove the candidate worktrees you made. Report what landed, what was dropped, left out or not reached and why, what wasn't tested, and `main`'s new commit. PRs that weren't reached keep their approval, so the next `/merge-all` picks them up.
 
    Then do [merge](../merge/SKILL.md) step 8 for every session whose PR landed. Give them up to five minutes, and report each one:
-   - **Closed:** you're its manager, and closed it after every check.
+   - **Closed:** you're its manager, and closed it after every check, or its tab was already gone.
    - **Safe to exit:** the same [closure checks](../../../docs/managing.md#closing-a-session) pass, including a `session closed, safe to exit` comment from after the merge, but its tab isn't yours to close. Name the tab or session as the claim does.
    - **Staying open:** why, from its `session still open:` comment or what you found, and every session whose PR was dropped. Treat open PRs, stale evidence or uncertainty as still open.
    - **No answer:** nothing since the merge. Say so, and that running pre-close there settles it. If you're its manager, finish step 8 when it answers.
