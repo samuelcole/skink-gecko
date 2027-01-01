@@ -1,14 +1,8 @@
-"""Run with ./mach python against a packaged macOS app (not an installed profile).
-
---defaults-from loads a branding pref file into a disposable app copy, without
-rebuilding. --labs-policy supplies Firefox's equivalent Labs gate for that probe
-only; omit both options when checking a new package.
-"""
+"""Check a packaged macOS app with ./mach python and a disposable profile."""
 
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import time
 from contextlib import contextmanager
@@ -136,6 +130,8 @@ const [slug, seed, done] = arguments;
       Services.prefs.getStringPref(`browser.newtabpage.activity-stream.asrouter.providers.${id}`)
     ).enabled),
     rollout: api.rolloutsEnabled, studies: api.studiesEnabled, labs: api.labsEnabled,
+    uploadPref: Services.prefs.getBoolPref("datareporting.healthreport.uploadEnabled"),
+    submissionPolicy: Services.prefs.getBoolPref("datareporting.policy.dataSubmissionEnabled"),
     value: Services.prefs.getStringPref("nimbus.qa.pref-1"),
   });
 })().catch(e => done({error: String(e), stack: e.stack}));
@@ -166,7 +162,7 @@ FEEDS = r"""
 const done = arguments[0];
 (async () => {
   const { RemoteSettings } = ChromeUtils.importESModule("resource://services-settings/remote-settings.sys.mjs");
-  const { RemoteSecuritySettings } = ChromeUtils.importESModule("resource://gre/modules/RemoteSecuritySettings.sys.mjs");
+  const { RemoteSecuritySettings } = ChromeUtils.importESModule("moz-src:///security/manager/ssl/RemoteSecuritySettings.sys.mjs");
   const clients = [RemoteSecuritySettings.init().OneCRLBlocklistClient,
     RemoteSettings("addons-bloomfilters", {bucketName: "blocklists"}),
     RemoteSettings("tracking-protection-lists"),
@@ -189,8 +185,6 @@ const done = arguments[0];
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
-    parser.add_argument("--defaults-from", type=Path)
-    parser.add_argument("--labs-policy", action="store_true")
     parser.add_argument("--expect-rollout", action="store_true", help="positive control on an older build")
     parser.add_argument("--upgrade-from", type=Path, help="enroll on this older app first, then reopen the same profile")
     parser.add_argument("--live-security-check", action="store_true", help="fetch security and site fixes from Mozilla")
@@ -207,15 +201,6 @@ def main():
                     result = state(m, slug, seed=True)
                     assert result["active"] and result["value"] == slug, result
         subprocess.run(["ditto", args.app, app], check=True)
-        resources = app / "Contents/Resources"
-        if args.defaults_from:
-            defaults = resources / "browser/defaults/preferences"
-            defaults.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(args.defaults_from, defaults / "skink-test.js")
-        if args.labs_policy:
-            policy = resources / "distribution/policies.json"
-            policy.parent.mkdir(exist_ok=True)
-            policy.write_text(json.dumps({"policies": {"UserMessaging": {"FirefoxLabs": False}}}))
         with browser(root, app, offline=not args.live_security_check) as m:
             if args.upgrade_from:
                 prior = state(m, slug)
