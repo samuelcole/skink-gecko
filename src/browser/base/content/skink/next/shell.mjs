@@ -22,6 +22,10 @@ import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
 import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { startBrowserProtections } = ChromeUtils.importESModule(
+  "chrome://browser/content/skink/next/browser-protections.sys.mjs"
+);
+window.addEventListener("load", startBrowserProtections, { once: true });
 
 const panes = document.getElementById("panes");
 let shown = null;
