@@ -75,4 +75,6 @@ PY
   tar -czf "$archive" -C "$(dirname "$root")" "$(basename "$root")"
   digest=$(sha256sum "$archive" | awk '{print $1}')
 fi
-printf '{"build":"%s","sha256":"%s"}\n' "$SKINK_BUILD_NUMBER" "$digest" > "$manifest"
+usage=
+[ "${SKINK_MARK_USAGE_RELEASE:-}" != 1 ] || usage=',"usage":true'
+printf '{"build":"%s","sha256":"%s"%s}\n' "$SKINK_BUILD_NUMBER" "$digest" "$usage" > "$manifest"

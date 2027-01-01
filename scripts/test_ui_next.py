@@ -1684,6 +1684,65 @@ class UINext(unittest.TestCase):
         self.assertNotEqual(state["ready"], "true", f"the shell in a frame got a host: {state}")
         self.assertIn("top-level", state["error"] or "")
 
+    def test_usage_waits_for_continue_and_sends_only_the_count(self):
+        requests = []
+
+        class Intake(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append((self.path, dict(self.headers.items()),
+                                 self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), Intake))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        app = self.run_app(True, extra_prefs={
+            'skink.test.usagePort': server.server_port,
+            'intl.accept_languages': 'en-US,x-count-canary',
+        })
+        notice = '.skink-usage-notice[open]'
+        self.wait(lambda: app.execute_script('return !!document.querySelector(arguments[0])', script_args=[notice]), 'the usage count notice', timeout=8)
+        self.assertEqual(app.execute_script('return document.querySelector("#skink-usage-title").textContent'), 'Help us count')
+        self.screenshot(app, 'usage-first')
+        self.assertEqual(requests, [])
+        app.execute_script('document.querySelector(".skink-usage-notice .skink-main").click()')
+        self.wait(lambda: app.execute_script('return !document.querySelector(arguments[0])', script_args=[notice]), 'the notice to close')
+        self.assertEqual(requests, [], 'Continue does not send the report')
+        app.execute_script('window.synthesizeMouseEvent("mousedown", 2, 80, {button: 0}, {})')
+        self.wait(lambda: len(requests) == 1, 'one usage request')
+        route, headers, body = requests[0]
+        self.assertEqual(route, '/api/usage/v1')
+        self.assertEqual(body, b'{"version":"162.0.1+7","os":"mac","day":true,"week":true,"month":true}')
+        headers = {key.lower(): value for key, value in headers.items()}
+        self.assertEqual(headers['user-agent'], 'Skink-Usage/1')
+        self.assertEqual(headers['content-type'], 'application/json')
+        for name in ('cookie', 'authorization', 'referer', 'origin', 'accept-language'):
+            self.assertNotIn(name, headers)
+        app.execute_script('window.synthesizeMouseEvent("mousedown", 2, 80, {button: 0}, {})')
+        self.settled(lambda: len(requests), 'stable usage report count')
+        self.assertEqual(len(requests), 1)
+
+        app.execute_script('''
+            const menu = Services.appShell.hiddenDOMWindow.document.getElementById("menu_settings");
+            Services.tm.dispatchToMainThread(() => menu.doCommand());
+        ''')
+        switch = '[data-testid=settings][open] [role=switch][aria-labelledby=skink-usage-label]'
+        self.wait(lambda: app.execute_script('return !!document.querySelector(arguments[0])', script_args=[switch]), 'the Settings usage switch')
+        app.execute_script('document.querySelector(arguments[0]).click()', script_args=[switch])
+        self.wait(lambda: app.execute_script('return document.querySelector(arguments[0])?.getAttribute("aria-checked")', script_args=[switch]) == 'false', 'switch Off')
+        self.screenshot(app, 'usage-settings-off')
+        app.execute_script('''
+            const day = "skink.usage.day";
+            Services.prefs.setIntPref(day, Services.prefs.getIntPref(day) - 1);
+            window.synthesizeMouseEvent("mousedown", 2, 80, {button: 0}, {});
+        ''')
+        self.settled(lambda: len(requests), 'stable usage count with the switch off')
+        self.assertEqual(len(requests), 1, 'Off still suppresses the next day’s report')
+
     def opens_the_new_window(self, m, name):
         self.assertEqual(m.execute_script("return document.documentURI"), "chrome://browser/content/skink/next/shell.xhtml")
         self.wait_agent_ready(m)

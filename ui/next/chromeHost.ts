@@ -10,12 +10,15 @@
 // caller but this document's own window (see its own comment).
 
 import type { InProcessHost } from "../src/wire/inProcessTransport.ts";
+import type { UsageControl } from "./UsageCount.tsx";
+
+type ChromeHost = InProcessHost & { usage(): Promise<UsageControl | null> };
 
 declare const ChromeUtils: {
-  importESModule(url: string): { connect(win: Window): InProcessHost };
+  importESModule(url: string): { connect(win: Window): ChromeHost };
 };
 
-export function connectChromeHost(win: Window): InProcessHost {
+export function connectChromeHost(win: Window): ChromeHost {
   const { connect } = ChromeUtils.importESModule("resource:///actors/SkinkUIHost.sys.mjs");
   return connect(win);
 }
