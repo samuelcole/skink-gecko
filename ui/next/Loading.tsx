@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useContext, createContext, useEffect, useRef, useState } from "react";
+import { useContext, createContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 
 import type { SkinkWireClient } from "../src/wire/client.ts";
 import type { ModelChoice, ChoiceState } from "./choice.ts";
@@ -44,7 +44,7 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
         next = { ...NO_MEMORY, word: "failed" };
       }
       if (over) return;
-      setMemory(was => (was.word === next.word && was.percent === next.percent && was.follows === next.follows ? was : next));
+      setMemory(was => (was.word === next.word && was.percent === next.percent && was.downloading === next.downloading && was.follows === next.follows ? was : next));
       const between = next.follows && afterAI.current;
       if (next.word === "installing" || next.word === "checking" || asking || between) timer = setTimeout(() => void look(false), 1000);
       if (next.word === "waiting") void replaceAgent().catch(() => {});
@@ -67,39 +67,37 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
   return { memory, saveFailed, now: { loading, asking: choosing.asking, tryAgain } };
 }
 
-/** The bar along the bottom of a box. It's always there, so that it can fade
- * once everything works. */
+/** The bar along the bottom of a box: Skink speaking, apart from the person's
+ * own words. It's there before and after, so that it can come and go softly.
+ * The window makes room for it with --loading-room (shell.css). */
 export function LoadingBar() {
-  const { loading } = useContext(LoadingContext);
+  const { loading, asking, tryAgain } = useContext(LoadingContext);
   const last = useRef(loading);
   if (loading) last.current = loading;
-  const { kind, parts, of } = last.current ?? { kind: "starting", parts: [], of: "memory" };
-  const now = parts.length > 1 && of === "memory" ? parts[1] : parts[0];
-  return (
-    <div className="skink-loading" data-testid="loading" data-kind={loading ? kind : undefined} data-drawn={kind}
-      {...(loading && kind !== "failed" ? {
-        role: "progressbar", "aria-label": of === "ai" ? "Skink’s AI" : "Skink’s memory",
-        "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": now,
-        "aria-valuetext": now === undefined ? "Starting" : `Downloading, ${now} percent`,
-      } : { "aria-hidden": true })}>
-      {/* Each kind has its own pieces: a full line never shrinks into the start of a download. */}
-      {(parts.length ? parts : [100]).map((part, index) => <span key={`${kind} ${index}`} data-piece={parts.length > 1 ? (index ? "memory" : "ai") : undefined}>
-        <i style={{ width: `${part}%` }} />
-      </span>)}
-    </div>
-  );
-}
-
-/** A failure's few words, in the box, with the way to try again. A screen
- * reader hears memory's from the line in the list. */
-export function LoadingFailed() {
-  const { loading, asking, tryAgain } = useContext(LoadingContext);
+  const shown = last.current;
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const on = loading !== null;
+  const failed = loading?.kind === "failed";
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!on || !row) return;
+    const root = document.documentElement;
+    const fit = () => root.style.setProperty("--loading-room", `${row.offsetHeight}px`);
+    fit();
+    root.setAttribute("loading", "");
+    const sized = new ResizeObserver(fit); // larger text can take two lines
+    sized.observe(row);
+    return () => {
+      sized.disconnect();
+      root.removeAttribute("loading");
+      root.style.removeProperty("--loading-room");
+    };
+  }, [on, failed]); // a failure has a row of its own
   // The button goes with the failure. If it had the keyboard, or the question
   // it opened gives the keyboard back to it, the box gets it instead.
   const pressed = useRef(false);
-  const there = !!loading?.words;
   useEffect(() => {
-    if (there || asking || !pressed.current) return;
+    if (failed || asking || !pressed.current) return;
     pressed.current = false;
     const timer = setTimeout(() => {
       const now = document.activeElement;
@@ -108,19 +106,41 @@ export function LoadingFailed() {
       ["composer-input", "add-input"].map(name => document.querySelector<HTMLElement>(`[data-testid=${name}]`)).find(el => el?.getClientRects().length)?.focus();
     });
     return () => clearTimeout(timer);
-  }, [there, asking]);
-  if (!loading?.words) return null;
-  const [words, again] = loading.words;
-  const ai = loading.of === "ai";
+  }, [failed, asking]);
+  if (!shown) return null;
+  const { of, kind, percent, words, again } = shown;
+  const ai = of === "ai";
+  const line = <>
+    <span>{words}</span>
+    {percent !== null && <span className="skink-loading-percent">{percent}%</span>}
+  </>;
   return (
-    <span className="skink-loading-failed" data-testid="loading-failed">
-      <span {...(ai ? { role: "alert", "data-testid": "model-error" } : { "aria-hidden": true })}>{words}</span>{" "}
-      <button type="button" data-testid={ai ? "model-retry" : "memory-retry"} aria-label="Try again" aria-describedby={ai ? undefined : "skink-memory-state"} onClick={() => {
-        pressed.current = true;
-        tryAgain();
-      }}>
-        {again}
-      </button>
-    </span>
+    <div className="skink-loading" data-testid="loading" data-kind={loading ? kind : undefined} data-drawn={kind}
+      {...(!loading ? { "aria-hidden": true } : failed ? {} : {
+        role: "progressbar", "aria-label": ai ? "Skink’s AI" : "Skink’s memory",
+        "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": percent ?? undefined,
+        "aria-valuetext": percent === null ? words : `${words}, ${percent} percent`,
+      })}>
+      {kind === "failed" ? (
+        // A screen reader hears memory's from the line in the list.
+        <div ref={rowRef} className="skink-loading-row" data-testid="loading-failed" data-together={again === "try again" || undefined}>
+          <span {...(ai ? { role: "alert", "data-testid": "model-error" } : { "aria-hidden": true })}>{words}</span>{" "}
+          <button type="button" disabled={!loading} data-testid={ai ? "model-retry" : "memory-retry"} aria-label="Try again" aria-describedby={ai ? undefined : "skink-memory-state"} onClick={() => {
+            pressed.current = true;
+            tryAgain();
+          }}>
+            {again}
+          </button>
+        </div>
+      ) : (
+        <>
+          <div ref={rowRef} className="skink-loading-row">{line}</div>
+          {/* The same words in the fill's own color, cut exactly where it ends.
+              Each kind has its own: a full one never shrinks into a download. */}
+          <div key={kind} className="skink-loading-row skink-loading-fill" aria-hidden="true"
+            style={{ "--done": `${kind === "starting" ? 100 : percent ?? 0}%` } as CSSProperties}>{line}</div>
+        </>
+      )}
+    </div>
   );
 }

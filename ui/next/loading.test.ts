@@ -11,20 +11,26 @@ import { loadingOf, memoryState, NO_MEMORY, type MemoryState } from "./loading.t
 const idle: ChoiceState = { asking: false, working: null, progress: null, percent: null, error: null };
 const memory = (install: { state: string; reason?: string; step?: string; percent?: number }): MemoryState => memoryState({ enabled: true, install });
 
-test("memory alone fills one piece, then starts, then is gone", () => {
+const words = (loading: ReturnType<typeof loadingOf>) => loading && [loading.words, loading.again].filter(Boolean).join(" ");
+
+test("memory alone fills the bar, then starts, then is gone", () => {
   const at = (state: MemoryState) => loadingOf(idle, state, false);
-  assert.deepEqual(at(memory({ state: "installing", step: "python" })), { of: "memory", kind: "filling", parts: [0] });
-  assert.deepEqual(at(memory({ state: "installing", step: "python", percent: 37 })), { of: "memory", kind: "filling", parts: [37] });
+  const filling = { of: "memory", kind: "filling", words: "Downloading memory engine" };
+  // Without a size there's no percent, rather than one that stays at 0.
+  assert.deepEqual(at(memory({ state: "installing", step: "python" })), { ...filling, percent: null });
+  assert.deepEqual(at(memory({ state: "installing", step: "python", percent: 0 })), { ...filling, percent: 0 });
+  assert.deepEqual(at(memory({ state: "installing", step: "python", percent: 37 })), { ...filling, percent: 37 });
   for (const state of [{ state: "installing", step: "packages" }, { state: "checking" }, { state: "waiting" }, { state: "not-installed" }])
-    assert.deepEqual(at(memory(state)), { of: "memory", kind: "starting", parts: [] }, state.state);
+    assert.deepEqual(at(memory(state)), { of: "memory", kind: "starting", percent: null, words: "Starting memory engine" }, state.state);
   assert.equal(at(memory({ state: "installed" })), null);
   assert.equal(at(NO_MEMORY), null);
 });
 
-test("the local AI comes first, and the bar never goes back", () => {
+test("the local AI and memory are one bar that only goes forward", () => {
   const follows = memoryState({ enabled: false, install: null, follows: true });
   const ai = (percent: number | null) => ({ ...idle, working: "local" as const, percent });
-  assert.equal(loadingOf({ ...ai(null), progress: "Checking Skink’s AI…" }, follows, false)?.kind, "starting", "a file that was here already");
+  const checking = loadingOf({ ...ai(null), progress: "Checking Skink’s AI…" }, follows, false);
+  assert.deepEqual([checking?.kind, checking?.words], ["starting", "Checking Skink’s AI"], "a file that was here already");
   const steps = [
     loadingOf(ai(null), follows, false),
     loadingOf(ai(0), follows, true),
@@ -33,21 +39,23 @@ test("the local AI comes first, and the bar never goes back", () => {
     loadingOf(idle, follows, true),
     loadingOf(idle, memory({ state: "installing", step: "python" }), true),
     loadingOf(idle, memory({ state: "installing", step: "python", percent: 50 }), true),
+    loadingOf(idle, memory({ state: "installing", step: "python", percent: 100 }), true),
   ];
-  assert.deepEqual(steps.map(step => step?.parts), [[0, 0], [0, 0], [60, 0], [100, 0], [100, 0], [100, 0], [100, 50]]);
-  assert.equal(loadingOf(idle, follows, false), null, "an AI that was never downloaded has no piece");
+  assert.deepEqual(steps.map(step => step?.percent), [0, 0, 56, 93, 93, 93, 96, 100]);
+  assert.deepEqual(steps.map(step => step?.words), [...Array(4).fill("Downloading Skink’s AI"), ...Array(4).fill("Downloading memory engine")]);
+  assert.equal(loadingOf(idle, follows, false), null, "an AI that was never downloaded has no part in it");
   // With memory here already, there's only the AI to wait for.
-  assert.deepEqual(loadingOf(ai(60), NO_MEMORY, false)?.parts, [60]);
+  assert.equal(loadingOf(ai(60), NO_MEMORY, false)?.percent, 60);
 });
 
 test("a failure says so in a few words, and the AI's comes before memory's", () => {
-  const words = (install: { state: string; reason?: string }) => loadingOf(idle, memory(install), false)?.words?.join(" ");
-  assert.equal(words({ state: "failed" }), "Skink can’t remember yet. Try again");
-  assert.equal(words({ state: "failed", reason: "start" }), "Skink can’t remember right now. Try again");
-  assert.equal(words({ state: "failed", reason: "room" }), "Skink needs 2 GB free. Try again");
-  assert.equal(words({ state: "failed", reason: "unreadable" }), "Memory won’t open. Restart and try again");
+  const said = (install: { state: string; reason?: string }) => words(loadingOf(idle, memory(install), false));
+  assert.equal(said({ state: "failed" }), "Skink can’t remember yet. Try again");
+  assert.equal(said({ state: "failed", reason: "start" }), "Skink can’t remember right now. Try again");
+  assert.equal(said({ state: "failed", reason: "room" }), "Skink needs 2 GB free. Try again");
+  assert.equal(said({ state: "failed", reason: "unreadable" }), "Memory won’t open. Restart and try again");
   const failed = { ...idle, error: "The download stopped." };
-  assert.equal(loadingOf(failed, memory({ state: "failed" }), false)?.words?.join(" "), "Skink’s AI didn’t download. Try again");
+  assert.equal(words(loadingOf(failed, memory({ state: "failed" }), false)), "Skink’s AI didn’t download. Try again");
   assert.equal(loadingOf({ ...failed, asking: true }, NO_MEMORY, false), null, "the question says why");
 });
 

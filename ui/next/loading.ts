@@ -13,6 +13,8 @@ export interface MemoryState {
   word: MemoryWord;
   /** How much of it is here, while it downloads. Null when that isn't known. */
   percent: number | null;
+  /** Downloading, rather than unpacking what came. */
+  downloading?: boolean;
   /** It will download once the local AI has. */
   follows: boolean;
 }
@@ -29,7 +31,8 @@ export function memoryState(said: { enabled: boolean; follows?: boolean; install
   const state = install?.state;
   if (state === "installed" || state === "failed" || state === "waiting" || state === "checking") return { word: state, percent: null, follows };
   // Between two tries it's neither, for a moment.
-  return { word: "installing", percent: install?.step === "python" ? install.percent ?? 0 : null, follows };
+  const downloading = install?.step === "python";
+  return { word: "installing", percent: downloading ? install.percent ?? null : null, downloading, follows };
 }
 
 /** What a screen reader says once, as each begins. */
@@ -48,10 +51,11 @@ export const MEMORY_WORDS: Record<MemoryWord, string> = {
 export interface Loading {
   of: "ai" | "memory";
   kind: "filling" | "starting" | "failed";
-  /** Percent of each piece: the local AI, then the memory that follows it. */
-  parts: number[];
-  /** Beside a failure: the words, and the button's. */
-  words?: [string, string];
+  /** How much of everything is here. Null when that isn't known. */
+  percent: number | null;
+  words: string;
+  /** For a failure, the button's. */
+  again?: string;
 }
 
 const FAILED: Partial<Record<MemoryWord, [string, string]>> = {
@@ -61,19 +65,24 @@ const FAILED: Partial<Record<MemoryWord, [string, string]>> = {
   unreadable: ["Memory won’t open. Restart and", "try again"],
 };
 
-/** `afterAI`: the local AI was downloaded just before, so its piece stays, full. */
+// Both downloads are one bar, to scale: 5.06 GB, then 357 MB.
+const AI_SHARE = 5060 / (5060 + 357);
+const ofBoth = (ai: number, memory: number) => Math.floor(ai * AI_SHARE + memory * (1 - AI_SHARE));
+
+/** `afterAI`: the local AI was downloaded just before, so memory is the rest of that bar. */
 export function loadingOf({ working, error, asking, progress, percent }: ChoiceState, memory: MemoryState, afterAI: boolean): Loading | null {
   // A file that was here already is only checked.
-  if (working === "local" && progress && percent === null) return { of: "ai", kind: "starting", parts: [] };
-  // Empty until the first of it is here: a full line would drop back to nothing.
-  if (working === "local") return { of: "ai", kind: "filling", parts: memory.follows ? [percent ?? 0, 0] : [percent ?? 0] };
+  if (working === "local" && progress && percent === null) return { of: "ai", kind: "starting", percent: null, words: "Checking Skink’s AI" };
+  // Empty until the first of it is here: a full bar would drop back to nothing.
+  if (working === "local") return { of: "ai", kind: "filling", percent: memory.follows ? ofBoth(percent ?? 0, 0) : percent ?? 0, words: "Downloading Skink’s AI" };
   if (working) return null;
-  if (error && !asking) return { of: "ai", kind: "failed", parts: [], words: ["Skink’s AI didn’t download.", "Try again"] };
-  const words = FAILED[memory.word];
-  if (words) return { of: "memory", kind: "failed", parts: [], words };
+  if (error && !asking) return { of: "ai", kind: "failed", percent: null, words: "Skink’s AI didn’t download.", again: "Try again" };
+  const failed = FAILED[memory.word];
+  if (failed) return { of: "memory", kind: "failed", percent: null, words: failed[0], again: failed[1] };
+  const filling = { of: "memory", kind: "filling", words: "Downloading memory engine" } as const;
   // Between the two, until the host says how memory is doing.
-  if (memory.word === "" && afterAI && memory.follows) return { of: "memory", kind: "filling", parts: [100, 0] };
+  if (memory.word === "" && afterAI && memory.follows) return { ...filling, percent: ofBoth(100, 0) };
   if (memory.word === "" || memory.word === "installed") return null;
-  if (memory.percent === null) return { of: "memory", kind: "starting", parts: [] };
-  return { of: "memory", kind: "filling", parts: afterAI ? [100, memory.percent] : [memory.percent] };
+  if (!memory.downloading) return { of: "memory", kind: "starting", percent: null, words: "Starting memory engine" };
+  return { ...filling, percent: afterAI ? ofBoth(100, memory.percent ?? 0) : memory.percent };
 }

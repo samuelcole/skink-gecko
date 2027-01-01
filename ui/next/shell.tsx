@@ -40,7 +40,7 @@ import { AnswerChoice } from "./AnswerChoice.tsx";
 import type { AnswerChoices, AnswerStop } from "../src/wire/client.ts";
 import { ChoiceScreen } from "./ChoiceScreen.tsx";
 import { MEMORY_WORDS, type MemoryState } from "./loading.ts";
-import { LoadingBar, LoadingContext, LoadingFailed, useLoading } from "./Loading.tsx";
+import { LoadingBar, LoadingContext, useLoading } from "./Loading.tsx";
 import { Memories } from "./memories.ts";
 import { Settings } from "./settings.ts";
 import { SettingsScreen } from "./SettingsScreen.tsx";
@@ -1241,7 +1241,7 @@ function Composer({
             }}
           />
         </div>
-        {foot && <div className="skink-box-foot">{foot}<LoadingFailed /></div>}
+        {foot && <div className="skink-box-foot">{foot}</div>}
       </div>
       <BeforeChange when={over} before={() => (sizeRef.current = formRef.current?.getBoundingClientRect() ?? null)} />
       {address && draft === "" && (
@@ -1262,7 +1262,6 @@ function Composer({
       )}
       {onStop && place && (
         <div className="skink-composer-buttons">
-          {!bar && <LoadingFailed />}
           <WorkButton
             state={working ? "working" : busy ? "waiting" : "idle"}
             onPage={onPage}
@@ -2653,8 +2652,6 @@ function ListScreen({
       {!nothingOpen && (
         <p className="skink-model">
           <ModelLine wire={wire} choosing={choosing} model={model} choice={choice} />
-          {/* A page with no task: the box at the top has no room for words. */}
-          {!conversationShown && <LoadingFailed />}
         </p>
       )}
       {open &&

@@ -30,9 +30,11 @@
   --ghost: #5e6b64;
   --needs-you: #a33808;
   --loading: #125443;
-  --loading-tail: #d2edb8;
-  --loading-light: #e0f7b6;
+  --loading-sheen: #1f6a55;
+  --on-loading: #fdfefb;
+  --loading-track: #1d332b14;
   --red: #c8105a;
+  --on-red: #ffffff;
   --line: #1d332b2b;
   --field-line: #77847c;
   --tick: #66756d;
@@ -55,9 +57,11 @@
     --ghost: #87948b;
     --needs-you: #f39a63;
     --loading: #d2edb8;
-    --loading-tail: #125443;
-    --loading-light: #fff6cc;
+    --loading-sheen: #ecfbdc;
+    --on-loading: #18211d;
+    --loading-track: #e2e7df1a;
     --red: #ff7fa6;
+    --on-red: #18211d;
     --line: #dfe8e02e;
     --field-line: #84958b;
     --tick: #7f8f86;
@@ -80,10 +84,12 @@
     --quiet: CanvasText;
     --ghost: CanvasText;
     --needs-you: CanvasText;
-    --loading: Highlight;
-    --loading-tail: Highlight;
-    --loading-light: Highlight;
-    --red: CanvasText;
+    --loading: Canvas;
+    --loading-sheen: Canvas;
+    --on-loading: CanvasText;
+    --loading-track: Canvas;
+    --red: Canvas;
+    --on-red: CanvasText;
     --line: ButtonBorder;
     --field-line: ButtonBorder;
     --tick: ButtonText;
@@ -442,12 +448,13 @@
   z-index: 2;
   left: var(--open-left);
   width: var(--open-width);
-  bottom: calc(100% - var(--open-line));
+  /* The bar goes under that line too, so your words stay where they are. */
+  bottom: calc(100% - var(--open-line) - var(--room, 0px));
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  min-height: 104px;
-  padding: 18px 14px 12px 24px;
+  min-height: calc(104px + var(--room, 0px));
+  padding: 18px 14px calc(12px + var(--room, 0px)) 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line);
@@ -476,127 +483,159 @@
 
 /* --- What's on its way: Skink's AI, its memory ------------------------- */
 
-/* Along the bottom, against the inside of the box's edge. Its ends follow the
-   box's corners, and it keeps inside the heavier edge of a box with the
-   keyboard. `--corner` is the box's own radius. */
-.skink-loading {
-  --edge-line: 1px;
-  --thick: 4px;
-  position: absolute;
-  inset: auto var(--edge-line) var(--edge-line);
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: calc(var(--corner, 12px) - var(--edge-line));
-  padding-inline: 2.5px;
-  border-radius: 0 0 calc(var(--corner, 12px) - var(--edge-line)) calc(var(--corner, 12px) - var(--edge-line));
-  overflow: hidden;
-  pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.6s, visibility 0s 0.6s;
+/* How much taller a box is for the bar. Loading.tsx sets it to the bar's own
+   height, and it eases here, so all that makes room moves together. It goes
+   after the bar has faded. */
+@property --loading-room { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    transition: --loading-room var(--move) 0.4s;
+  }
+
+  :root[loading] {
+    transition-delay: 0s;
+  }
 }
 
+:is([data-testid="add"], [data-testid="composer"]):has(> .skink-loading) {
+  --room: var(--loading-room);
+}
+
+/* Across the bottom, against the inside of the box's edge: it belongs to the
+   box, so it's Skink speaking and not your words. Its ends follow the box's
+   corners (`--corner`), and it keeps inside the heavier edge of a box with
+   the keyboard. */
+.skink-loading {
+  --edge-line: 1px;
+  /* Where your words start. */
+  --inset: 24px;
+  position: absolute;
+  inset: auto var(--edge-line) var(--edge-line);
+  border-radius: 0 0 calc(var(--corner, 12px) - var(--edge-line)) calc(var(--corner, 12px) - var(--edge-line));
+  background: var(--loading-track);
+  color: var(--ink);
+  font: 500 12px / 16px var(--sans);
+  letter-spacing: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.4s, visibility 0s 0.4s;
+}
+
+/* The box makes room first. */
 .skink-loading[data-kind] {
   opacity: 1;
   visibility: visible;
-  transition-delay: 0s;
+  transition: opacity 0.25s 0.15s;
 }
 
 [data-testid="composer"] .skink-loading {
-  --thick: 3px;
+  --inset: 14px;
+}
+
+:root[open]:not([beside]) [data-testid="composer"] .skink-loading {
+  --inset: 24px;
 }
 
 /* The one-line box over a page. */
 :root:is([open], [pages]) [data-testid="add"]:not([data-over]) .skink-loading {
-  --thick: 2px;
+  --inset: 12px;
 }
 
 :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
   --edge-line: 2px;
 }
 
-.skink-loading > span {
-  flex: 1 1 0;
-  height: var(--thick);
-  border-radius: 3px 3px 0 0;
-  background: color-mix(in srgb, var(--ink) 15%, transparent);
-  overflow: hidden;
+.skink-loading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding: 4px calc(14px - var(--edge-line)) 4px calc(var(--inset) - var(--edge-line));
+  border-radius: inherit;
 }
 
-/* To scale: 5.06 GB, then 357 MB. */
-.skink-loading > [data-piece="ai"] {
-  flex-grow: 5060;
-  border-radius: 3px 2px 2px 0;
+.skink-loading-percent {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.skink-loading > [data-piece="memory"] {
-  flex-grow: 357;
-  border-radius: 2px 3px 0 2px;
-}
-
-.skink-loading i {
-  position: relative;
-  display: block;
-  height: 100%;
-  border-radius: 0 2px 2px 0;
-  background: linear-gradient(90deg, var(--loading-tail), var(--loading));
-  overflow: hidden;
-  transition: width 0.6s linear;
-}
-
-/* Too short a piece for the whole run of color. */
-.skink-loading > [data-piece="memory"] i {
+/* The fill, with the same words in its own color. Both end at the same place,
+   so the words can be read at any percent. */
+.skink-loading-fill {
+  position: absolute;
+  inset: 0;
   background: var(--loading);
+  color: var(--on-loading);
+  clip-path: inset(0 calc(100% - var(--done)) 0 0);
+  transition: clip-path 0.6s linear;
 }
 
-.skink-loading[data-drawn="failed"] i {
+.skink-loading[data-drawn="failed"] {
   background: var(--red);
+  color: var(--on-red);
 }
 
-.skink-loading[data-drawn="starting"] i {
-  background: var(--loading);
+.skink-pane-root .skink-loading button {
+  position: relative;
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 1;
 }
 
+/* More to press than the words. */
+.skink-loading button::before {
+  content: "";
+  position: absolute;
+  inset: -6px -10px;
+}
+
+.skink-pane-root .skink-loading button:focus-visible {
+  outline-color: currentColor;
+}
+
+/* The button ends the sentence. */
+.skink-loading-row[data-together] {
+  justify-content: flex-start;
+  gap: 0.3em;
+}
+
+/* A soft light, lighter than the fill and never against the words. */
 @media (prefers-reduced-motion: no-preference) {
-  .skink-loading[data-kind="filling"] i::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, var(--loading-light), transparent) no-repeat 0 0 / 90px 100%;
-    animation: skink-loading-light 2.4s linear infinite;
-  }
-
-  .skink-loading[data-kind="starting"] i {
-    animation: skink-loading-glow 3s ease-in-out infinite;
+  .skink-loading[data-kind] .skink-loading-fill {
+    background: linear-gradient(90deg, transparent, var(--loading-sheen), transparent) no-repeat 0 0 / 45% 100%, var(--loading);
+    animation: skink-loading-sheen 3.6s ease-in-out infinite;
   }
 }
 
-@keyframes skink-loading-light {
-  from { background-position: -90px 0; }
-  to { background-position: calc(100% + 90px) 0; }
+@keyframes skink-loading-sheen {
+  from { background-position: -90% 0, 0 0; }
+  to { background-position: 200% 0, 0 0; }
 }
 
-@keyframes skink-loading-glow {
-  0%, 100% { opacity: 0.25; }
-  50% { opacity: 0.85; }
-}
-
-/* Still, a full line would look done: starting is a dotted one. */
 @media (prefers-reduced-motion: reduce) {
   .skink-loading,
-  .skink-loading i {
+  .skink-loading[data-kind],
+  .skink-loading-fill {
     transition: none;
-  }
-
-  .skink-loading[data-drawn="starting"] i {
-    background: repeating-linear-gradient(90deg, var(--loading) 0 6px, transparent 6px 14px);
   }
 }
 
+/* Plain words, and a line under them for how much is here. */
 @media (forced-colors: active) {
-  .skink-loading,
-  .skink-loading * {
+  .skink-loading {
+    border-top: 1px solid CanvasText;
+  }
+
+  .skink-loading-fill {
+    background: none !important;
+    border-bottom: 4px solid Highlight;
+    color: transparent;
     forced-color-adjust: none;
   }
 
@@ -605,55 +644,6 @@
   :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
     --edge-line: 0px;
   }
-}
-
-/* A failure's words, at the end of the line under yours. */
-.skink-loading-failed {
-  margin-inline-start: auto;
-  color: var(--ink);
-  font: 12px / 18px var(--sans);
-  letter-spacing: 0;
-}
-
-.skink-pane-root .skink-composer .skink-loading-failed button {
-  padding: 4px 0;
-  color: var(--ink);
-  font-size: inherit;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.skink-composer-buttons > .skink-loading-failed {
-  flex: 1;
-  align-self: center;
-  /* Where your words start. */
-  margin-inline: 4px 10px;
-}
-
-:root[open]:not([beside]) .skink-composer-buttons > .skink-loading-failed {
-  margin-inline-start: 14px;
-}
-
-/* With a page and no task they're by the AI's name, at the window's end. */
-.skink-model:has(.skink-loading-failed) {
-  padding-block-end: 12px;
-}
-
-.skink-model .skink-loading-failed {
-  margin-inline-start: 0;
-}
-
-/* With the list put away the words are too, and red never says it alone. */
-@media (min-width: 900px) {
-  :root[tasks-hidden][pages]:not([open]) [data-testid="add"] .skink-loading[data-kind="failed"] {
-    display: none;
-  }
-}
-
-/* Choosing an answer needs the line to itself. */
-.skink-box-foot:has(.skink-answer-options) .skink-loading-failed {
-  display: none;
 }
 
 /* The local AI, on its way: where it will run, and an x to stop it. */
@@ -858,8 +848,8 @@
   width: calc(100vw - var(--list-width) - var(--talk-width));
   top: 8px;
   bottom: auto;
-  min-height: 32px;
-  padding: 7px 8px 7px 12px;
+  min-height: calc(32px + var(--room, 0px));
+  padding: 7px 8px calc(7px + var(--room, 0px)) 12px;
   border-radius: 8px;
   background: var(--mat);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -886,7 +876,7 @@
   /* Larger text takes some of the 7px above and below it, so the box still
      ends above the page. */
   :root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
-    padding-block: max(4px, 20px - 1em);
+    padding-block: max(4px, 20px - 1em) calc(max(4px, 20px - 1em) + var(--room, 0px));
 
     & .skink-address {
       top: max(4px, 20px - 1em);
@@ -902,11 +892,18 @@
   font-size: 12px;
 }
 
+/* The page makes room for a bar in the box above it. */
+@media (min-width: 900px) {
+  :root[pages]:not([open]) :is(stack#panes, box#identity-icon-box) {
+    margin-block-start: calc(var(--above-page) + var(--loading-room));
+  }
+}
+
 /* A new task over a page: its full size again, on top of the page. */
 :root:is([open], [pages]) [data-testid="add"][data-over] {
   --corner: 12px;
-  min-height: 104px;
-  padding: 18px 14px 12px 24px;
+  min-height: calc(104px + var(--room, 0px));
+  padding: 18px 14px calc(12px + var(--room, 0px)) 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line), 0 10px 30px var(--shadow);
@@ -1720,7 +1717,7 @@
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
-  top: calc(var(--open-line) + 12px);
+  top: calc(var(--open-line) + var(--loading-room) + 12px);
   bottom: 0;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -2477,6 +2474,7 @@
   position: relative;
   flex: none;
   margin-inline-start: -6px;
+  padding-block-end: var(--room, 0px);
   border-radius: var(--corner);
   background: var(--reply);
   box-shadow: inset 0 0 0 1px var(--field-line);
@@ -3174,7 +3172,7 @@
     }
 
     & .skink-list {
-      margin-block: 0 124px;
+      margin-block: 0 calc(124px + var(--loading-room));
       /* The box is taller with larger text, and the last row still clears it. */
       padding-block-end: 48px;
       scroll-padding-block-end: 48px;
@@ -3187,8 +3185,8 @@
       right: var(--side);
       top: auto;
       bottom: 16px;
-      min-height: 62px;
-      padding: 16px 9px 16px 16px;
+      min-height: calc(62px + var(--room, 0px));
+      padding: 16px 9px calc(16px + var(--room, 0px)) 16px;
       border-radius: 12px;
       background: var(--type);
       box-shadow: inset 0 0 0 1px var(--field-line);
@@ -3221,20 +3219,13 @@
       font-size: 13px;
     }
 
-    /* Under the AI's name when there isn't room beside it, and in line with it. */
-    & .skink-loading-failed {
-      margin-inline-start: 0;
+    & .skink-loading {
+      --inset: 16px;
       font-size: 13px;
     }
 
-    & .skink-composer-buttons > .skink-loading-failed {
-      margin-inline-start: 6px;
-    }
-
-    /* 44px to press, without taking that much room. */
-    & .skink-pane-root .skink-loading-failed button {
-      margin-block: -9px;
-      padding-block: 13px;
+    & .skink-loading-row {
+      min-height: 32px;
     }
 
     & .skink-pane-root .skink-model-coming button {
