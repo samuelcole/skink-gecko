@@ -36,7 +36,7 @@ if [ -d "$app/Contents" ]; then
   # An older Mac then says so itself, rather than opening a window that can't work.
   expect "oldest macOS" "$(plist LSMinimumSystemVersion)" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../macos.txt")"
   memory="$(dirname "$app")/Skink-Memory.zip"; [ -f "$memory" ] || memory=
-  if ! python3 "$(dirname "${BASH_SOURCE[0]}")/check-macos.py" "$app" ${memory:+"$memory"}; then fail=1; fi
+  if ! python3 "$(dirname "${BASH_SOURCE[0]}")/check-macos.py" ${signed:+"$signed"} "$app" ${memory:+"$memory"}; then fail=1; fi
   # A default-link-handler candidate declares http and https; Launch Services
   # infers "web browser" from exactly this (no separate category key).
   urltypes=$(plist "CFBundleURLTypes" 2>/dev/null)
@@ -163,7 +163,9 @@ done
 # its module, and that the module list it ships (scripts/build-renderer.sh
 # writes it from ui/vite.config.ts's own plugin) names no module from goose.
 nextDir="chrome/browser/content/browser/skink/next"
-for f in shell.xhtml shell.mjs shell.css update.mjs bundle/shell.js; do
+next_assets=(shell.xhtml shell.mjs shell.css update.mjs bundle/shell.js)
+if [ -d "$app/Contents" ]; then next_assets+=(parakeet.sys.mjs dictation-worklet.mjs); fi
+for f in "${next_assets[@]}"; do
   if has "$res/browser/omni.ja" "$nextDir/$f"; then
     echo "ok   packaged $nextDir/$f"
   else

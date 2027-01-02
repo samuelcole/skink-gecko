@@ -15,6 +15,7 @@ Read this when you write, run or debug a check. The rules that always apply are 
 - **A check file that imports `UINext` runs all of its tests too,** some 460 of them, unless it has a `load_tests` like the one in `scripts/test_ui_pages.py`.
 - **Accessibility in a check.** `Services.appinfo.accessibilityEnabled` is for one process. Asking for an accessibility object in the window's script switches it on in the main process and, from there, in every page's process; Skink's own read switches it on in the page's process alone. It goes off again only after a garbage collection in each. A check that depends on which came first asserts both states before it starts, as `scripts/test_accessibility.py` does.
 - **Missing modules.** When every test in a `node --test` file fails with `ERR_MODULE_NOT_FOUND`, the worktree has no `ui/node_modules`. That isn't a red test.
+- **Keep other Pythons off `PATH`.** Run app checks with your normal `PATH`. Once, a queue put its own Python 3.12 first, and a check failed with `No module named 'psutil'`. The likely cause, not reproduced, is that mach rebuilt the Python environment that every session shares. Set such a `PATH` only for the command that needs it.
 
 ## Reading the new window
 
@@ -43,6 +44,7 @@ Read this when you write, run or debug a check. The rules that always apply are 
 - **Who asks for permission depends on the window.** In the old one the browser's prompt asks (`SKINK_BROWSER_APPROVALS=1`), and goose's own approval card never appears. In the new one the agent asks.
 - **A page's own tools** (`…_page__<name>`) go to online models only in the new window. In the old window, and in the `test_gateway*` checks that use it, only the local model gets them, so a gateway check of a site tool's approval there proves nothing.
 - **To check what the agent allows, without a model,** set `SKINK_SCRIPTED_AGENT` to skink-agent's `memory-agent` test build at the `agent.txt` commit (`cmake --preset cpu`, then `cmake --build --preset cpu --target memory-agent`). A message ending in `CALL [{"name": …, "arguments": {…}}]` makes exactly those calls. Checks that need it skip without it.
+- **Set `SKINK_TEST_NEEDS_EYES=1` with a scripted agent that marks handoffs,** as the one at today's `agent.txt` commit does. Without it, `test_a_bot_check_goes_to_the_person` and the sign-in part of `test_skink_on_pages_as_they_really_are` look for the older wording and fail, and `test_only_a_live_page_gets_the_handoff` is skipped.
 - **The Mac agent runs on the GPU,** so a busy CPU barely slows it. To test slow answers and the agent's 120-second limit, build `skink-agent` with the same `cpu` preset and swap it in.
 - **`scripts/test_native.py` takes a model file as its second argument.** Only `test_gateway*` checks run with `unused`; the rest time out. A small GGUF will do unless the check needs the model's own identity (`test_chatgpt_switch_local`, `test_provider_switch`, `test_installed_model`): those need the exact pinned Nemotron file.
 - **goose's screens in the old window can offer things skink-agent doesn't implement.** `METHODS` in `SkinkUIParent.sys.mjs` says what may be asked, not what gets an answer. Use the screen, against a stand-in server, before you call it harmless.
@@ -57,13 +59,15 @@ This is a quick check, never a gate: the signature it leaves says nothing about 
 
 ### Voice
 
-Tests in `scripts/test_native.py` that use `say()` or `skinkPaneHost.dictate()` pass text and never run the recognizer. They still need `Contents/Resources/bin/parakeet/recognize`, which only a build with `SKINK_PARAKEET_MODEL` has; without it they fail with "dictate is not a function". To run them anyway, put an executable placeholder there in a copy of the app, and sign it as above. Tests that recognize speech need the real files.
+Tests in `scripts/test_native.py` that use `say()` or `skinkPaneHost.dictate()` pass text and never run the recognizer. They turn on `skink.voice.legacy`, and still need `Contents/Resources/bin/parakeet/recognize`, which only a build with `SKINK_VOICE=1` has; without it they fail with "dictate is not a function". To run them anyway, put an executable placeholder there in a copy of the app, and sign it as above. Tests that recognize speech need the real files.
 
 ## Checking a build
 
 - To see what a preprocessed file becomes, run Firefox's own preprocessor: `scripts/slot.sh tool -- ./mach python python/mozbuild/mozbuild/preprocessor.py [-D XP_MACOSX] -o <out> <file>`. Leave out `-D XP_MACOSX` to see another system's version. An `#include` resolves beside the input, so copy the file and its includes into a scratch folder with the same layout, never into a slot.
 - `scripts/check.sh "<app>" --signed` needs `Skink-Memory.zip` beside the app, and the app's path first. Check an older release with the script from its own commit: `main`'s expects files added since.
 - The memory tests refuse an archive that isn't notarized. Before a release is signed, give the last release's `Skink-Memory.zip` as `SKINK_MEMORY_ARCHIVE` and the new one as `SKINK_MEMORY_ARCHIVE_NEXT`. The new one's own download is then still untested.
+- `SKINK_MEMORY_ARCHIVE` and `SKINK_MEMORY_ARCHIVE_NEXT` must be different files. With the same file for both, `run_app()` in `scripts/test_ui_next.py` treats the new one as the old one and never installs it, and the test times out waiting for memory to be `installed`.
+- `test_a_password_saved_before_an_update_stays_here` needs release 4's `Skink-Memory.zip` as `SKINK_MEMORY_ARCHIVE`. Releases 5 and 6 don't save the password in the first place, so the test fails with "the earlier version saved it".
 - To see which macOS privacy prompts a first launch raises, run `tccutil reset All io.github.samuelcole.skink-gecko`, then capture `/usr/bin/log stream --predicate 'process == "tccd"'` during the launch. Other sessions' copies share the bundle ID: tell yours apart by its profile.
 - The updater tests fail on an overloaded Mac, because macOS takes far longer to check an app. Repeat them when it's calm, and don't raise their time limit.
 

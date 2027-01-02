@@ -2590,6 +2590,69 @@
   padding: 0 10px 10px;
 }
 
+/* The microphone is secondary to Send and keeps its own touch target. */
+.skink-dictation {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--quiet);
+  font: 12px / 18px var(--sans);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Both microphones, on one row. Only one has words beside it at a time. */
+.skink-voice {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* Only the words give way. */
+.skink-voice > .skink-dictation {
+  min-width: 44px;
+}
+
+.skink-voice > .skink-dictation + .skink-dictation {
+  margin-inline-start: 0;
+}
+
+.skink-voice > .skink-dictation:first-child {
+  margin-inline-end: 0;
+}
+
+.skink-pane-root .skink-dictate {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  color: var(--quiet);
+}
+
+.skink-pane-root .skink-dictate:is(:hover, [aria-pressed="true"]) {
+  background: var(--press);
+  color: var(--ink);
+}
+
+[data-testid="composer"] .skink-dictation {
+  margin-inline: 10px;
+}
+
+@media (width < 900px) {
+  [data-bar="up"] [data-testid="composer"] .skink-dictation {
+    /* The Send/Stop button stays in the same corner as in the folded bar. */
+    margin-inline-end: var(--button);
+    min-height: 44px;
+  }
+
+  [data-bar="up"] [data-testid="composer"] .skink-voice > .skink-dictation:first-child {
+    margin-inline-end: 0;
+  }
+}
+
 /* Outside the box, on its own: it's about the task, not the reply. Its word
    starts where yours do. */
 .skink-pane-root .skink-under-reply {
@@ -3107,6 +3170,59 @@
 .skink-setting .skink-setting-note {
   min-height: 0;
   color: var(--ink);
+}
+
+.skink-setting > .skink-mic-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(58%, 300px);
+}
+
+.skink-mic-actions select {
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px 4px;
+  border: 1px solid var(--tick);
+  border-radius: 6px;
+  color: var(--ink);
+  background-color: var(--mat);
+  font: inherit;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+
+.skink-mic-actions > button { flex: none; }
+
+.skink-mic-detail,
+.skink-mic-test {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.skink-mic-error:empty { margin: 0; }
+.skink-mic-error { color: var(--ink); }
+.skink-mic-test meter {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  margin-block-start: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--press);
+}
+
+.skink-mic-test meter::-moz-meter-bar { background: var(--fill); }
+.skink-mic-test meter::-webkit-meter-bar { border: 0; background: var(--press); }
+.skink-mic-test meter::-webkit-meter-optimum-value { background: var(--fill); }
+
+@media (max-width: 599px) {
+  .skink-microphone .skink-setting { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .skink-setting > .skink-mic-actions { max-width: 100%; }
+  .skink-mic-actions select { min-height: 44px; }
 }
 
 @media (max-width: 899px) {
