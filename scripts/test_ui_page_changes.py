@@ -90,15 +90,18 @@ def open_page(sid, turn, url):
     answer(sid, turn, "Opened.")
 def ask(sid, turn):
     # About the page the window says is open.
-    try: site = ((pages_server(sid, "tools/list", {}).get("_meta") or {}).get("skink") or {}).get("openPage", {}).get("host")
-    except Exception: site = None
+    try: listed_tools = pages_server(sid, "tools/list", {})
+    except Exception: listed_tools = {}
+    open_page = ((listed_tools.get("_meta") or {}).get("skink") or {}).get("openPage") or {}
+    site = open_page.get("host")
     turn["ask"] = "approval-" + turn["call"]
     step = {"do": "click", "page": {"role": "button", "name": "Press"}, "agent": {"effect": "none", "why": "", "guess": ""}, "browser": {"alwaysAsks": []}}
     meta = {"skink": {"ask": {"kind": "actions", "steps": [step], "browser": {"origin": "http://" + site if site else "", "from": "guide", "to": "act_with_ok"}}}}
     call = {"kind": "other", "status": "pending", "title": "pages__webpane_act", "toolCallId": turn["call"], "rawInput": {"actions": [{"do": "click"}]}}
     update(sid, {"sessionUpdate": "tool_call", **call})
     task(sid, status="waiting", waiting={"requestId": turn["ask"], "title": call["title"], "toolCallId": turn["call"]})
-    note(heard="asked", session=sid, page=site)
+    note(heard="asked", session=sid, page=site, path=open_page.get("path"),
+         tools=sorted(t["name"] for t in listed_tools.get("tools", []) if "_page__" in t["name"]))
     out(id=turn["ask"], method="session/request_permission", params={"sessionId": sid, "options": [
         {"kind": "allow_once", "name": "Allow once", "optionId": "allow"}, {"kind": "reject_once", "name": "Deny", "optionId": "deny"}],
         "toolCall": {**call, "_meta": meta}})
@@ -211,10 +214,12 @@ class UIPageChanges(UINext):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}"
 
-    def start(self, **options) -> tuple:
-        site = self.serve()
+    def start(self, last_look: bool = True, **options) -> tuple:
+        """last_look: a screenshot as the check ends. Not for a check that closes the window."""
+        site = self.site = self.serve()
         m = self.run_app(ui_next=True, agent=PAGES_AGENT, **options)
-        self.addCleanup(self.screenshot, m, self._testMethodName)
+        if last_look:
+            self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
         return m, site
 
@@ -246,6 +251,9 @@ class UIPageChanges(UINext):
         except urllib.error.HTTPError as error:
             error.close()
             return "refused" if error.code == 401 else f"HTTP {error.code}"
+        except urllib.error.URLError as error:
+            # Nothing listening there any more is not the same as something that doesn't answer.
+            return "nothing listens" if isinstance(error.reason, ConnectionRefusedError) else "no answer"
         except OSError:
             return "no answer"
 
@@ -261,6 +269,11 @@ class UIPageChanges(UINext):
             self.assertIn("webpane_open", others)
             self.other_tools = others
         page = ((got.get("_meta") or {}).get("skink") or {}).get("openPage")
+        # A page's tool goes by its site's name, then its own.
+        prefix = self.site.removeprefix("http://").replace(".", "_").replace(":", "_") + "_page__"
+        self.assertEqual([name for name in names if "_page__" in name and not name.startswith(prefix)], [], "a tool under another site's name")
+        if page:
+            self.assertEqual(page["host"], self.site.removeprefix("http://"))
         return {"page": page["path"] if page else None, "tools": sorted(name.split("_page__")[1] for name in names if "_page__" in name),
                 **({} if others == self.other_tools else {"Skink's own tools changed": others})}
 
@@ -402,7 +415,10 @@ class UIPageChanges(UINext):
         self.real_type(m, "[data-testid=composer-input]", "press the button" + Keys.ENTER)
         task = self.session_of("press the button")
         self.becomes(m, "the first words about it", {task: {"page": "/shop", "tools": ["look_shop"]}}, {task: "open"}, True)
-        self.assertEqual(self.heard("asked")[-1]["page"], site.removeprefix("http://"), "the agent was told of the page when it asked")
+        host = site.removeprefix("http://")
+        told = {key: self.heard("asked")[-1][key] for key in ("page", "path", "tools")}
+        self.assertEqual(told, {"page": host, "path": "/shop", "tools": [host.replace(".", "_").replace(":", "_") + "_page__look_shop"]},
+                         "what the agent's own first look at its tools said, before it asked")
         self.answer(m, "allow")
         self.becomes(m, "the person says yes", {task: {"page": "/shop", "tools": ["look_shop"]}}, {task: "allowed"}, False)
 
@@ -515,11 +531,19 @@ class UIPageChanges(UINext):
         self.becomes(m, "the person says no to the second", {first: nothing, second: notes}, {first: "allowed", second: "denied"}, False)
 
     def test_closing_the_window(self):
-        m, site = self.start()
-        shop = {"page": "/shop", "tools": ["look_shop"]}
-        task = self.open_task(m, site + "/shop")
-        self.ask(m, task)
-        self.becomes(m, "Skink asks about a page's button", {task: shop}, {task: "open"}, True)
+        """Two tasks, each with its own page and an open question: one in front, one behind."""
+        m, site = self.start(last_look=False)
+        shop, notes, nothing = {"page": "/shop", "tools": ["look_shop"]}, {"page": "/notes", "tools": ["look_notes"]}, {"page": None, "tools": []}
+        first = self.open_task(m, site + "/shop")
+        self.ask(m, first)
+        second = self.open_task(m, site + "/notes")
+        self.ask(m, second)
+        self.assertNotEqual(first, second)
+        self.becomes(m, "two tasks, each asked about its page's button", {first: nothing, second: notes}, {first: "open", second: "open"}, True)
+        old = {task: self.servers(task)[-1] for task in (first, second)}
+        token = lambda server: server["headers"][0]["value"]
+        self.assertTrue(token(old[first]) != token(old[second]), "each task has its own token")
+        self.screenshot(m, self._testMethodName + "-before")
 
         # From the hidden window, so that the script outlives the window it closes.
         # It opens the next one once this check asks for it.
@@ -534,10 +558,15 @@ class UIPageChanges(UINext):
             }), 200);
         """, script_args=[str(self.data_root / "next-window")])
         self.wait(lambda: self.heard("ended"), "the window's agent to be stopped", timeout=30)
-        self.becomes(None, "the window closes", {task: "refused" if MAC else "no answer"}, {task: "lost with its agent"})
-        self.assertEqual(self.heard("cancel"), [], "the agent is stopped, not told to take the question back")
         if not MAC:
-            return  # the app has quit with its last window
+            # The app quits with its last window, and its pages' server with it.
+            self.proc.wait(timeout=30)
+            self.assertEqual(self.proc.returncode, 0, "the app quit cleanly")
+        gone = "refused" if MAC else "nothing listens"
+        self.becomes(None, "the window closes", {first: gone, second: gone}, {first: "lost with its agent", second: "lost with its agent"})
+        self.assertEqual(self.heard("cancel"), [], "the agent is stopped, not told to take the questions back")
+        if not MAC:
+            return
 
         (self.data_root / "next-window").touch()
 
@@ -552,18 +581,25 @@ class UIPageChanges(UINext):
             return False
         self.wait(found, "the next window", timeout=30)
         self.wait_agent_ready(m)
-        self.wait(lambda: [row["name"] for row in self.rows(m)] == ["open " + site + "/shop"], "the task, on the list")
-        old = self.servers(task)[-1]
+        self.wait(lambda: [row["name"] for row in self.rows(m)] == ["open " + site + "/shop", "open " + site + "/notes"], "both tasks, on the list")
         self.open_row(m, "open " + site + "/shop")
         self.arrived(m, site + "/shop")
+        self.ask(m, first)
+        self.open_row(m, "open " + site + "/notes")
+        self.arrived(m, site + "/notes")
+        self.ask(m, second)
         self.screenshot(m, self._testMethodName + "-next")
-        self.ask(m, task)
-        self.assertEqual(len(self.servers(task)), 2, "the next window's agent is given a new address for the task's pages")
-        self.becomes(m, "the next window, its task opened and Skink asked again", {task: shop}, {task: "open"}, True)
-        self.assertEqual(self.offered(task, old), "refused", "what the window before gave out")
+        self.becomes(m, "the next window, each task opened and asked about again", {first: nothing, second: notes}, {first: "open", second: "open"}, True)
+        now = {task: self.servers(task)[-1] for task in (first, second)}
+        self.assertEqual([len(self.servers(task)) for task in (first, second)], [2, 2], "the next window's agent is given a new address for each task's pages")
+        self.assertEqual(len({token(server) for server in (*old.values(), *now.values())}), 4, "four tokens, all different")
+        self.assertEqual({task: self.offered(task, old[task]) for task in old}, {first: "refused", second: "refused"}, "what the window before gave out")
         self.answer(m, "allow")
-        self.becomes(m, "the person says yes", {task: shop}, {task: "allowed"}, False)
-
+        self.open_row(m, "open " + site + "/shop")
+        self.arrived(m, site + "/shop")
+        self.answer(m, "deny")
+        self.becomes(m, "the person answers both", {first: shop, second: nothing}, {first: "denied", second: "allowed"}, False)
+        self.screenshot(m, self._testMethodName)
 
 def load_tests(loader, tests, pattern):
     """Only this file's checks, not the ones UINext has."""
