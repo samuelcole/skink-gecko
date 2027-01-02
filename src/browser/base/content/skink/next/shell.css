@@ -801,10 +801,14 @@
 .skink-answer-links { display: flex; align-items: baseline; gap: 6px; }
 .skink-answer-links button { margin-inline-start: auto; flex: none; }
 
+@property --answer-space { syntax: "<length>"; inherits: false; initial-value: 0px; }
+
 @media (min-width: 900px) {
-  :root .skink-list[data-home] .skink-rows { transition: top var(--move); }
+  /* Ease the answer options separately. The rows make room for the download
+     on exactly the same frames as the box, including its wait before shrinking. */
+  :root .skink-list[data-home] .skink-rows { transition: --answer-space var(--move); }
   :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) .skink-rows {
-    top: calc(var(--open-line) + var(--loading-room) * 1.25 + 128px);
+    --answer-space: 116px;
   }
 }
 
@@ -1781,7 +1785,7 @@
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
-  top: calc(var(--open-line) + var(--loading-room) * 1.25 + 12px);
+  top: calc(var(--open-line) + var(--loading-room) * 1.25 + 12px + var(--answer-space));
   bottom: 0;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -2061,8 +2065,22 @@
   list-style: none;
 }
 
+.skink-transcript {
+  --turn-gap: 26px;
+}
+
 .skink-transcript li[data-testid="turn"] {
-  margin-block-end: 26px;
+  margin-block-end: var(--turn-gap);
+}
+
+/* Give up the last turn's empty space before moving the end of the
+   transcript. If more is needed, scroll just enough to keep it visible. */
+.skink-conversation:not([data-bar]):has([data-testid="composer"] > .skink-loading) {
+  --reply-loading-room: var(--loading-room);
+}
+
+.skink-transcript li[data-testid="turn"]:last-child {
+  margin-block-end: max(0px, calc(var(--turn-gap) - var(--reply-loading-room, 0px)));
 }
 
 .skink-transcript li:nth-last-child(1 of [data-testid="turn"]) {
@@ -2603,9 +2621,12 @@
   margin-inline: 0;
 }
 
+:root[open]:not([beside]) .skink-transcript {
+  --turn-gap: 34px;
+}
+
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {
   max-width: 620px;
-  margin-block-end: 34px;
 }
 
 :root[open]:not([beside]) .skink-next {

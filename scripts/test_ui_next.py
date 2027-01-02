@@ -3416,9 +3416,13 @@ class UINext(unittest.TestCase):
         """The reply's words have the same room on every side and clear of the
         button. It grows upward with them, eased, to six lines, and then
         scrolls."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        agent = SCRIPTED_AGENT.replace('    elif method == "session/new":', '''    elif method == "_skink/memory": out(id=m["id"], result={})
+    elif method == "session/new":''', 1)
+        m = self.run_app(ui_next=True, agent=agent, memory="stand-in")
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        self.wait_memory(m, "installed")
+        self.wait(lambda: self.loading(m)["bars"] == 0, "the reply without the download bar")
         (self.data_root / "go").touch()
         site = self.serve_notice_pages()[0]
         look = lambda: m.execute_script("""
@@ -3449,6 +3453,100 @@ class UINext(unittest.TestCase):
                 full = look()
                 self.assertEqual((full["high"], full["scrolls"], full["clear"], full["bottom"]), (6 * line, True, 14, one["bottom"]), full)
                 self.screenshot(m, f"{self._testMethodName}-{name}-6")
+
+    def test_the_reply_has_room_with_the_memory_bar(self):
+        """The bar has space of its own below the reply's words and button."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive = folder / "Skink-Memory.zip"
+        archive.write_bytes(b"not an archive")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, memory=archive)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        (self.data_root / "go").touch()
+        self.look(m, 1280, 800)
+        for name, task, side, line in (("alone", "say hi", 24, 23),
+                                       ("page", f"open {self.serve_notice_pages()[0]}", 14, 21)):
+            with self.subTest(name):
+                self.run_item(m, task)
+                self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('beside')") == (name == "page"), "its layout")
+                self.wait(lambda: self.loading(m).get("box") == "composer", "the bar in the reply")
+                self.columns_settled(m)
+                time.sleep(0.5)
+                self.screenshot(m, f"{self._testMethodName}-{name}")
+                seen = m.execute_script("""
+                    const c = document.querySelector('[data-testid=composer]'), at = sel => c.querySelector(sel).getBoundingClientRect();
+                    const b = at('.skink-work'), f = at('.skink-field'), bar = at('[data-testid=loading]'), box = c.getBoundingClientRect();
+                    const edge = parseFloat(getComputedStyle(c.querySelector('[data-testid=loading]')).getPropertyValue('--edge-line'));
+                    return [f.top - box.top, f.left - box.left, box.right - f.right, b.top - f.bottom,
+                            box.right - b.right, bar.top + edge - b.bottom, b.height, f.height];
+                """)
+                for measured, expected in zip(seen, (14, side, side, 14, 10, 10, 32, line), strict=True):
+                    self.assertAlmostEqual(measured, expected, delta=0.02)
+
+    def test_the_memory_bar_holds_the_line_being_read(self):
+        """The reply grows, but the line in view holds through every frame.
+        At the end it moves only if needed to leave the full last line above
+        the reply. Test the layout with the real failure words, at two sizes."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive = folder / "Skink-Memory.zip"
+        archive.write_bytes(b"not an archive")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, memory=archive)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.run_item(m, "say First line")
+        for n in range(20):
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"), "the previous answer to finish")
+            self.real_type(m, "[data-testid=composer-input]", f"say Reading line number {n}" + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.textContent.trim()") == f"Reading line number {n}", "the next line")
+
+        for width, dark in ((390, False), (390, True), (1280, False), (1280, True)):
+            self.look(m, width, 800, dark)
+            for zoom in (1, 2):
+                m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
+                time.sleep(0.5)
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}-{zoom}")
+                for end in (False, True):
+                    with self.subTest(width=width, dark=dark, zoom=zoom, end=end):
+                        frames = m.execute_async_script("""
+                            const [end, done] = arguments, root = document.documentElement;
+                            const scroll = document.querySelector('[data-testid=transcript]');
+                            const room = root.style.getPropertyValue('--loading-room');
+                            const watch = async (ms, take) => {
+                                for (const until = performance.now() + ms; performance.now() < until;) {
+                                    await new Promise(requestAnimationFrame);
+                                    take?.();
+                                }
+                            };
+                            (async () => {
+                                // Exercise the same layout property the real bar writes.
+                                root.style.removeProperty('--loading-room');
+                                await watch(850);
+                                scroll.scrollTop = end ? 0 : -(scroll.scrollHeight - scroll.clientHeight) / 2;
+                                const box = scroll.getBoundingClientRect(), last = scroll.firstElementChild.lastElementChild;
+                                const line = end ? last.querySelector('[data-testid=turn-text]') :
+                                    [...scroll.querySelectorAll('[data-testid=turn-text]')].find(el => {
+                                        const r = el.getBoundingClientRect();
+                                        return r.top >= box.top && r.bottom < box.bottom - parseFloat(room);
+                                    });
+                                if (!line) { root.style.setProperty('--loading-room', room); return done(null); }
+                                const top = line.getBoundingClientRect().top, tail = last.getBoundingClientRect().bottom;
+                                const seen = [];
+                                root.style.setProperty('--loading-room', room);
+                                await watch(600, () => {
+                                    const bottom = scroll.getBoundingClientRect().bottom;
+                                    seen.push([bottom, line.getBoundingClientRect().top - top,
+                                               end ? Math.min(0, bottom - tail) : 0]);
+                                });
+                                done(seen);
+                            })();
+                        """, script_args=[end])
+                        self.assertIsNotNone(frames, "a line must be visible before the box grows")
+                        self.assertGreater(max(f[0] for f in frames) - min(f[0] for f in frames), 20, "the bar really changed the viewport")
+                        self.assertLessEqual(max(abs(moved - expected) for _, moved, expected in frames), 2,
+                                             f"the line moved more than needed: {frames}")
 
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't
@@ -4949,12 +5047,13 @@ class UINext(unittest.TestCase):
             if cut:
                 problems.append(f"{where}, {width}px, text x{zoom}: {cut}")
 
+        # The open reply starts below both 44px browser controls.
         def check_hint(where):
             for zoom in (1, 1.5, 2):
-                check(where, zoom, 56)
+                check(where, zoom, 75)
             # At 320px the hint can take three lines.
             self.look(m, 320, 800)
-            check(where, 2, 56, 320)
+            check(where, 2, 75, 320)
             self.look(m, 390, 800)
 
         for zoom in (1, 1.5, 2):
@@ -4973,7 +5072,7 @@ class UINext(unittest.TestCase):
         self.real_click(m, "[data-testid=bar]")
         self.wait(lambda: bar() == "up", "the bar to open again")
         for zoom in (1, 1.5, 2):
-            check("open with a draft", zoom, 56)
+            check("open with a draft", zoom, 75)
         m.execute_script("window.browsingContext.textZoom = 1")
         (self.data_root / "go").unlink()  # Skink works until it's back
         self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
@@ -5510,6 +5609,7 @@ class UINext(unittest.TestCase):
         self.wait_agent_ready(m)
         m.set_window_rect(width=390, height=800)
         self.wait(lambda: m.execute_script("return innerWidth") == 390, "390px")
+        self.wait_for_startup_bar(m)
         p0 = self.box_rect(m)
         self.assertEqual(self.list_attrs(m), {"home": True, "empty": True})
         self.screenshot(m, f"{self._testMethodName}-0-tasks")
@@ -15381,6 +15481,27 @@ class UINext(unittest.TestCase):
                       && seen.every((text, i) => !i || text.left >= seen[i - 1].right || text.top >= seen[i - 1].bottom)};
         """)
 
+    def wait_for_startup_bar(self, m: Marionette) -> None:
+        """Separate the startup bar's own growth from the geometry under test."""
+        self.assertTrue(m.execute_async_script("""
+            const [done] = arguments, root = document.documentElement;
+            const box = document.querySelector('[data-testid=add]');
+            const deadline = performance.now() + 5000;
+            let last, steady = 0;
+            (function frame() {
+                const target = root.style.getPropertyValue('--loading-room');
+                const height = box.getBoundingClientRect().height;
+                const room = getComputedStyle(root).getPropertyValue('--loading-room');
+                const moving = root.getAnimations().some(a => a instanceof CSSTransition &&
+                    a.transitionProperty === '--loading-room');
+                steady = root.hasAttribute('loading') && !moving && target === room && height === last ? steady + 1 : 0;
+                last = height;
+                if (steady >= 2) return done(true);
+                if (performance.now() >= deadline) return done(false);
+                requestAnimationFrame(frame);
+            })();
+        """), "the startup bar did not finish making room for itself")
+
     def check_memory_line_moves_nothing(self, m: Marionette, state: str) -> None:
         """Memory shows in the box alone: a bar along its bottom edge, and for
         a failure its words inside it. The list has no row about it, and
@@ -18660,6 +18781,54 @@ done
         for name in ("skink-link", "suggestion-accept", "choice-local", "choice-connect", "item-check", "item-open", "permission-allow off", "permission-allow", "bar", "to-list", "find-closebutton", "find-next off"):
             self.assertIn(name, seen, sorted(seen))
 
+    def test_the_question_holds_a_growing_memory_bar(self):
+        """The question can open in the middle of the bar making room."""
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT_MODEL,
+                         files={"model-state": {"state": "failed", "reason": "model_missing"}})
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        self.wait_agent_ready(m)
+        self.wait(lambda: self.loading(m)["bars"] == 1, "the startup failure bar")
+        self.real_type(m, "[data-testid=add-input]", "say hello")
+        seen = m.execute_async_script("""
+            const [done] = arguments, root = document.documentElement;
+            const box = document.querySelector('[data-testid=add]');
+            const rows = document.querySelector('.skink-rows');
+            const choice = document.querySelector('[data-testid=choice]');
+            const target = root.style.getPropertyValue('--loading-room');
+            const room = () => parseFloat(getComputedStyle(root).getPropertyValue('--loading-room'));
+            // Start the real layout transition on cue, slowed so a busy test
+            // machine still opens the question before it can finish.
+            root.style.transition = 'none';
+            root.style.setProperty('--loading-room', '0px');
+            room();
+            root.style.transition = '--loading-room 1.5s linear';
+            root.style.setProperty('--loading-room', target);
+            const rect = el => {
+                const { x, y, width, height } = el.getBoundingClientRect();
+                return [x, y, width, height];
+            };
+            const frames = [], start = performance.now();
+            let sent = false, opened = null;
+            (function sample(now) {
+                if (!sent && room() >= parseFloat(target) / 5) {
+                    sent = true;
+                    box.requestSubmit();
+                }
+                if (choice.open) {
+                    opened ??= now;
+                    frames.push([room(), ...rect(box), ...rect(rows)]);
+                }
+                if (now - start > 3500 || opened !== null && now - opened > 450) return done({ target, frames });
+                requestAnimationFrame(sample);
+            })(start);
+        """)
+        frames = seen["frames"]
+        self.assertGreater(len(frames), 2, "the question stayed open for several frames")
+        self.assertGreater(frames[0][0], 0, "the bar was already growing")
+        self.assertLess(frames[0][0], float(seen["target"].removesuffix("px")), "the bar was still growing")
+        for column in zip(*frames):
+            self.assertLessEqual(max(column) - min(column), 0.02, f"moved behind the question: {frames}")
+
     def test_nothing_moves_behind_the_question(self):
         """A first task asks where Skink's AI should run over the screen as it
         was: the question fades in, and nothing behind it moves until there's
@@ -18670,6 +18839,7 @@ done
                          files={"model-state": {"state": "failed", "reason": "model_missing"}})
         self.addCleanup(self.screenshot, m, self._testMethodName)
         self.wait_agent_ready(m)
+        self.wait_for_startup_bar(m)
         # Every frame: where things are, and how far in the question is.
         watch = lambda: m.execute_script("""
             const box = document.querySelector("[data-testid=add]"), choice = document.querySelector("[data-testid=choice]");
