@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOSTED_OTARI_EU_ADDRESS } from "../src/skink/otari/otariAddress.ts";
-import { ANOTHER_AI, USE_ANYWAY } from "./ShareQuestion.tsx";
+import { ANOTHER_AI, OPENAI_RETENTION, USE_ANYWAY } from "./ShareQuestion.tsx";
 import type { SignedInAccount } from "../src/wire/client.ts";
 import { choiceNote, offeredServer, type ModelChoice, type Place } from "./choice.ts";
 
@@ -30,7 +30,7 @@ const PLACES: { place: Place; name: string; needs: string; detail: string }[] = 
     place: "chatgpt",
     name: "ChatGPT",
     needs: "Sign in through your browser · Uses your ChatGPT plan",
-    detail: "Your questions, the pages it reads and what Skink remembers about you go to OpenAI. OpenAI says it stores content and, on personal plans, may use it to train its models.",
+    detail: `Your questions, the pages it reads and what Skink remembers about you go to OpenAI. ${OPENAI_RETENTION}`,
   },
 ];
 
@@ -134,16 +134,16 @@ export function ChoiceScreen({ choice, servers, accounts, model, activeModel }: 
         <div role="group" aria-labelledby="skink-choice-unsure" data-testid="choice-unsure" className="skink-choice-server">
           <p id="skink-choice-unsure" role="alert">{unsure}</p>
           <div>
-            <button type="button" data-testid="choice-anyway" className="skink-main" onClick={() => void choice.choose("otari", server.trim(), true)}>
-              Use it
-            </button>
             {/* It has the keyboard, so a second Enter on Connect isn't a yes. */}
-            <button type="button" autoFocus data-testid="choice-not-anyway" className="skink-plain" onClick={() => {
+            <button type="button" autoFocus data-testid="choice-not-anyway" className="skink-main" onClick={() => {
               setUnsure(null);
               // This button goes, and the keyboard with it.
               requestAnimationFrame(() => field.current?.focus());
             }}>
               Not now
+            </button>
+            <button type="button" data-testid="choice-anyway" className="skink-plain" onClick={() => void choice.choose("otari", server.trim(), true)}>
+              Use it
             </button>
           </div>
         </div>

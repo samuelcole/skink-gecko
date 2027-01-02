@@ -277,7 +277,22 @@ window only shows the question, and never as a system dialog. There are two:
   `signInNeeded` with a third argument, `true`, and fails: no agent starts and
   no request is made. `startAgent` refuses an online provider without the
   grant that the yes gives. A yes in the old UI doesn't count.
-- Before a conversation goes to another provider, the host pushes
+- Before sending to an online AI, the host asks the agent privately for
+  `_skink/chat_provenance`, naming the previous route's account and, when
+  available, the target pair and its retention. It uses only the agent's
+  classifications, not raw records. A verified online conversation may follow
+  a different default online AI the person chose without asking again, but not
+  across a retention boundary. The latter can apply even within one Otari
+  account. Unknown history, local first sends, older agents and another sign-in
+  still take the ordinary asking path where required. Storage warnings and the
+  checks before sending still apply. Browser chrome, not bundle callers, adds
+  `_meta.skinkAI` to the prompt. It is recorded by the agent at send time, not
+  saved as another window preference. Private windows don't add these facts.
+  An optional `priorOtariNoTraining: true` alongside `fromZero` affects only
+  the wording. If the agent can't verify the serving provider and hosted use
+  for earlier requests, or doesn't know this flag, the question doesn't make
+  a claim about training.
+- When sharing needs an answer, the host pushes
   `shareQuestion` with every open question (`{id, session, provider}`,
   at most one per conversation) and waits. The window shows it
   above the reply and sends `answerShare` (`id`, `true` or `false`). Only
@@ -305,8 +320,9 @@ The chosen model is kept per conversation in the old UI's own record
 one UI doesn't go online in the other. `agreed` in it is the new UI's yes; the
 old UI writes the record without it. `byDefault` means the conversation wasn't
 moved: it went to the model for everything, and goes with that one when it
-changes, after a question if that's another provider or account. `session/prompt` reads the record every
-time and asks first if it names an online provider without that yes, or if the
+changes. The record says where the conversation was directed, not whether
+anything reached that AI. `session/prompt` reads the record every time and
+asks first if it names an online provider without that yes, or if the
 sign-in was replaced since. Without a record it asks before going online,
 unless no model has had the conversation yet. With ChatGPT as the default, a change of its active
 account is noticed at the next prompt, which is refused until Skink is reopened

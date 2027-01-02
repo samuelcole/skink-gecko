@@ -121,7 +121,7 @@ record every request, need no model either:
   from before Otari moved too, and goes to where Otari is now.
 - test_another_choice_ends_the_question: choosing another AI or signing out is
   no yes, even if that is stopped or fails, and the words come back.
-- test_a_conversation_outlives_its_server: it opens and goes on, after a yes,
+- test_a_conversation_without_its_route_asks_first: it opens and goes on, after a yes,
   once another server is the one in use.
 - test_closing_the_window_loses_no_words, test_quitting_loses_no_words: both
   boxes and a reply still waiting its turn are back in the next window, and
@@ -868,14 +868,16 @@ class StandIn(BaseHTTPRequestHandler):
                 return self.send_error(401)
             ids = getattr(server, "model_ids", [getattr(server, "lists", "fixture")])
             return self.answer(json.dumps({"data": [{"id": name} for name in ids]}))
-        # `catalog` has each model's offerings, as (exact name, marked zero retention).
+        # Offerings are (exact name, marked zero retention[, whose key]).
         if issues and self.path.startswith("/v1/catalog/models/"):
             if hold := getattr(server, "hold_catalog", None):
                 hold.wait(60)
             offered = getattr(server, "catalog", {}).get(model := self.path.removeprefix("/v1/catalog/models/"))
             if offered and self.headers.get("Authorization") == "Bearer " + issues:
                 return self.answer(json.dumps({"id": model, "offerings": [
-                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero, "provider_filtered": False} for name, zero in offered]}))
+                    {"selector": name, "provider": name.split(":")[0], "zero_data_retention": zero,
+                     "provider_filtered": False, **({"credential": key[0]} if key else {})}
+                    for name, zero, *key in offered]}))
         return self.send_error(404)
 
     def do_POST(self):
@@ -896,6 +898,8 @@ class StandIn(BaseHTTPRequestHandler):
             hold.wait(60)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        for name, value in getattr(self.server, "otari_headers", []):
+            self.send_header(name, value)
         self.end_headers()
         says = getattr(self.server, "says", "Noted.")
         if "You decide whether a message a person typed" in body:
@@ -16549,6 +16553,9 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
                          f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
         self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
+        # The safe answer is the filled one, and first, as in the chat.
+        self.assertEqual(js("return [...document.querySelector('[data-testid=choice-anyway]').parentElement.querySelectorAll('button')].map(el => [el.dataset.testid, el.className])"),
+                         [["choice-not-anyway", "skink-main"], ["choice-anyway", "skink-plain"]])
         self.assert_orange(m, "#skink-choice-unsure")
         for width in (1280, 390):
             self.look(m, width, 800)
@@ -17490,7 +17497,8 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
 
     def answer_question(self, m, yes, *says):
         self.wait(lambda: self.question(m), "the question about sharing")
-        for words in ("Share this conversation with ", *says):
+        self.assertRegex(self.question(m), r"Share this conversation with |Send this chat to ")
+        for words in says:
             self.assertIn(words, self.question(m))
         asked = m.execute_script("return window.onlineTest?.asked?.id ?? null")
         if asked is not None:
@@ -17902,15 +17910,10 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.check_places(m)
         self.pick_otari(m, second)
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
-        self.real_type(m, reply, "And a tree")
-        self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, False)
-        self.wait(lambda: "You chose not to share" in said(), "the no to show")
-        self.assertEqual((len(self.chats(first)), self.chats(second)), (1, []))
         self.real_type(m, reply, "And a bird")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.answer_question(m, True)
-        self.wait(lambda: self.chats(second), "the message to go to the new server")
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new server")
+        self.assertIsNone(self.question(m))
         self.assertIn("Name a flower", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
@@ -18149,6 +18152,95 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: answered")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
+    def one_card(self, m, where):
+        """A question sits in the one box in the chat, lined up with the reply,
+        with its parts in order and bold only for a warning or a site."""
+        problems = []
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 820, dark)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{where}-{width}-{'dark' if dark else 'light'}".replace(" ", "-"))
+                got = m.execute_script("""
+                    const card = document.querySelector("[data-testid=permission-prompt], [data-testid=share-question]");
+                    const reply = document.querySelector("[data-testid=composer]"), token = name => {
+                        const probe = document.createElement("i");
+                        probe.style.color = `var(--${name})`;
+                        card.append(probe);
+                        const {color} = getComputedStyle(probe);
+                        probe.remove();
+                        return color;
+                    };
+                    const box = card.getBoundingClientRect(), under = reply.getBoundingClientRect(), look = getComputedStyle(card);
+                    const asked = card.querySelector("p:not([data-testid])"), orange = getComputedStyle(asked).color === token("needs-you");
+                    const size = el => getComputedStyle(el).fontSize;
+                    const part = el => el.matches("[data-testid=page-question-warning]") ? 1 : el === asked ? 2
+                        : el.matches("[data-testid=page-question-empty]") ? 3 : el.matches(".skink-ask-know") ? 5 : 0;
+                    const parts = [...card.querySelectorAll(".skink-permission-scroll p, .skink-permission-scroll :is(ol, blockquote, dl, pre)")].map(el => el.matches("p") ? part(el) : 4);
+                    const inside = [...card.querySelectorAll("p, button, ol, blockquote, dl, pre")].filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.left < box.left + 8 || r.right > box.right - 8 || el.matches("button") && r.bottom > box.bottom - 8;
+                    }).map(el => el.textContent.slice(0, 20));
+                    return {
+                        ground: look.backgroundColor === token("type"), edge: look.boxShadow !== "none",
+                        lined: Math.abs(box.left - under.left) < 1 && Math.abs(box.right - under.right) < 1,
+                        plain: orange || getComputedStyle(asked).fontWeight === "400",
+                        ordered: !parts.includes(0) && parts.every((n, i) => !i || parts[i - 1] <= n),
+                        sized: [...card.querySelectorAll(".skink-ask-know")].every(el => size(el) === size(asked)),
+                        filled: card.querySelector(".skink-permission-actions button").matches(".skink-main"),
+                        inside: !inside.length,
+                        // What would be typed can be told from Skink's own words.
+                        marked: [...card.querySelectorAll(".skink-ask-text bdi")].every(el => {
+                            const [r, g, b, a = 1] = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g).map(Number), under = look.backgroundColor.match(/[\\d.]+/g).map(Number);
+                            const light = c => c.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0.05);
+                            const two = [light([r, g, b].map((v, i) => v * a + under[i] * (1 - a))), light(under)].sort((x, y) => y - x);
+                            return two[0] / two[1] >= 1.2;
+                        }),
+                    };
+                """)
+                problems += [f"{where} at {width} {'dark' if dark else 'light'}: not {name}" for name, ok in got.items() if not ok]
+        self.look(m, 1280, 800)
+        return problems
+
+    def test_every_question_is_the_same_card(self):
+        page = lambda role, name, **more: {"role": role, "name": name, "under": "Booking", **more}
+        agent = {"effect": "none", "why": "", "guess": ""}
+        press = lambda name, **says: {"do": "click", "page": page("button", name), "agent": {**agent, **says}, "browser": {"alwaysAsks": []}}
+        write = {"do": "type", "text": "Hello,\n\n" + "The tap on the second floor drips all night. " * 8, "page": page("textbox", "Message"), "agent": agent, "browser": {"alwaysAsks": []}}
+        asks = {
+            "one step": {"kind": "actions", "steps": [press("Add to basket")]},
+            "several": {"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 4)]},
+            "pays": {"kind": "actions", "steps": [press("Place order", effect="pays")]},
+            "long text": {"kind": "actions", "steps": [write]},
+            "level": {"kind": "level", "agent": {"why": "To fill in the booking form"}},
+            "tool": None,
+        }
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(self.enterContext(tempfile.TemporaryDirectory())))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {origin}/")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        problems = []
+        for where, ask in asks.items():
+            file = self.data_root / "ask.json"
+            file.unlink(missing_ok=True)
+            if ask:
+                ask["browser"] = {"origin": origin, "from": "guide", "to": "act_with_ok"}
+                file.write_text(json.dumps({"skink": {"ask": ask}}))
+            self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
+            problems += self.one_card(m, where)
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: answered")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def test_the_question_about_sharing_says_when_theres_more(self):
         """The same, for the browser's own question."""
         first, second = self.stand_in(), self.stand_in()
@@ -18166,6 +18258,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.real_type(m, "[data-testid=composer-input]", "And a wolf")
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m), "the question about sharing")
+        self.assertEqual(self.one_card(m, "sharing"), [])
         problems, told = self.says_whats_below(m, "sharing", (*self.MORE_BELOW_SIZES, (390, 420)))
         self.assertIn(True, told, "it has to be cut off somewhere to check this")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
@@ -21664,8 +21757,500 @@ sys.exit(proc.wait())
         self.assertEqual(cut_off(), [], "a long name")
         self.screenshot(m, f"{self._testMethodName}-390-long")
 
-    def test_a_conversation_outlives_its_server(self):
-        """A task from one server opens after a restart with another, such as Otari's EU one, and goes on there after a yes."""
+    def test_an_online_conversation_asks_on_another_server_with_unknown_retention(self):
+        """The new AI gets the selected chat after a restart, without asking again."""
+        self.online_switch_after_restart()
+
+    def test_an_online_switch_still_asks_about_storage(self):
+        self.online_switch_after_restart(warn=True)
+
+    def test_a_failed_switch_does_not_hide_a_replaced_account(self):
+        # Approve the route to the second server but refuse its storage. The
+        # chat was really last used with the first server's original account.
+        self.online_switch_after_restart(warn=True, replace_account=True)
+
+    def online_switch_after_restart(self, warn=False, replace_account=False):
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True, extra_prefs={"ui.prefersReducedMotion": 1})
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.run_item(m, "My code word is marigold")
+        answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
+        self.wait(lambda: answers() == 1, "the first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
+        before = len(self.chats(first))
+
+        self.choose_in_old_ui(m, second)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        self.assertEqual(self.chats(second), [], "choosing an AI does not send the chat")
+        self.real_click(m, "[data-testid=item-open]")
+        self.wait(lambda: answers() == 1, "the conversation from the first server")
+        if warn:
+            m.execute_script("""
+                const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+                p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+            """)
+        self.real_type(m, "[data-testid=composer-input]", "Go on" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new AI")
+        self.assertEqual(self.chats(second), [], "unknown retention must not silently get the chat")
+        self.assertNotIn("Otari says", self.question(m) or "")
+        self.assertIn("Send this chat to Otari?", self.question(m) or "")
+        self.assertIn("Skink can’t tell whether this Otari AI stores your messages or learns from them.",
+                      self.question(m) or "")
+        send = '[data-testid=share-question] .skink-main'
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false", script_args=[send]),
+                  "the retention answer to be available")
+        self.real_click(m, send)
+        self.wait(lambda: "Send this chat to Otari?" not in (self.question(m) or ""), "the retention question to close")
+        if warn:
+            self.wait(lambda: self.question(m), "the separate storage warning")
+            self.assertEqual(self.chats(second), [], "nothing goes before the storage answer")
+            self.assertIn("This AI may store", self.question(m) or "")
+            self.screenshot(m, f"{self._testMethodName}-warning")
+            if replace_account:
+                self.real_click(m, "[data-testid=share-no]")
+                self.wait(lambda: not self.question(m), "the warning to close")
+                first.issues = "replacement-key"
+                self.sign_in(m, first, "replacement-key")
+                self.choose_in_old_ui(m, first)
+                m = self.restart(m)
+                self.wait_agent_ready(m)
+                self.real_click(m, "[data-testid=item-open]")
+                self.wait(lambda: answers() == 1, "the original conversation")
+                self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+                self.wait(lambda: self.question(m) or len(self.chats(first)) > before,
+                          "a question or a send to the replacement account")
+                self.assertEqual(len(self.chats(first)), before, "the new account must not get the old chat")
+                self.answer_question(m, False)
+                self.assertEqual(self.chats(second), [], "the storage refusal sent nothing")
+                return
+            self.accept_storage_warning(m)
+            self.wait(lambda: self.chats(second), "the send after the storage answer")
+        self.assertIsNone(self.question(m), "the answered questions are closed")
+        self.wait(lambda: answers() == 2, "the second answer")
+        self.screenshot(m, self._testMethodName)
+        sent = self.chats(second)[0]
+        self.assertEqual(sent["key"], "Bearer second-key")
+        self.assertIn("marigold", sent["body"])
+        self.assertIn("Go on", sent["body"])
+        self.assertEqual(len(self.chats(first)), before)
+
+    def test_a_chat_moves_from_chatgpt_to_checked_otari_but_asks_to_go_back(self):
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "stand-in-key", [quick]
+        server.catalog = {quick: [("safe:flash", True)]}
+        m = self.run_app(ui_next=True, extra_prefs={"ui.prefersReducedMotion": 1},
+                         extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+
+        def open_ai_picker():
+            self.real_click(m, "[data-testid=model-change]")
+            # Connected providers can show answer depth before the global picker.
+            change = '[data-testid=change-provider]'
+            state = lambda: m.execute_script("""
+                if (document.querySelector('[data-testid=choice]')?.open) return 'picker';
+                if (document.querySelector('[data-testid=model-change]')?.getAttribute('aria-expanded') === 'true')
+                  return 'answer depth';
+            """)
+            self.wait(state, "the AI choice or the answer-depth control")
+            if state() == "answer depth":
+                self.real_click(m, change)
+            self.wait(lambda: state() == "picker", "the global AI picker")
+
+        def choose_chatgpt():
+            open_ai_picker()
+            self.choose(m, "chatgpt")
+            self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", timeout=30)
+
+        def chatgpt_requests():
+            return m.execute_script('return ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests')
+
+        def answer_count(words):
+            return m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count(words)
+
+        def reply_to(provider, words, sent):
+            self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
+            self.wait(lambda: self.question(m) or sent(), f"a question or a send to {provider}")
+            self.assertIsNone(self.question(m), f"a known online conversation should not ask again on {provider}")
+
+        choose_chatgpt()
+        self.run_item(m, "My code word is marigold")
+        self.wait(lambda: answer_count("An orchid.") == 1, "ChatGPT's first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
+        self.assertIn("marigold", json.dumps(chatgpt_requests()[0]))
+        self.assertEqual(self.chats(server), [])
+
+        open_ai_picker()
+        self.pick_otari(m, server)
+        self.wait(lambda: self.model_line(m).startswith("Otari"), "Otari to be chosen", timeout=30)
+        reply_to("Otari", "Remember coral too", lambda: self.chats(server))
+        self.wait(lambda: answer_count("Noted.") == 1, "Otari's answer")
+        sent = self.chats(server)[0]
+        self.assertEqual(sent["key"], "Bearer stand-in-key")
+        self.assertIn("marigold", sent["body"])
+        self.assertIn("Remember coral too", sent["body"])
+        self.assertEqual(len(chatgpt_requests()), 1)
+
+        choose_chatgpt()
+        self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(chatgpt_requests()) == 2, "a question or a send back to ChatGPT")
+        self.assertEqual(len(chatgpt_requests()), 1, "the new words from the checked Otari AI must not go before a yes")
+        self.answer_question(m, True, "Send this chat to ChatGPT?", "ChatGPT stores them, and may learn from them")
+        self.wait(lambda: answer_count("An orchid.") == 2, "ChatGPT's second answer")
+        sent = json.dumps(chatgpt_requests()[-1])
+        for words in ("marigold", "coral", "indigo"):
+            self.assertIn(words, sent)
+        self.assertEqual(len(self.chats(server)), 1)
+        self.screenshot(m, self._testMethodName)
+
+    def retention_crossing_to_chatgpt(self, after_deep_and_restart=False):
+        deep, quick = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick, deep]
+        key = "hosted" if after_deep_and_restart else "organization"
+        # Even the listed hosted provider can use the organization's key; its
+        # catalog label is not proof of which key served the old request.
+        server.catalog = {quick: [("fireworks:flash", True, key)],
+                          deep: [("fireworks:kimi", True, key)]}
+        server.otari_headers = [("Otari-Provider", "fireworks"),
+                                ("Otari-Deployment-Paid", "true" if key == "hosted" else "false"),
+                                ("Otari-Attempt-Count", "1"), ("Otari-Fallback", "false")]
+        env = {"SKINK_TEST_OTARI": server.api.removesuffix("/v1")}
+        m = self.run_app(ui_next=True, memory="stand-in", extra_env=env,
+                         extra_prefs={"ui.prefersReducedMotion": 1})
+        next(self.data_root.rglob("python3.12")).with_name("judge").touch()
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.assertEqual(json.loads(self.ask_online(m, server, "My code word is marigold"))["model"],
+                         "fireworks:flash")
+        if after_deep_and_restart:
+            self.real_click(m, "[data-testid=model-change]")
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-stop=Deep]:enabled')"),
+                      "the checked Deep offering")
+            self.real_click(m, '[data-stop="Deep"]')
+            self.wait(lambda: self.model_line(m).startswith("Otari · Deep"), "Otari Deep")
+            self.real_type(m, "[data-testid=composer-input]", "Remember coral too" + Keys.ENTER)
+            self.wait(lambda: any(json.loads(request["body"])["model"] == "fireworks:kimi"
+                                  for request in self.chats(server)), "the next turn on Deep", 30)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText")
+                      .count("Noted.") == 2, "Deep to answer")
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                      "Deep to finish")
+            def memory_records(kind):
+                return sum(path.read_text().count(f'"type":"{kind}"')
+                           for path in self.data_root.rglob("tasks/*.jsonl"))
+            self.wait(lambda: memory_records("otari_memory_done") >= 2, "both memory jobs to finish", 30)
+            self.assertGreaterEqual(memory_records("otari_memory_result"), 2,
+                                    "both real comparison requests leave their own response facts")
+            m = self.restart(m, env)
+            self.wait_agent_ready(m)
+            self.real_click(m, "[data-testid=item-open]")
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText.includes('Remember coral too')"),
+                      "the chat from before restart")
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        def chatgpt_requests():
+            return m.execute_script('return ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests')
+
+        self.real_click(m, "[data-testid=model-change]")
+        self.real_click(m, "[data-testid=change-provider]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", 30)
+        self.assertEqual(chatgpt_requests(), [], "choosing ChatGPT does not send the chat")
+        self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or chatgpt_requests(), "a question or a send to ChatGPT", 30)
+        self.assertEqual(len(chatgpt_requests()), 0, "nothing goes to ChatGPT before consent to the retention change")
+        asked = self.question(m) or ""
+        self.assertIn("Send this chat to ChatGPT?", asked)
+        prior = "Otari says the AI you’ve used here doesn’t store your messages"
+        self.assertIn(prior + (" or learn from them." if key == "hosted" else "."), asked)
+        self.assertIn("ChatGPT stores them, and may learn from them unless you’ve turned that off in its settings.",
+                      asked)
+        if after_deep_and_restart:
+            button = "[data-testid=share-question] [data-testid=permission-allow]"
+            def enabled():
+                return m.execute_script("return document.querySelector(arguments[0])?.disabled === false",
+                                        script_args=[button])
+            self.wait(enabled, "the Send button's accidental-click guard to expire")
+            for width, height in ((1280, 800), (390, 844)):
+                for dark in (False, True):
+                    self.look(m, width, height, dark)
+                    self.assertTrue(enabled(), "Send stays enabled after changing the view")
+                    self.screenshot(m, f"retention-{width}-{'dark' if dark else 'light'}")
+        self.answer_question(m, False)
+        self.assertEqual(chatgpt_requests(), [], "Not now sends nothing")
+
+    def test_a_zero_retention_otari_chat_asks_before_moving_to_chatgpt(self):
+        self.retention_crossing_to_chatgpt()
+
+    def test_a_zero_retention_chat_asks_after_deep_and_a_restart(self):
+        self.retention_crossing_to_chatgpt(after_deep_and_restart=True)
+
+    def test_two_models_on_one_otari_account_can_cross_retention(self):
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick]
+        server.catalog = {quick: [("safe:flash", True)]}
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.assertEqual(json.loads(self.ask_online(m, server, "My code word is marigold"))["model"], "safe:flash")
+        m.execute_script("""
+            const {saveGateway, savedGateway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            // The same sign-in now has a plain model, with the setup warning already answered.
+            saveGateway({api: savedGateway().api, model: "plain-model", unmarked: true, anyway: true});
+        """)
+        self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) > 1, "a question or a send to the other model")
+        self.assertEqual(len(self.chats(server)), 1)
+        self.answer_question(m, False, "Send this chat to Otari?",
+                             "Otari says the AI you’ve used here doesn’t store your messages.",
+                             "Skink can’t tell whether this Otari AI stores your messages or learns from them.")
+        self.assertEqual(len(self.chats(server)), 1)
+        self.real_type(m, "[data-testid=composer-input]", Keys.ENTER)
+        self.answer_question(m, True, "Send this chat to Otari?")
+        self.wait(lambda: len(self.chats(server)) == 2, "the allowed send to the plain model", 30)
+        self.assertEqual(json.loads(self.chats(server)[-1]["body"])["model"], "plain-model")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the new model's reply")
+        self.real_type(m, "[data-testid=composer-input]", "One more thing" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) == 3, "the continuation on the same model", 30)
+        self.assertIsNone(self.question(m), "continuing in place isn't another crossing")
+
+    def retention_chatgpt_fixture(self, m):
+        m.execute_script("""
+            const protocol = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+            protocol.setSubstitution("skink-test", Services.io.newURI(arguments[0]));
+            ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs");
+        """, script_args=[Path(__file__).resolve().parent.as_uri() + "/"])
+        return lambda: m.execute_script('return ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.requests')
+
+    def choose_chatgpt_for_retention(self, m):
+        self.real_click(m, "[data-testid=model-change]")
+        def picker():
+            return m.execute_script("""
+                if (document.querySelector('[data-testid=choice]')?.open) return 'picker';
+                if (document.querySelector('[data-testid=model-change]')?.getAttribute('aria-expanded') === 'true') return 'depth';
+            """)
+        self.wait(picker, "the AI picker or depth selector")
+        if picker() == "depth":
+            self.real_click(m, "[data-testid=change-provider]")
+        self.choose(m, "chatgpt")
+        self.wait(lambda: self.model_line(m).startswith("ChatGPT"), "ChatGPT to be chosen", 30)
+
+    def retention_page(self):
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = b"<title>A page</title><p>Some words about tulips.</p>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        return self.stand_in(Page).api.removesuffix("/v1")
+
+    def retention_otari_chat(self):
+        quick = "deepseek/deepseek-v4.1-flash-1214"
+        server = self.stand_in()
+        server.issues, server.model_ids = "first-key", [quick]
+        server.catalog = {quick: [("safe:flash", True)]}
+        m = self.run_app(ui_next=True, extra_env={"SKINK_TEST_OTARI": server.api.removesuffix("/v1")})
+        self.wait_agent_ready(m)
+        self.sign_in(m, server, "first-key")
+        self.use_otari(m, server)
+        self.ask_online(m, server, "My code word is marigold")
+        return m, server
+
+    def test_a_retaining_answer_with_tools_clears_the_crossing(self):
+        m, _ = self.retention_otari_chat()
+        requests = self.retention_chatgpt_fixture(m)
+        site = self.retention_page()
+        self.choose_chatgpt_for_retention(m)
+        for n in range(3):
+            before = len(requests())
+            m.execute_script('ChromeUtils.importESModule("resource://skink-test/ChatGPTFixture.sys.mjs").fixture.script = arguments[0]',
+                             script_args=[[f"{site}/page-{n}.html", f"Answer {n}"]])
+            self.real_type(m, "[data-testid=composer-input]", f"Open page {n} and tell me about it" + Keys.ENTER)
+            self.wait(lambda: self.question(m) or len(requests()) > before, "a question or a ChatGPT send", 30)
+            if n == 0:
+                self.assertEqual(len(requests()), before, "the first turn must wait for consent")
+                self.answer_question(m, True, "Send this chat to ChatGPT?")
+            else:
+                self.assertIsNone(self.question(m), "a retaining AI that already had the chat doesn't ask again")
+            self.wait(lambda: len(requests()) >= before + 2, "ChatGPT to use the page tool and answer", 30)
+            self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                      "the page turn to finish", 30)
+
+    def test_opening_an_address_without_ai_does_not_cross_retention(self):
+        m = self.run_app(ui_next=True)
+        self.wait_agent_ready(m)
+        requests = self.retention_chatgpt_fixture(m)
+        self.choose_chatgpt_for_retention(m)
+        self.run_item(m, "open " + self.retention_page() + "/page.html")
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText.includes('Opened 127.0.0.1')"),
+                  "the direct opening without AI", 30)
+        self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
+                  "the address turn to finish", 30)
+        self.assertEqual(requests(), [], "the address must not go to ChatGPT")
+        self.real_type(m, "[data-testid=composer-input]", "What is a flower?" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or requests(), "a question or the first ChatGPT send", 30)
+        self.assertIsNone(self.question(m), "no AI has had this chat, and it did not switch accounts")
+        self.assertTrue(any('"noAISend":true' in log.read_text() for log in self.data_root.rglob("tasks/*.jsonl")))
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP"), "needs POSIX process suspension")
+    def test_a_slow_agent_does_not_skip_retention_on_the_same_account(self):
+        m, server = self.retention_otari_chat()
+        m.execute_script("""
+            const {saveGateway, savedGateway} = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            saveGateway({api: savedGateway().api, model: "plain-model", unmarked: true, anyway: true});
+        """)
+        pid, = self.agent_pids()
+        before = len(self.chats(server))
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            self.real_type(m, "[data-testid=composer-input]", "Remember indigo too" + Keys.ENTER)
+            time.sleep(3.5)  # past the host's two-second provenance deadline
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        self.wait(lambda: self.question(m) or len(self.chats(server)) > before, "a question or a send", 30)
+        self.assertEqual(len(self.chats(server)), before, "no reply is not evidence that it may send")
+        self.assertIn("Send this chat to Otari?", self.question(m) or "")
+        self.assertNotIn("Otari says", self.question(m) or "", "a timeout provides no source facts")
+        self.answer_question(m, False)
+
+    def forged_retention_snapshot(self, private=False):
+        server = self.stand_in()
+        m = self.run_app(ui_next=True)
+        if private:
+            # Private startup intentionally opens Firefox, not a Skink shell.
+            # Exercise this host's private-context guard with a private shell
+            # opened only by the harness in the same isolated profile.
+            existing = set(m.chrome_window_handles)
+            m.execute_script("""
+                const args = Cc['@mozilla.org/array;1'].createInstance(Ci.nsIMutableArray);
+                args.appendElement(null);
+                Services.ww.openWindow(null, 'chrome://browser/content/skink/next/shell.xhtml',
+                    '_blank', 'chrome,all,dialog=no,resizable,remote,fission,private', args);
+            """)
+            handle = lambda: next(iter(set(m.chrome_window_handles) - existing), None)
+            self.wait(handle, "the private shell")
+            m.switch_to_window(handle())
+        else:
+            self.wait_agent_ready(m)
+        self.assertEqual(m.execute_script("return browsingContext.usePrivateBrowsing"), private)
+        self.sign_in(m, server, "first-key")
+        self.choose_in_old_ui(m, server)
+        self.connect(m)
+        self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+        session = self.new_session(m)
+        forged = {"connection": "Otari", "model": "fixture", "servingProvider": "fake", "zeroRetention": "yes"}
+        self.assertIn("result", self.say(m, session, "Name a flower", _meta={"skinkAI": forged})())
+        self.assertEqual(len(self.chats(server)), 1)
+        log = next(self.data_root.rglob(f"{session}.jsonl"))
+        sent = [event for line in log.read_text().splitlines() if (event := json.loads(line))["type"] == "sent"]
+        self.assertEqual(len(sent), 1)
+        if private:
+            self.assertNotIn("ai", sent[0])
+        else:
+            self.assertEqual(sent[0]["ai"], {"connection": "Otari", "model": "fixture", "zeroRetention": "unknown"})
+
+    def test_the_bundle_cannot_supply_a_retention_mark(self):
+        self.forged_retention_snapshot()
+
+    def test_a_private_window_does_not_add_retention_facts(self):
+        self.forged_retention_snapshot(private=True)
+
+    def test_sharing_yes_without_an_online_send_does_not_count_as_online_use(self):
+        """The first server's storage warning can stop a send after Share."""
+        first, second = self.stand_in(), self.stand_in()
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, "first-key")
+        self.sign_in(m, second, "second-key")
+        def connect_fixture(m):
+            self.wait_agent_ready(m)
+            # One agent owns this temporary store. Use a separate ACP client
+            # to set up the chat without starting a real model.
+            for line in self.agents():
+                os.kill(int(line.split()[0]), signal.SIGTERM)
+            self.wait(lambda: not self.agents(), "the shell's agent to stop")
+            self.connect(m)
+            self.assertEqual(self.request(m, "open", 1)(), {"value": None})
+
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        connect_fixture(m)
+        session = self.new_session(m)
+        self.assertEqual(self.rpc(m, "_skink/chat_provenance", {
+            "sessionId": session, "account": "fixture"})()["error"]["code"], -32601)
+        # Start with a local route. No real model is needed: the important
+        # property is that this conversation hasn't been sent anywhere.
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            p.saveChatRoute(arguments[0], p.LOCAL_ROUTE, true);
+            p.saveGateway({...p.savedGateway(), unmarked: true, anyway: false});
+        """, script_args=[session])
+        sent = self.say(m, session, "Keep these words on this computer")
+        self.wait(lambda: self.question(m), "the first sharing question")
+        asked = lambda: m.execute_script("return window.onlineTest.asked ?? null")
+        share = asked()
+        self.assertNotIn("instead", share)
+        self.request(m, "answerShare", share["id"], True)()
+        self.wait(lambda: (asked() or {}).get("instead"), "the separate storage warning")
+        self.assertIn("may store", asked()["instead"])
+        self.request(m, "answerShare", asked()["id"], False)()
+        self.assertIn("Not sent", sent()["error"]["message"])
+        self.assertEqual(self.chats(first), [])
+
+        # Save a choice for the next window; the original shell's agent is
+        # shut down, so choose_in_old_ui cannot wait for that shell to start.
+        m.execute_script("""
+            const p = ChromeUtils.importESModule("resource:///actors/SkinkProviders.sys.mjs");
+            const [api] = arguments;
+            p.saveGateway({api, model: "fixture"});
+            p.saveYes({provider: "Otari", destination: api, account: p.gatewayIdentity(api)});
+            p.useServerAnyway(new URL(api).origin);
+        """, script_args=[second.api])
+        m = self.restart(m)
+        connect_fixture(m)
+        self.new_session(m)
+        cwd = m.execute_script('return ChromeUtils.importESModule("resource:///actors/SkinkUIParent.sys.mjs").paths().cwd')
+        self.assertIn("result", self.rpc(m, "session/load", {"sessionId": session, "cwd": cwd, "mcpServers": []})())
+        sent = self.say(m, session, "Try on the second server")
+        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the second server")
+        self.assertEqual(self.chats(second), [], "no online AI has seen this conversation")
+        self.assertIsNotNone(asked(), "the second server must ask to share")
+        self.assertNotIn("instead", asked())
+        self.answer_question(m, False)
+        self.assertIn("chose not to share", sent()["error"]["message"])
+        self.assertEqual((self.chats(first), self.chats(second)), ([], []))
+
+    def test_a_conversation_without_its_route_asks_first(self):
+        """An old chat can open on a new server, but denial, stop and restart aren't consent."""
         first, second = self.stand_in(), self.stand_in()
         m = self.run_app(ui_next=True)
         self.sign_in(m, first, "first-key")
@@ -21676,6 +22261,9 @@ sys.exit(proc.wait())
         self.run_item(m, "My code word is marigold")
         answers = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''").count("Noted.")
         self.wait(lambda: answers() == 1, "the first answer")
+        self.wait(lambda: m.execute_script('return Services.prefs.getChildList("skink.chatRoute.").length === 1'),
+                  "the first turn to record its route after answering")
+        m.execute_script('Services.prefs.deleteBranch("skink.chatRoute.")')
 
         self.choose_in_old_ui(m, second)
         m = self.restart(m)
@@ -21906,13 +22494,14 @@ sys.exit(proc.wait())
         self.wait(lambda: any("say fay" in r["body"] for r in other.requests), "a new task to go to the new AI", 30)
         self.conversation(m, "eve")
         self.real_type(m, "[data-testid=composer-input]", "say gus" + Keys.ENTER)
-        self.wait(lambda: self.question(m), "eve's chat to ask before it goes to the new AI", 20)
-        self.assertFalse(any("say gus" in r["body"] for r in (*server.requests, *other.requests)))
+        self.wait(lambda: self.question(m) or any("say gus" in r["body"] for r in other.requests),
+                  "eve's chat to go to the new AI", 20)
+        self.assertIsNone(self.question(m))
+        self.assertFalse(any("say gus" in r["body"] for r in server.requests))
 
     def test_a_reply_after_another_ai_is_chosen_goes_to_that_one(self):
         """Two replies wait in one chat, one written before another Otari server
-        is chosen and one after. Each goes to the AI it was written for, and the
-        second only after a yes."""
+        is chosen and one after. Each goes to the AI it was written for."""
         m, server, _ = self.errands()
         self.addCleanup(self.screenshot, m, self._testMethodName)
         reply = lambda words: self.real_type(m, "[data-testid=composer-input]", words + Keys.ENTER)
@@ -21926,10 +22515,8 @@ sys.exit(proc.wait())
         time.sleep(1)
         self.let_go(server, "ann")
         self.wait(lambda: "For bob: done." in self.conversation(m, "ann"), "the first reply's answer", 30)
-        self.wait(lambda: self.question(m), "a question before the second goes to the new AI", 20)
-        self.assertFalse(any("say cat" in r["body"] for r in (*server.requests, *other.requests)), "sent before a yes")
-        self.accept_storage_warning(m)
-        self.wait(lambda: "Noted." in self.conversation(m, "ann"), "the second reply's answer", 30)
+        self.wait(lambda: self.question(m) or "Noted." in self.conversation(m, "ann"), "the second reply", 30)
+        self.assertIsNone(self.question(m))
         self.assertFalse(any("say cat" in r["body"] for r in server.requests), "the second went to the old AI")
         self.assertTrue(any("say cat" in r["body"] for r in other.requests))
 
@@ -23092,6 +23679,11 @@ sys.exit(proc.wait())
         self.assertEqual(moved(), {"value": "Otari · second-model"})
         self.assertEqual(second.requests, [], "nothing goes until the next message")
         reply = self.say(m, session, "Hello there")
+        self.wait(lambda: self.question(m), "the retention check before this unverified destination")
+        asked = m.execute_script("return window.onlineTest.asked")
+        self.assertEqual(asked["retention"], "unknown")
+        self.assertEqual(second.requests, [])
+        self.request(m, "answerShare", asked["id"], True)()
         self.allow_custom_server(m, second)
         self.assertIn("result", reply())
         self.assertEqual((len(first.requests), len(second.requests)), (2, 1))
@@ -23488,7 +24080,12 @@ sys.exit(proc.wait())
         self.answer_question(m, True)
         self.assertEqual(moved(), {"value": "ChatGPT · second"})
         before = len(server.requests)
-        self.assertIn("result", self.say(m, session, "Hello there")())
+        reply = self.say(m, session, "Hello there")
+        self.wait(lambda: self.question(m), "the retention check before using the newly selected ChatGPT model")
+        self.assertEqual(m.execute_script("return window.onlineTest.asked?.retention"), "unknown")
+        self.assertNotIn("marigold", sent())
+        self.answer_question(m, True)
+        self.assertIn("result", reply())
         self.assertIn("marigold", sent())
         self.assertEqual(json.loads(sent())[-1]["model"], "second")
         self.assertEqual(len(server.requests), before)

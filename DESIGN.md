@@ -181,7 +181,7 @@ This is what the new window should look like. The app doesn't match all of it ye
 
 Skink is for people with work to do, who care how it's done. It should be elegant and simple, with clarity and room to breathe, and it should make you want to make things.
 
-**Skink is the frame. The web page is the picture.** People made the web, and their pages are the liveliest thing on the screen. Everything of Skink's is one quiet surface around them, like the mat around a print: the list, the address and the conversation sit directly on it, with no panels, cards or dividing lines. When you're choosing between making Skink more noticeable and making the page more noticeable, choose the page.
+**Skink is the frame. The web page is the picture.** People made the web, and their pages are the liveliest thing on the screen. Everything of Skink's is one quiet surface around them, like the mat around a print: the list, the address and the conversation sit directly on it, with no panels, cards or dividing lines. Two things in the conversation have a box, and nothing else: a question Skink asks, and what Skink forgot, with Undo ([Every question](#every-question)). When you're choosing between making Skink more noticeable and making the page more noticeable, choose the page.
 
 From field notes, take the manner: what you wanted, what was found, and where. Take none of the props. No paper, texture, stamps, tape or handwriting. For restraint, look at the app Things.
 
@@ -276,7 +276,7 @@ Back to page only puts Skink away here. A task is completed in the list, or from
 
 ## Shapes
 
-Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page and the reply, 12px for "What's next?". Check circles are round. Only the page and what's on top of it cast a shadow: notices, and the box while you type a new task there.
+Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page, the reply and the chat's own box, 12px for "What's next?". Check circles are round. Only the page, what's on top of it and the chat's own box cast a shadow: notices, and the box while you type a new task there.
 
 ## Motion
 
@@ -360,9 +360,28 @@ The button never changes under your finger. If it means something else by the ti
 
 **Words you haven't sent** are still in their box when you close the window or quit, and come back. So does a reply that was waiting for Skink: it goes back in the box, before anything you typed after it. Skink never sends them for you. Emptying the box or deleting the task is the end of them. Completing the task isn't.
 
+**The chat has five parts:**
+
+1. **Your words.**
+2. **The answer.** Only the AI's words.
+3. **The page's words,** quoted, with the site under them.
+4. **The small line.** Everything else Skink says. It's quiet, or ink if something went wrong, with at most one button right after the words.
+5. **The question.**
+
+Anything new in the chat uses one of them as it is. A new part, size, color or kind of button needs the maintainer's yes first, with a drawing.
+
+<a id="every-question"></a>
+**Every question** Skink asks in the chat is the same card, `Question` in `ui/next/Question.tsx`. It's on the lightest ground, with a thin edge and a soft shadow, and lines up with the reply right under it. The same box, `Card`, holds what Skink forgot, with Undo. That one sits in the conversation under its message, because it isn't waiting for an answer. Nothing else in the chat gets a box without the maintainer's yes. What it says is always in this order, and what a question doesn't have takes no room:
+
+1. **Warning:** bold ink. When an AI may store what's sent, the question itself is the warning, in orange.
+2. **Question:** ink, not bold, except a site's or tool's name. What's still empty on the page comes right under it, in bold.
+3. **The thing itself:** the steps, the text or the values. A long one scrolls here.
+4. **What to know:** quiet, the same size as the question.
+5. **Buttons:** yes is filled and first, and no is plain words. With the orange warning it's the other way around: the safe answer is filled.
+
 **Permission.** It comes at the end of the conversation, right above the reply: what Skink wants to use, on which site, and exactly what it will send. The question speaks for itself, so no status is repeated above the reply. It takes the conversation's room before it scrolls. Whenever some of it is still below, "More below" says so, right above the buttons and outside everything that scrolls, in small windows and with larger text too. A long text or list gives up its room first, so what's asked stays in view. Nothing covers the page, so you can check one against the other. Allow once works only after it has been on screen for a second. In a task that used memory, a site's own search is asked about in one sentence: "Skink wants to search shop.example for “oak shelves”."
 
-**A site’s own tool.** Ask “Let Skink send this to **oldriverpots.example**?” Then, in quiet ink, “The site decides what happens next.” With nothing to send, ask “Let Skink use a tool on **oldriverpots.example**?” instead. The site chooses the tool’s name and description, so neither appears. Show its labels in quiet ink beside the full values in ink. Count a long list in the question: “Let Skink send all 14 of these values to **rivercamp.example**?” The person needn’t scroll to the end to allow it.
+**A site’s own tool.** Ask “Let Skink send this to **oldriverpots.example**?” Then, in quiet ink under what it sends, “The site decides what happens next.” With nothing to send, ask “Let Skink use a tool on **oldriverpots.example**?” instead. The site chooses the tool’s name and description, so neither appears. Show its labels in quiet ink beside the full values in ink. Count a long list in the question: “Let Skink send all 14 of these values to **rivercamp.example**?” The person needn’t scroll to the end to allow it.
 
 **Sharing a conversation** with an AI that hasn't had it is asked in the same place and form: the question in ink, what that AI gets in quiet ink under it, then Share and Not now. What you wrote stays on show as the conversation's last line while it asks. Writing something else is Not now, and your words go back in the box. Skink never asks anything in a system dialog.
 
@@ -403,7 +422,7 @@ Both sign-ins send you back to the same page on the mat: “Return to Skink” i
 
 If a sign-in fails, the question stays, or comes back, at the step where it can be tried again, with the address as it was typed. Both messages take the place of a line that was already there, so nothing moves. They're in ink, not orange: neither is a warning about what an AI stores.
 
-**An AI that may store what you send** is a warning in orange, here, at the top of the list as soon as a saved choice loses its mark, and above a message that's waiting: "This AI may store your questions, the pages it reads and what Skink remembers about you." Choose another AI is the main button, and Use it anyway is beside it. For someone else's Otari server, Skink asks once, also in orange: "Skink can’t tell whether the AI at [address] stores your questions and pages. Use it anyway?" ChatGPT's own line on the choice says what OpenAI says it does. It's in ink, like the other two.
+**An AI that may store what you send** is a warning in orange, here, at the top of the list as soon as a saved choice loses its mark, and above a message that's waiting: "This AI may store your questions, the pages it reads and what Skink remembers about you." Choose another AI is the main button, and Use it anyway is beside it. For someone else's Otari server, Skink asks once, also in orange: "Skink can’t tell whether the AI at [address] stores your questions and pages. Use it anyway?" Not now is the main button there, in the chat and here, and Use it is beside it. ChatGPT's own line on the choice says what OpenAI says it does. It's in ink, like the other two.
 
 Once a choice is made the list is back, and the box shows any download.
 
@@ -436,7 +455,7 @@ The box makes room with the one easing. In the open space it grows down, so the 
 
 - Do leave room empty.
 - Do write short and plain, about what you wanted.
-- Don't add a panel, card, divider, badge or second accent color.
+- Don't add a panel, card, divider, badge or second accent color. In the conversation, only a question and what Skink forgot have a box.
 - Don't use sparkles, robots or glowing effects to mean AI.
 - Don't make it look like a website. It's an app, and the website is inside it.
 - Don't put color on Skink's part of the window to make it livelier. That's the page's job.
