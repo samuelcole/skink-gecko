@@ -176,7 +176,10 @@ const ways = {
       for (const [name, b] of [...pages]) {
         const place = made.shift();
         move(b, place);
-        place.docShellIsActive = place.style.visibility !== "hidden";
+        // The place was already being drawn, so only the page that came in has to be told.
+        const front = place.style.visibility !== "hidden";
+        place.docShellIsActive = place.renderLayers = false;
+        place.docShellIsActive = place.renderLayers = front;
         pages.set(name, place);
       }
       holder.close();
@@ -251,6 +254,27 @@ function front() {
   win().focus();
 }
 const commandW = () => win().windowUtils.sendNativeKeyEvent(0, 13, 0x4000, "w", "w");
+
+// A picture of the app's own window, which it may take without permission.
+function ownPicture(path) {
+  const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
+  const P = ctypes.voidptr_t, U = ctypes.uint32_t, abi = ctypes.default_abi, D = ctypes.double;
+  const cf = ctypes.open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+  const cg = ctypes.open("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+  const io = ctypes.open("/System/Library/Frameworks/ImageIO.framework/ImageIO");
+  const objc = ctypes.open("/usr/lib/libobjc.A.dylib");
+  const sel = objc.declare("sel_registerName", abi, P, ctypes.char.ptr);
+  const number = objc.declare("objc_msgSend", abi, ctypes.long, P, P);
+  const at = P(ctypes.UInt64("0x" + base(win()).nativeHandle.replace(/0x/g, "")));
+  const Rect = new ctypes.StructType("Rect", [{ x: D }, { y: D }, { w: D }, { h: D }]);
+  const text = cf.declare("CFStringCreateWithCString", abi, P, P, ctypes.char.ptr, U);
+  const url = cf.declare("CFURLCreateWithFileSystemPath", abi, P, P, P, ctypes.long, ctypes.bool)(P(0), text(P(0), path, 0x08000100), 0, false);
+  const image = cg.declare("CGWindowListCreateImage", abi, P, Rect, U, U, U)(Rect(Infinity, Infinity, 0, 0), 8, Number(number(at, sel("windowNumber"))), 1);
+  if (image.isNull()) return "no picture";
+  const to = io.declare("CGImageDestinationCreateWithURL", abi, P, P, P, ctypes.size_t, P)(url, text(P(0), "public.png", 0x08000100), 1, P(0));
+  io.declare("CGImageDestinationAddImage", abi, ctypes.void_t, P, P, P)(to, image, P(0));
+  return String(io.declare("CGImageDestinationFinalize", abi, ctypes.bool, P)(to));
+}
 
 // What Firefox itself counts as a window, and as visible.
 function windows() {

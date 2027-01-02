@@ -289,15 +289,22 @@ def case(binary, root, way, names, hold, idle, headless=True, screen=None, keys=
             time.sleep(3)
             if outside:
                 out["outside_back"] = outside("back", True)
+            if MAC and screen:
+                try:
+                    out["own_picture"] = js(f"return ownPicture({str(screen.place) + '-own.png'!r})")
+                except RuntimeError as error:
+                    out["own_picture"] = str(error)[:300]
             out["windows_back"] = js("return windows()")
             out["after"] = {}
             for name in names:
+                shown = [b for b in server.of(name, time.time() - 2.5) if b["why"] == "beat"]
                 beat, state = server.of(name)[-1], js(f"return state({name!r})")
                 was = time.time()
                 js(f"pages.get({name!r}).goBack(false)")
                 time.sleep(2)
                 went = js(f"return state({name!r})")
                 out["after"][name] = {"fresh": time.time() - beat["t"] < 6, "same_page": beat["id"] == before[name]["id"], "form": beat["who"],
+                                      "hidden": beat["hidden"], "frames": shown[-1]["frames"] - shown[0]["frames"] if shown else None,
                                       "state": state, "back_went_to": went["url"], "back_loaded": [p for t, p in server.loads if t >= was]}
         out["closes"], out["log"] = js("return [closes, log]")
         return out
