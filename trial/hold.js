@@ -124,6 +124,7 @@ async function slot(doc, parent, like) {
   return b;
 }
 
+let reset = false;
 const ways = {
   // Nothing held: what Skink does today.
   T: { closing: () => true },
@@ -184,6 +185,8 @@ const ways = {
       }
       holder.close();
       holder = null;
+      // Does a fresh start for Firefox's drawing bring the pages' own back?
+      if (reset) w.windowUtils.triggerDeviceReset();
     },
   },
 };
@@ -225,7 +228,7 @@ async function flash(ms) {
   w.close();
 }
 
-const back = way => ways[way].back();
+const back = (way, fresh) => { reset = fresh; return ways[way].back(); };
 
 // The same event a close button sends. Only for runs with no screen.
 function pretendClose() {

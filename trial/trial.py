@@ -213,7 +213,7 @@ def ran(server, name, start, end):
             **({"sound_moved": round(sounds[-1]["at"] - sounds[0]["at"], 1), "sound_paused": any(s["paused"] for s in sounds)} if sounds else {})}
 
 
-def case(binary, root, way, names, hold, idle, headless=True, screen=None, keys=False):
+def case(binary, root, way, names, hold, idle, headless=True, screen=None, keys=False, reset=False):
     """One launch. `screen` sees the system's own windows, and closes Skink's as a person does."""
     server, out = Witness(), {"way": way, "pages": names}
     app = App(binary, root, server, headless)
@@ -285,7 +285,7 @@ def case(binary, root, way, names, hold, idle, headless=True, screen=None, keys=
         if way != "T":
             if screen:
                 out["changes_while_closed"] = [c for c in screen.changes if c["t"] > closed]
-            js(f"return back({way!r})")
+            js(f"return back({way!r}, {str(reset).lower()})")
             time.sleep(3)
             if outside:
                 out["outside_back"] = outside("back", True)
@@ -346,7 +346,7 @@ def main():
             if args.screen:
                 import screens
                 screen = screens.Screen(args.output / name)
-            result = case(args.binary, root, way, CASES[pages], 300 if "long" in how else args.hold, args.idle, not args.screen, screen, how == ["keys"])
+            result = case(args.binary, root, way, CASES[pages], 300 if "long" in how else args.hold, args.idle, not args.screen, screen, "keys" in how, "reset" in how)
         except Exception as error:
             result = {"way": way, "pages": pages, "failed": str(error)}
         (args.output / f"{name}.json").write_text(json.dumps(result, indent=1))

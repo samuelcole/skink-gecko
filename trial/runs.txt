@@ -1,1 +1,1 @@
-N:two,H:two,N:one,N:one:keys,N:sound
+N:one:reset,N:two:reset,N:sound:reset,H:one,H:one:keys,H:sound
