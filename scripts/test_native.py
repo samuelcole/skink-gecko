@@ -4320,6 +4320,11 @@ class Native(e2e.Skink):
             lambda: "Could not open the saved model" in self.text(), "saved model error"
         )
         self.assertIn("Could not open the saved model. Try Skink’s AI or use Otari.", self.text())
+        self.assertTrue(self.js("""
+            return !document.getElementById('voice').checkVisibility() &&
+              document.getElementById('meeting').hidden &&
+              typeof skinkPaneHost.dictate === 'undefined';
+        """), "Bundled helpers must not turn on legacy voice or Meeting")
         self.click_ui("Use Nemotron")
         self.local_answer()
 

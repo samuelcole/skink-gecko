@@ -227,9 +227,10 @@ async function handle(method, path, headers, body) {
       const openPage = binding.openPage?.();
       // Whether this window runs tools Skink wrote on the page on show.
       const savedTools = binding.savedTools?.() === true;
-      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame }) => ({
+      return reply({ tools: binding.tools.map(({ name, description, inputSchema, frame, origin }) => ({
         name, description, inputSchema: inputSchema ?? { type: "object", properties: {} },
         ...(frame && { _meta: { "skink/frame": frame } }),
+        ...(origin && { _meta: { skink: { origin } } }),
       })), ...((openPage?.host || savedTools) &&
         { _meta: { skink: { ...(openPage?.host && { openPage }), ...(savedTools && { savedTools }) } } }) });
     }

@@ -411,7 +411,9 @@ async function switchProvider(source) {
   return true;
 }
 
-const voiceEnabled = modelPath && PathUtils.isAbsolute(modelPath) &&
+// Bundling speech files for the new window must not turn on old experiments.
+const voiceEnabled = Services.prefs.getBoolPref("skink.voice.legacy", false) &&
+  modelPath && PathUtils.isAbsolute(modelPath) &&
   await IOUtils.exists(PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "bin", "parakeet", "recognize"));
 if (voiceEnabled) {
   installVoice(host, window);

@@ -19,11 +19,12 @@ type Drag = {
 /** `hold`: the hand is still on the edge. False when the page couldn't go. */
 export type PutAside = (on: boolean, hold?: boolean, fromButton?: boolean) => boolean;
 
-export function PageEdges({ client, about, active, aside, putAside, required, needsList, stop }: {
+export function PageEdges({ client, about, active, aside, putAside, required, needsList, stop, onConversationHidden }: {
   client: AcpClient | null; active: boolean;
   /** The task, and what it asks: a change calls a drag off. */
   about: string;
   required: boolean; needsList: boolean; stop: (() => void) | null;
+  onConversationHidden?: (hidden: boolean) => void;
   /** The page is out of the way, for the conversation to have its room. */
   aside: boolean;
   /** Null beside no task, where no conversation can have the room, and on a sign-in. */
@@ -176,6 +177,7 @@ export function PageEdges({ client, about, active, aside, putAside, required, ne
   useLayoutEffect(() => { if (lost) cancel(); }, [lost]);
   const tasksHidden = shown.tasks.hidden;
   const talkHidden = shown.conversation.hidden;
+  useLayoutEffect(() => { onConversationHidden?.(wide && talkHidden); }, [onConversationHidden, wide, talkHidden]);
   function clearMotion() {
     edgeMotion.current?.cancel();
     edgeMotion.current = null;
