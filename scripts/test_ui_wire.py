@@ -496,8 +496,9 @@ class UIWire(UINext):
                 self.from_here()
                 self.real_click(m, press)
                 self.sent(m, lambda message: "method" not in message, "the answer to reach the agent")
-                self.answered(m, answer)
                 self.check(button)
+                # The stand-in says which answer it got, so the window shows it.
+                self.answered(m, answer)
 
     def test_words_written_back_to_a_question(self):
         m = self.start()
