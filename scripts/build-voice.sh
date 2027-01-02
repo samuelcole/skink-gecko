@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# Optional macOS voice build from local model and runtime files.
+# Build the Mac helpers from the pinned local cache, without downloading anything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="${1:?app bin directory}/parakeet"
-: "${SKINK_PARAKEET_MODEL:?}" "${SHERPA_ONNX_INCLUDE:?}" "${SHERPA_ONNX_LIB:?}"
-mkdir -p "$out/p110"
-for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
-  cp "$SKINK_PARAKEET_MODEL/$f" "$out/p110/$f.new"
-  mv "$out/p110/$f.new" "$out/p110/$f"
-done
-for f in libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
-  cp "$SHERPA_ONNX_LIB/$f" "$out/$f.new"
-  mv "$out/$f.new" "$out/$f"
-done
-MACOSX_DEPLOYMENT_TARGET=$(cat macos.txt)
+if [ "$(uname)" != Darwin ]; then echo 'build-voice.sh: Mac only' >&2; exit 1; fi
+cache=$(python3 scripts/voice_assets.py)
+[ "${1:?app bin directory or --prepare}" != --prepare ] || exit 0
+bin="$1"
+mkdir -p "$bin"
+if [ -e "$bin/parakeet" ] || [ -L "$bin/parakeet" ]; then
+  echo "build-voice.sh: $bin/parakeet already exists; package a fresh app first" >&2
+  exit 1
+fi
+stage=$(mktemp -d "$bin/.parakeet.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cp -cR "$cache/p110" "$stage/p110"
+cp -c "$cache/libsherpa-onnx-c-api.dylib" "$cache/libonnxruntime.dylib" "$stage/"
+cp -R scripts/voice/licenses "$stage/licenses"
+MACOSX_DEPLOYMENT_TARGET=$(<macos.txt)
 export MACOSX_DEPLOYMENT_TARGET
-clang++ -O2 -std=c++17 -I"$SHERPA_ONNX_INCLUDE" scripts/voice/recognize.cpp \
-  -L"$SHERPA_ONNX_LIB" -lsherpa-onnx-c-api -Wl,-rpath,@executable_path -o "$out/recognize.new"
-"$out/recognize.new" "$out/p110" </dev/null
-mv "$out/recognize.new" "$out/recognize"
-swiftc -target "$(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET" -parse-as-library -O scripts/voice/meeting-audio.swift -o "$out/meeting-audio.new"
-mv "$out/meeting-audio.new" "$out/meeting-audio"
+arch=$(uname -m)
+xcrun clang++ -arch "$arch" -O2 -std=c++17 -I"$cache/include" scripts/voice/recognize.cpp \
+  -L"$stage" -lsherpa-onnx-c-api -Wl,-rpath,@executable_path -o "$stage/recognize"
+xcrun swiftc -target "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" -parse-as-library -O \
+  scripts/voice/meeting-audio.swift -o "$stage/meeting-audio"
+# Start the actual helper with the pinned model and EOF, without a microphone.
+chmod 755 "$stage" "$stage/p110" "$stage/licenses" "$stage/recognize" "$stage/meeting-audio"
+chmod 644 "$stage"/p110/* "$stage"/*.dylib "$stage"/licenses/*
+python3 scripts/voice_assets.py --smoke "$stage"
+python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$stage" "$bin/parakeet"
