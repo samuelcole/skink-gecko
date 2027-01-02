@@ -10,6 +10,8 @@ Skink turns off Firefox feature rollouts, studies and Firefox Labs. Feature chan
 
 Skink opens to your to-do list. Type what you want to do and press Enter, or pick one of the suggestions. Shift+Enter starts a task but keeps you on the list. To open a page without asking the AI, type just its web address.
 
+A thin line shows that the page is loading. The × beside Back stops it; that button becomes **Reload** when the load ends. Either the page’s × or Skink’s **Stop** ends both the load and Skink’s turn in that task. Reload also ends that turn, without clearing your reply draft or touching your other tasks.
+
 Skink doesn’t warn you about known scam or malware sites, as Firefox and Chrome do. Check the address before you sign in, pay or open a download.
 
 The first time you start a task with the AI, choose **Otari**, **On this Mac** (or this computer) or **ChatGPT**. **Not now** leaves the task on your list. Press the AI’s name to see the available stops, such as **Quick**, **Everyday** and **Deep**. A new stop applies to the next message, not one already sent or waiting. To switch providers, choose **Change AI**. The current provider’s card shows the exact model when known. **Using now** marks the default for new tasks. **Signed in** means you’re signed in to another AI you can choose. If continuing a conversation would send it to another online provider, Skink asks first. Choose **Share** or **Not now**. You can still read the conversation if you say no.
@@ -179,6 +181,8 @@ What pages get from that window (what a form field offers, saved passwords, a do
 ```sh
 scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_pages.py "$PWD/dist/Skink Gecko.app" --output "$(mktemp -d)"
 ```
+
+Results that come late (a page uncovered after the keyboard has gone elsewhere, a page's picture after the page has moved on, an old answer about memory) have `scripts/test_ui_late_results.py`, run the same way and with no model.
 
 Install CMake 3.24+, Ninja and rsync. The build uses the first local checkout that contains the commit in `agent.txt`: `SKINK_AGENT_SOURCE`, `../skink-agent` beside the current checkout, then `../skink-agent` beside the main checkout. If none has that commit, `scripts/build.sh` stops before building Firefox (on Windows, the agent is built separately). Use `scripts/build-agent.sh --resolve-source` to check which checkout it finds, or `scripts/test-agent-source.sh` to test the search and preflight without compiling anything.
 
@@ -515,7 +519,7 @@ The fixture checks five visible page reads, restarts the app and records each pa
 
 ## Acting on a page
 
-Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. A changed or replaced target needs a fresh snapshot.
+Skink can point to, click, type into and press keys on visible standard HTML controls in the top document. A snapshot identifies controls by role and label. It omits field values. A new snapshot replaces the previous references. The new UI rechecks the whole name before acting, even if it showed a shorter name when it asked. A changed or replaced target needs a fresh snapshot.
 
 In the new UI, Skink can choose an entry in a page's own drop-down list by its name, in one step. It always asks first, and names the entry, its group and the list. It leaves the list to you if two entries or two lists share a name, if a name is unclear or too long to show in full, if several entries can be chosen, or if the list is for a card, password or code. If the list changes while Skink asks, nothing is chosen.
 
