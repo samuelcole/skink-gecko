@@ -43,6 +43,8 @@ Read this when you write, run or debug a check. The rules that always apply are 
 - **A page's own tools** (`…_page__<name>`) go to online models only in the new window. In the old window, and in the `test_gateway*` checks that use it, only the local model gets them, so a gateway check of a site tool's approval there proves nothing.
 - **To check what the agent allows, without a model,** set `SKINK_SCRIPTED_AGENT` to skink-agent's `memory-agent` test build at the `agent.txt` commit (`cmake --preset cpu`, then `cmake --build --preset cpu --target memory-agent`). A message ending in `CALL [{"name": …, "arguments": {…}}]` makes exactly those calls. Checks that need it skip without it.
 - **Set `SKINK_TEST_NEEDS_EYES=1` with a scripted agent that marks handoffs,** as the one at today's `agent.txt` commit does. Without it, `test_a_bot_check_goes_to_the_person` and the sign-in part of `test_skink_on_pages_as_they_really_are` look for the older wording and fail, and `test_only_a_live_page_gets_the_handoff` is skipped.
+- **A stand-in agent decides whether a task counts as typed.** The window sends `typed` when it adds a task, and marks the task's first message as typed only if the agent's copy of the task gives that back. `SCRIPTED_AGENT` in `scripts/test_ui_next.py` doesn't keep it, so every task started with it goes out as not typed. The stand-in in `scripts/test_ui_wire.py` keeps it.
+- **Words in a box are saved every half second** (`skink/drafts`), so how many of those messages the agent gets depends on how fast the keys came. A check that compares everything the agent is sent sets them aside, as `scripts/test_ui_wire.py` does.
 - **The Mac agent runs on the GPU,** so a busy CPU barely slows it. To test slow answers and the agent's 120-second limit, build `skink-agent` with the same `cpu` preset and swap it in.
 - **`scripts/test_native.py` takes a model file as its second argument.** Only `test_gateway*` checks run with `unused`; the rest time out. A small GGUF will do unless the check needs the model's own identity (`test_chatgpt_switch_local`, `test_provider_switch`, `test_installed_model`): those need the exact pinned Nemotron file.
 - **goose's screens in the old window can offer things skink-agent doesn't implement.** `METHODS` in `SkinkUIParent.sys.mjs` says what may be asked, not what gets an answer. Use the screen, against a stand-in server, before you call it harmless.
@@ -73,6 +75,7 @@ Tests in `scripts/test_native.py` that use `say()` or `skinkPaneHost.dictate()` 
 
 - A fault seen once isn't explained until the old app fails on demand. Delay the test page's answer by set amounts rather than repeating the check and hoping.
 - After merging `main` into a long branch, compare each function call that both sides changed. A merge without conflicts once dropped an argument, and only an app check noticed.
+- To see a check fail on a broken app without a build, replace one file inside `browser/omni.ja` in a copy of the packaged app. Python's `zipfile` can write the new archive, and a test's fresh profile has no cache of the old one. Run the check first against a copy that was rewritten with nothing changed. Never do it in `dist/`.
 - After changing a script that a release depends on, make one of its last steps fail on purpose. A check can pass its first steps and skip the rest in silence.
 
 ## Mochitests

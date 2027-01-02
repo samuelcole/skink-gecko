@@ -1,0 +1,7 @@
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {"action": "add", "text": "say pine", "typed": true}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/new", "params": {"cwd": "<data>/service/workspace", "mcpServers": [{"headers": [{"name": "Authorization", "value": "Bearer <pages key 1>"}], "name": "pages", "type": "http", "url": "http://127.0.0.1:<pages port 1>/mcp"}]}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {"action": "update", "id": "<task 1>", "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "_skink/prompt", "params": {"_meta": {"skinkTyped": true}, "prompt": [{"text": "say pine", "type": "text"}], "route": {"account": "<otari account>", "api": "<otari>/v1", "key": "a-key", "model": "fixture", "provider": "Otari"}, "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}

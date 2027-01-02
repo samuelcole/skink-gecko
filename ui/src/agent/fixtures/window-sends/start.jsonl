@@ -1,0 +1,6 @@
+{"start": {"arguments": ["gecko", "<data>/model.gguf", "<data>/service/native"], "environment": {"HOME": "<data>", "PATH": "/usr/bin:/bin", "SKINK_BACKGROUND_LOAD": "1", "SKINK_ONLINE_MEMORY": "1", "SKINK_TEST_SEARCH_URL": "http://<nowhere>/search"}}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "initialize", "params": {"_meta": {"skink": {"severalTasks": true}}}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/suggestions", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "layout-<new>", "jsonrpc": "2.0", "method": "skink/preferences", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/drafts", "params": {}}

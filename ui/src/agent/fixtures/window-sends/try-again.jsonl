@@ -1,0 +1,2 @@
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/prompt", "params": {"_meta": {"skinkHasPage": false, "skinkRetry": true, "skinkShare": true, "skinkTyped": true}, "prompt": [{"text": "fail at this", "type": "text"}], "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
