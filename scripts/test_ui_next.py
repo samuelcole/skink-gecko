@@ -3508,11 +3508,16 @@ class UINext(unittest.TestCase):
                 m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
                 time.sleep(0.5)
                 self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}-{zoom}")
-                for end in (False, True):
-                    with self.subTest(width=width, dark=dark, zoom=zoom, end=end):
+                cases = [(False, True), (True, True)]
+                if (width, dark, zoom) == (1280, True, 2):
+                    # Gecko can stop anchoring after several small corrections.
+                    cases.append((False, False))
+                for end, native_anchor in cases:
+                    with self.subTest(width=width, dark=dark, zoom=zoom, end=end, native_anchor=native_anchor):
                         frames = m.execute_async_script("""
-                            const [end, done] = arguments, root = document.documentElement;
+                            const [end, nativeAnchor, done] = arguments, root = document.documentElement;
                             const scroll = document.querySelector('[data-testid=transcript]');
+                            if (!nativeAnchor) scroll.style.overflowAnchor = 'none';
                             const room = root.style.getPropertyValue('--loading-room');
                             const watch = async (ms, take) => {
                                 for (const until = performance.now() + ms; performance.now() < until;) {
@@ -3531,7 +3536,11 @@ class UINext(unittest.TestCase):
                                         const r = el.getBoundingClientRect();
                                         return r.top >= box.top && r.bottom < box.bottom - parseFloat(room);
                                     });
-                                if (!line) { root.style.setProperty('--loading-room', room); return done(null); }
+                                if (!line) {
+                                    root.style.setProperty('--loading-room', room);
+                                    scroll.style.removeProperty('overflow-anchor');
+                                    return done(null);
+                                }
                                 const top = line.getBoundingClientRect().top, tail = last.getBoundingClientRect().bottom;
                                 const seen = [];
                                 root.style.setProperty('--loading-room', room);
@@ -3540,9 +3549,10 @@ class UINext(unittest.TestCase):
                                     seen.push([bottom, line.getBoundingClientRect().top - top,
                                                end ? Math.min(0, bottom - tail) : 0]);
                                 });
+                                scroll.style.removeProperty('overflow-anchor');
                                 done(seen);
                             })();
-                        """, script_args=[end])
+                        """, script_args=[end, native_anchor])
                         self.assertIsNotNone(frames, "a line must be visible before the box grows")
                         self.assertGreater(max(f[0] for f in frames) - min(f[0] for f in frames), 20, "the bar really changed the viewport")
                         self.assertLessEqual(max(abs(moved - expected) for _, moved, expected in frames), 2,
