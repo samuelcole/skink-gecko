@@ -59,7 +59,7 @@ This is a quick check, never a gate: the signature it leaves says nothing about 
 
 ### Voice
 
-Tests in `scripts/test_native.py` that use `say()` or `skinkPaneHost.dictate()` pass text and never run the recognizer. They still need `Contents/Resources/bin/parakeet/recognize`, which only a build with `SKINK_PARAKEET_MODEL` has; without it they fail with "dictate is not a function". To run them anyway, put an executable placeholder there in a copy of the app, and sign it as above. Tests that recognize speech need the real files.
+Tests in `scripts/test_native.py` that use `say()` or `skinkPaneHost.dictate()` pass text and never run the recognizer. They turn on `skink.voice.legacy`, and still need `Contents/Resources/bin/parakeet/recognize`, which only a build with `SKINK_VOICE=1` has; without it they fail with "dictate is not a function". To run them anyway, put an executable placeholder there in a copy of the app, and sign it as above. Tests that recognize speech need the real files.
 
 ## Checking a build
 

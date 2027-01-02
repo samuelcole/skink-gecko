@@ -1,0 +1,37 @@
+{
+  "archives": [
+    {
+      "folder": "model",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2",
+      "bytes": 108035095,
+      "sha256": "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b",
+      "members": {
+        "encoder.int8.onnx": ["p110/encoder.int8.onnx", 131113202, "0f35509ddeb9b39002fb077d979a9fe74f06eb0bc4dd5c34f512f82e5111d657"],
+        "decoder.int8.onnx": ["p110/decoder.int8.onnx", 3955863, "f7c331c5504c2e593c76ed22b728e3f554af6c4a383dde862e719ced08b1da19"],
+        "joiner.int8.onnx": ["p110/joiner.int8.onnx", 1411403, "bf7dff69e9f2cdbe9943d70da358f38b361c115ba0105bae7e908e0d6ec782f6"],
+        "tokens.txt": ["p110/tokens.txt", 9953, "450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"]
+      }
+    },
+    {
+      "folder": "runtime-1.13.8",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-universal2-shared-no-tts.tar.bz2",
+      "bytes": 39292122,
+      "sha256": "636b439c75031d892636dfdd2000a0233e4a30a08b030697e91f8aa389431b83",
+      "members": {
+        "include/sherpa-onnx/c-api/c-api.h": ["include/sherpa-onnx/c-api/c-api.h", 167657, "2a1b95084be8fd1deb3228fcad2fd3f7f0258b64582f7402281ec174c7b7f4ce"],
+        "lib/libsherpa-onnx-c-api.dylib": ["libsherpa-onnx-c-api.dylib", 6276720, "08d8c58693e00cb0f4f5b26eec87f5f124cbac946ddc651ed5c0a58d6e0ec721"],
+        "lib/libonnxruntime.dylib": ["libonnxruntime.dylib", 61117136, "0181c2458590a90540a64ec218a78c9a4879f55747349253e54fa97d0d8de7eb"]
+      }
+    }
+  ],
+  "dylibSlices": {
+    "arm64": {
+      "libsherpa-onnx-c-api.dylib": [2999920, "ae729669633008692c670d4e4c942db7ea5bdc38abc2f479516062d48849e9d1"],
+      "libonnxruntime.dylib": [28775120, "3567d114f7299d559993e536d605a6f46d7bc9d2542004accc80ee9bf5457f0b"]
+    },
+    "x86_64": {
+      "libsherpa-onnx-c-api.dylib": [3249776, "c7209fe5b0b0f4257f74af7d7c3a9af171f0cf5de770543ddd5aef22f26c6d65"],
+      "libonnxruntime.dylib": [32315856, "2bf27180c09e6fd3f407c9ab25205ebf1ff95f2d53bfa35e35409b5849e0ac70"]
+    }
+  }
+}

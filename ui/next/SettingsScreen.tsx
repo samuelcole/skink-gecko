@@ -8,6 +8,9 @@ import { SiteList } from "./SiteList.tsx";
 import { MemoryList } from "./MemoryList.tsx";
 import type { Memories } from "./memories.ts";
 import { accountLine, type Settings } from "./settings.ts";
+import { MicrophoneSelector } from "./MicrophoneSelector.tsx";
+import { usePageFullscreen } from "./dictationVisibility.ts";
+import type { LocalDictation } from "./dictationMic.ts";
 
 function Line({ id, name, children, note, action }: { id: string; name: string; children: ReactNode; note?: string; action?: ReactNode }) {
   return (
@@ -25,7 +28,10 @@ function Line({ id, name, children, note, action }: { id: string; name: string; 
 
 /** `ai` is where Skink's AI runs, or "" when nobody has chosen. `change` asks
  * for another. `busy` while one is being set up. */
-export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change }: { settings: Settings; memories: Memories; sitesHost: SitesHost; ai: string; busy: boolean; change: () => void }) {
+export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change, speech }: {
+  settings: Settings; memories: Memories; sitesHost: SitesHost; ai: string; busy: boolean; change: () => void; speech?: LocalDictation | null;
+}) {
+  const fullscreen = usePageFullscreen();
   const state = useSyncExternalStore(settings.subscribe, settings.getSnapshot);
   const list = useSyncExternalStore(memories.subscribe, memories.getSnapshot);
   const [sites] = useState(() => new KnownSites(sitesHost));
@@ -144,6 +150,7 @@ export function SettingsScreen({ settings, memories, sitesHost, ai, busy, change
         {busy ? "Being set up" : ai || "Not chosen"}
       </Line>
       {accounts}
+      {state.open && !fullscreen && speech?.setPreferredMic && <MicrophoneSelector source={speech} />}
       <Line
         id="memories"
         name="What Skink remembers"
