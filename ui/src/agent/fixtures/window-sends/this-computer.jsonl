@@ -1,0 +1,7 @@
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {"action": "add", "text": "say elm", "typed": true}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/new", "params": {"cwd": "<data>/service/workspace", "mcpServers": [{"headers": [{"name": "Authorization", "value": "Bearer <pages key 2>"}], "name": "pages", "type": "http", "url": "http://127.0.0.1:<pages port 1>/mcp"}]}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {"action": "update", "id": "<task 2>", "sessionId": "<chat 2>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/prompt", "params": {"_meta": {"skinkTyped": true}, "prompt": [{"text": "say elm", "type": "text"}], "sessionId": "<chat 2>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}

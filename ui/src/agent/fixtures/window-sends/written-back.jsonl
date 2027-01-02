@@ -1,0 +1,4 @@
+{"id": "<question 1>", "jsonrpc": "2.0", "result": {"_meta": {"skink": {"replied": true}}, "outcome": {"optionId": "deny", "outcome": "selected"}}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/prompt", "params": {"_meta": {"skinkReply": true, "skinkShare": true, "skinkTyped": true}, "prompt": [{"text": "say the blue one", "type": "text"}], "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}

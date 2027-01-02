@@ -1,0 +1,8 @@
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/suggestions", "params": {"action": "accept", "id": "<suggestion 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/suggestions", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/new", "params": {"cwd": "<data>/service/workspace", "mcpServers": [{"headers": [{"name": "Authorization", "value": "Bearer <pages key 1>"}], "name": "pages", "type": "http", "url": "http://127.0.0.1:<pages port 1>/mcp"}]}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {"action": "update", "id": "<task 1>", "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "session/prompt", "params": {"_meta": {"skinkTyped": false}, "prompt": [{"text": "say maple", "type": "text"}], "sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}

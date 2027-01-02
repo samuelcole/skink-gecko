@@ -1,0 +1,2 @@
+{"id": "skink-settings-<new>", "jsonrpc": "2.0", "method": "_skink/memory", "params": {"action": "site_search_list"}}
+{"id": "skink-leave-<new>", "jsonrpc": "2.0", "method": "_skink/leave", "params": {"account": "<otari account>", "api": "<otari>/v1", "reason": "signed_out"}}

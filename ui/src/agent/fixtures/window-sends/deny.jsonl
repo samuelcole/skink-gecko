@@ -1,0 +1,2 @@
+{"id": "<question 2>", "jsonrpc": "2.0", "result": {"outcome": {"optionId": "deny", "outcome": "selected"}}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}

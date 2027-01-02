@@ -1,0 +1,2 @@
+{"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "<chat 1>"}}
+{"id": "<number>", "jsonrpc": "2.0", "method": "skink/items", "params": {}}
