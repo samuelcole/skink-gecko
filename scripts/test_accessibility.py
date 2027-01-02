@@ -11,9 +11,9 @@ inside the app: the same objects macOS hands to VoiceOver, but not through
 macOS. Nothing on the Mac is switched on or changed, so VoiceOver itself is
 still to be tried by hand.
 
-    scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_accessibility.py "$app" "$PWD"/dist/accessibility
+    scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_accessibility.py "$app" --output "$(mktemp -d)"
 
-Same app copy, profile and data folder rules as test_ui_next.py. The pages are
+Same app, helpers and arguments as test_ui_next.py; needs no model. The pages are
 made up and served from this computer. Every result is also written to
 results.jsonl in the output folder, and each Skink read to a file of its own.
 """
@@ -26,8 +26,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# Not "from ... import UINext": unittest would run all its tests too.
-import test_ui_next as ui
+from test_ui_next import UINext, executable, take_option
 
 SECRETS = ("made-up-password", "made-up-shown-password", "made-up-fill")
 FIELDS = ["code", "pass", "shown", "user"]
@@ -145,18 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Accessibility(unittest.TestCase):
-    app_src: Path
-    output: Path
-    model = None
-    # The app copy, its own profile and data folder, and Marionette, as the
-    # window's checks have them.
-    run_app = ui.UINext.run_app
-    launch = ui.UINext.launch
-    stop = ui.UINext.stop
-    wait = ui.UINext.wait
-    NO_DOWNLOADS = ui.UINext.NO_DOWNLOADS
-
+class Accessibility(UINext):
     def js(self, body: str, *args):
         result = self.m.execute_async_script(PRELUDE.replace("BODY", body), script_args=list(args))
         self.assertFalse(isinstance(result, dict) and "error" in result, result)
@@ -194,9 +182,9 @@ class Accessibility(unittest.TestCase):
         """A Skink read of the page on show. Saved, with what changes from run to run taken out."""
         result = self.js("return ask('Skink:Outline')")
         self.assertIsInstance(result, dict, result)
-        return self.checked(result, name)
+        return self.without_secrets(result, name)
 
-    def checked(self, result: dict, name: str = "") -> str:
+    def without_secrets(self, result: dict, name: str = "") -> str:
         outline = result.get("outline", "")
         for secret in SECRETS:
             self.assertNotIn(secret, outline)
@@ -271,7 +259,7 @@ class Accessibility(unittest.TestCase):
             self.note(f"other app {delay} ms into a read", **result["found"], stopped=result["read"]["stopped"])
             self.assertEqual(result["found"]["fields"], FIELDS)
             self.assertTrue(json.loads(result["consumers"])["MainProcess"])
-            outline = self.checked(result["read"], f"{delay}ms")
+            outline = self.without_secrets(result["read"], f"{delay}ms")
             self.assertIn("Shown password", outline)
             self.assertEqual(result["read"]["stopped"], "")
             whole = whole or outline
@@ -361,9 +349,18 @@ class Accessibility(unittest.TestCase):
         self.timed("/big", "Test long page", True)
 
 
+def load_tests(loader, tests, pattern):
+    """Only this file's own checks, not the ones UINext brings along."""
+    return unittest.TestSuite(Accessibility(name) for name in loader.getTestCaseNames(Accessibility) if name in Accessibility.__dict__)
+
+
 if __name__ == "__main__":
-    if sys.platform != "darwin" or len(sys.argv) < 3:
-        sys.exit(f"usage, on a Mac: {sys.argv[0]} <Skink Gecko.app> <output folder> [Accessibility.test_name ...]")
-    Accessibility.app_src, Accessibility.output = (Path(path).resolve() for path in sys.argv[1:3])
-    Accessibility.output.mkdir(parents=True, exist_ok=True)
-    unittest.main(argv=[sys.argv[0], "-v", *sys.argv[3:]])
+    if sys.platform != "darwin" or len(sys.argv) < 2:
+        sys.exit(f"usage, on a Mac: {sys.argv[0]} <path to packaged app> [--output DIR] [unittest args...]")
+    Accessibility.app_src = Path(sys.argv[1])
+    if not executable(Accessibility.app_src).is_file():
+        sys.exit("expected a packaged Skink Gecko.app")
+    output, rest = take_option(sys.argv[2:], "--output")
+    Accessibility.output = Path(output) if output else Path(__file__).resolve().parents[1] / "dist/e2e-results"
+    Accessibility.output.mkdir(exist_ok=True, parents=True)
+    unittest.main(argv=["test_accessibility", *rest], verbosity=2)

@@ -12,6 +12,8 @@ Read this when you write, run or debug a check. The rules that always apply are 
 - **Record what you tested.** Another session can rebuild the app in its `dist/` between two of your runs. Copy the app first, and take the agent commit and checksum from the copy.
 - **Waiting for a process to quit.** One that your test started still answers `kill -0` after it exits, until the test collects it with `os.waitpid`.
 - **Shared helpers.** `scripts/test_update.py` borrows `run_app` and others from `UINext`. When one starts using another attribute or method of `UINext`, add that to `Update` too, or no update check starts.
+- **A check file that imports `UINext` runs all of its tests too,** some 460 of them, unless it has a `load_tests` like the one in `scripts/test_ui_pages.py`.
+- **Accessibility in a check.** `Services.appinfo.accessibilityEnabled` is for one process. Asking for an accessibility object in the window's script switches it on in the main process and, from there, in every page's process; Skink's own read switches it on in the page's process alone. It goes off again only after a garbage collection in each. A check that depends on which came first asserts both states before it starts, as `scripts/test_accessibility.py` does.
 - **Missing modules.** When every test in a `node --test` file fails with `ERR_MODULE_NOT_FOUND`, the worktree has no `ui/node_modules`. That isn't a red test.
 
 ## Reading the new window
