@@ -59,19 +59,23 @@ PAGES = {"/login": LOGIN, "/frames": FRAMES, "/inner": INNER, "/outer": OUTER, "
 # Runs in the window. BODY is the check's own lines; its value goes back.
 #   shown()            the page on show
 #   ask(name, data)    asks that page's Skink actor, as Skink does
-#   content(script)    runs a script in that page's process
-#   look(want, fill)   what another app finds: the page's role and the ids of
+#   content(script)    runs a script in that page's process, or with `frame`
+#                      in the process of that frame of the page
+#   look(want, fill, focus)
+#                      what another app finds: the page's role and the ids of
 #                      its text boxes. Waits until the boxes in `want` are
-#                      there. Writes `fill` into the password box.
+#                      there. Writes `fill` into the password box, and puts
+#                      the keyboard in the box called `focus`.
 PRELUDE = r"""
 const args = [...arguments], done = args.pop();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const shown = () => window.skinkPaneHost.selected();
-const actor = name => shown().browsingContext.currentWindowGlobal.getActor(name);
+const actor = (name, frame) => (frame == null ? shown().browsingContext : shown().browsingContext.children[frame])
+  .currentWindowGlobal.getActor(name);
 const ask = (name, data = {}) => actor("SkinkPage").sendQuery(name, data);
-const content = (script, values = []) => actor("MarionetteCommands")
+const content = (script, values = [], frame) => actor("MarionetteCommands", frame)
   .executeScript(script, values, { sandboxName: "system", newSandbox: true, timeout: 25000 });
-const look = async (want, fill) => {
+const look = async (want, fill, focus) => {
   const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
   const get = (node, name) => { try { return node.getAttributeValue(name); } catch { return null; } };
   let root, fields;
@@ -96,6 +100,7 @@ const look = async (want, fill) => {
     box.setAttributeValue("AXFocused", true);
     box.setAttributeValue("AXValue", fill);
   }
+  if (focus) fields.get(focus).setAttributeValue("AXFocused", true);
   return { role: root ? get(root, "AXRole") : null, fields: [...fields.keys()].sort(), secure: box ? get(box, "AXSubrole") : null };
 };
 (async () => { BODY })().then(done, e => done({ error: String(e), stack: e.stack }));
@@ -193,8 +198,8 @@ class Accessibility(UINext):
             (self.output / f"{self._testMethodName}-{name}.txt").write_text(same)
         return same
 
-    def found(self, what: str, want: list = FIELDS, fill: str = None) -> dict:
-        result = self.js("return look(args[0], args[1])", want, fill)
+    def found(self, what: str, want: list = FIELDS, fill: str = None, focus: str = None) -> dict:
+        result = self.js("return look(args[0], args[1], args[2])", want, fill, focus)
         self.note(what, **result, on=self.state())
         return result
 
@@ -232,11 +237,12 @@ class Accessibility(UINext):
         self.assertEqual(self.read("after"), before)
 
     def test_on_off_and_on_again(self):
-        """The other app comes, goes and comes back twice, while the page's process keeps accessibility on."""
+        """The other app comes and goes six times, while the page's process keeps accessibility on. Each time it
+        fills the password in, which leaves the keyboard in that box."""
         self.start()
         self.read()
         self.assertTrue(self.js("return content(args[0])", HOLD))
-        for turn in ("first", "second", "third"):
+        for turn in ("first", "second", "third", "fourth", "fifth", "sixth"):
             self.assertEqual(self.state(), (False, True), f"before the {turn} time")
             self.sign_in_found(f"{turn} time on", fill=f"made-up-fill-{turn}")
             self.assertTrue(json.loads(self.js("return content(args[0])", CONSUMERS))["MainProcess"])
@@ -303,6 +309,21 @@ class Accessibility(UINext):
         want = ["inner", "outer", "user"]
         self.assertEqual(self.found("frames, after a read", want)["fields"], want)
         self.assertEqual(self.read("after"), outline)
+        # Again, with the keyboard in the other site's frame, and accessibility kept on in both processes.
+        pids = [self.js("return content('return Services.appinfo.processID', [], args[0])", frame) for frame in (None, 0, 1)]
+        self.assertEqual(pids[0], pids[1], "the page's own frame should be in its process")
+        self.assertNotEqual(pids[0], pids[2], "the other site's frame shares the page's process, so this checks nothing")
+        for frame in (None, 1):
+            self.assertTrue(self.js("return content(args[0], [], args[1])", HOLD, frame))
+        for turn in ("second", "third"):
+            self.assertEqual(self.found(f"frames, keyboard in the other site's frame, {turn} time", want, focus="outer")["fields"], want)
+            self.wait(lambda: self.js("return content('return document.activeElement?.id', [], 1)") == "outer", "the keyboard in the frame")
+            self.main_off()
+            for frame in (None, 1):
+                self.wait(lambda: not json.loads(self.js("return content(args[0], [], args[1])", CONSUMERS, frame))["MainProcess"],
+                          "the page's processes to hear that the other app went")
+        self.assertEqual(self.found("frames, at the end", want)["fields"], want)
+        self.assertEqual(self.read("end"), outline)
 
     def test_pages_in_two_processes(self):
         """Skink reads two pages, each in a process of its own, and then the other app comes."""
@@ -319,6 +340,34 @@ class Accessibility(UINext):
         self.wait(lambda: self.m.execute_script("return window.skinkPaneHost.selected().browserId") == first[0], "the first page")
         self.sign_in_found("first page, brought back")
 
+    def test_closing_and_quitting_right_after(self):
+        """The other app comes to two pages Skink has read, and one is closed at once. Accessibility still goes
+        off everywhere when the other app goes, comes back, and the app quits cleanly straight after that."""
+        self.start()
+        first = self.m.execute_script("return window.skinkPaneHost.selected().browserId")
+        self.read()
+        self.open("/login?2", "Test sign in")
+        self.read()
+        self.assertEqual(self.state(), (False, True))
+        closed = self.js("""
+            const second = shown();
+            const found = await look(args[0], "made-up-fill", "pass");
+            window.skinkPaneHost.close(second.browserId);
+            window.skinkPaneHost.focus(args[1]);
+            return found;
+        """, FIELDS, first)
+        self.note("second page, closed at once", **closed)
+        self.assertEqual(closed["fields"], FIELDS)
+        self.wait(lambda: self.m.execute_script("return window.skinkPaneHost.selected().browserId") == first, "the first page")
+        self.sign_in_found("first page, after the other closed")
+        self.main_off()
+        self.wait(lambda: (self.js("return content('Components.utils.forceGC(); Components.utils.forceCC()')"),
+                           self.state() == (False, False))[1], "accessibility to go off everywhere", timeout=60)
+        self.read()
+        self.sign_in_found("first page, when the other app is back")
+        self.quit_app(self.m)
+        self.assertEqual(self.proc.returncode, 0, "the app didn't quit cleanly")
+
     def timed(self, path: str, title: str, read: bool) -> None:
         """How long the page's main thread is held when the other app comes."""
         self.start(path, title)
@@ -331,7 +380,7 @@ class Accessibility(UINext):
             const start = performance.now();
             const found = await look(["user"]);
             return { found, until_found: Math.round(performance.now() - start), ...(await held) };
-        """, read, 15000, PAUSES)
+        """, read, 4000 if path == "/login" else 12000, PAUSES)
         self.assertIn("user", result["found"]["fields"])
         self.note(f"{title}, {'after a Skink read' if read else 'no read before'}: ms",
                   until_found=result["until_found"], longest_pause=result["longest"], all_pauses=result["busy"])
