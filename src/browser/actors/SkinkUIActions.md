@@ -284,8 +284,12 @@ window only shows the question, and never as a system dialog. There are two:
   a different default online AI the person chose without asking again, but not
   across a retention boundary. The latter can apply even within one Otari
   account. Unknown history, local first sends, older agents and another sign-in
-  still take the ordinary asking path where required. Storage warnings and the
-  checks before sending still apply. Browser chrome, not bundle callers, adds
+  still take the ordinary asking path where required. After a send explicitly
+  approved in that window is refused by the AI, the host can reuse that yes
+  once for an exact retry on the same AI. It holds only a prompt fingerprint
+  and route/page bindings in memory, not another transcript record. A new
+  message or changed choice cannot use it. Storage warnings and the checks
+  before sending still apply. Browser chrome, not bundle callers, adds
   `_meta.skinkAI` to the prompt. It is recorded by the agent at send time, not
   saved as another window preference. Private windows don't add these facts.
   An optional `priorOtariNoTraining: true` alongside `fromZero` affects only

@@ -520,7 +520,15 @@ export function connect(window) {
   // the agent takes a route with each prompt, so it needn't restart.
   let defaultRoute = null;
   let routeRevision = 0;
+  let retryRevision = 0;
+  const approvedRetries = new Map();
+  const sameAI = (a, b) => sameAccount(a, b) && a.model === b.model;
+  function clearApprovedRetries() {
+    retryRevision++;
+    approvedRetries.clear();
+  }
   function setDefaultRoute(route) {
+    if (!sameAI(defaultRoute, route)) clearApprovedRetries();
     defaultRoute = route;
     routeRevision++;
   }
@@ -2237,6 +2245,14 @@ export function connect(window) {
               }
               text = JSON.stringify(parsed);
             }
+            // An explicit yes may also cover one exact retry after a model
+            // refuses the turn. A refusal is not delivery evidence and does
+            // not authorize a different message, a sign-in, or a new AI.
+            if (!left && !turn.stopping && !turn.cancelled && !turn.withdrawn &&
+                turn.retryConsent && turn.retryConsent.revision === retryRevision &&
+                parsed.error?.data?.reason === "model_refused" && !parsed.error.data.refusal) {
+              approvedRetries.set(turn.session, turn.retryConsent);
+            }
             // Where it went, so that a later change of model asks first.
             if (!turn.recorded) saveChatRoute(turn.session, turn.route, true);
             fresh.delete(turn.session);
@@ -2585,10 +2601,33 @@ export function connect(window) {
       (from.provider === "Otari" && from.destination !== to.destination));
   }
 
+  function retryInput({ prompt, _meta }) {
+    if (_meta.skinkHandBack || _meta.skinkLook || prompt.length !== 1 ||
+        prompt[0]?.type !== "text" || typeof prompt[0].text !== "string" ||
+        Object.keys(prompt[0]).length !== 2) return null;
+    const bytes = new TextEncoder().encode(prompt[0].text);
+    const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
+    hash.init(hash.SHA256);
+    hash.update(bytes, bytes.length);
+    return hash.finish(true);
+  }
+
+  function retryPage(session) {
+    return panes.get(session)?.browser?.currentURI.spec ?? pageToBringBack(session)?.href ?? null;
+  }
+
   // The next route, asking before an online switch whose prior use or
   // consent isn't established. Storage is checked separately, in sendPrompt.
-  async function agreedRoute(session, chosen, current, turn) {
+  async function agreedRoute(session, chosen, current, turn, params) {
     const record = chatRoute(session);
+    const ask = async (route, byDefault, retention, noTraining) => {
+      const revision = retryRevision;
+      if (!await agree(session, route, byDefault, retention, noTraining)) throw new Told(notShared(route));
+      if (turn.ai && revision === retryRevision) {
+        const input = retryInput(params);
+        if (input) turn.retryConsent = { route, revision, input, ai: turn.ai, page: retryPage(session) };
+      }
+    };
     const provenance = async route => {
       if (route.provider === "Local") return {};
       const privateWindow = isPrivate();
@@ -2603,8 +2642,15 @@ export function connect(window) {
       // make retention claims and keep their existing account check.
       const retention = privateWindow || crossing === "none" ? null :
         crossing === "fromZero" || crossing === "possiblyFromZero" ? crossing : "unknown";
+      const retry = turn.retry;
+      const retryApproved = !!(record?.agreed && sameAccount(record.route, route) && retry && target &&
+        retry.revision === retryRevision && sameAI(retry.route, route) &&
+        retry.input === retryInput(params) && retry.page === retryPage(session) &&
+        ["none", "fromZero", "possiblyFromZero", "unknown"].includes(crossing) &&
+        JSON.stringify(retry.ai) === JSON.stringify(ai));
+      if (retryApproved) turn.usingRetryConsent = true;
       return { verified: result?.priorUse === "online" && (privateWindow || crossing === "none"),
-        retention, priorOtariNoTraining: crossing === "fromZero" && result?.priorOtariNoTraining === true };
+        retention, retryApproved, priorOtariNoTraining: crossing === "fromZero" && result?.priorOtariNoTraining === true };
     };
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
@@ -2632,8 +2678,8 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      const { verified, retention, priorOtariNoTraining } = await provenance(route);
-      if (!same || retention) {
+      const { verified, retention, retryApproved, priorOtariNoTraining } = await provenance(route);
+      if ((!same || retention) && !retryApproved) {
         // A saved route can be written before a storage refusal or other
         // unsent message. Verify use of the account in that route; proof
         // of an unrelated online turn can't identify this kind of switch.
@@ -2647,7 +2693,7 @@ export function connect(window) {
           saveChatRoute(session, route, true);
         } else {
           current();
-          if (!await agree(session, route, true, retention, priorOtariNoTraining)) throw new Told(notShared(route));
+          await ask(route, true, retention, priorOtariNoTraining);
         }
       }
       current();
@@ -2656,9 +2702,9 @@ export function connect(window) {
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    const { retention, priorOtariNoTraining } = await provenance(route);
-    if ((!record.agreed || !sameAccount(record.route, route) || retention) && !await agree(session, route, false, retention, priorOtariNoTraining)) {
-      throw new Told(notShared(route));
+    const { retention, retryApproved, priorOtariNoTraining } = await provenance(route);
+    if ((!record.agreed || !sameAccount(record.route, route) || retention) && !retryApproved) {
+      await ask(route, false, retention, priorOtariNoTraining);
     }
     current();
     return route;
@@ -2671,7 +2717,8 @@ export function connect(window) {
   // A question or a page read can outlive the saved pick. Don't take
   // another model's mark (or its yes) as an answer for this one. With several
   // tasks, choosing another AI doesn't move what was sent already.
-  function stillApproved({ route, byDefault, ai }) {
+  function stillApproved({ route, byDefault, ai, session, retry, usingRetryConsent }) {
+    if (usingRetryConsent && (retry.revision !== retryRevision || retry.page !== retryPage(session))) return false;
     if (route.provider !== "Otari") return true;
     try {
       // The offering may have lost its mark while consent, a page read or
@@ -2732,8 +2779,10 @@ export function connect(window) {
     const refuse = message => replyToBundle(id, notSent(message));
     check(id != null);
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
+    const retry = params._meta.skinkRetry && approvedRetries.get(params.sessionId);
+    approvedRetries.delete(params.sessionId);
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
-      hasPage: params._meta.skinkHandBack === true };
+      retry, hasPage: params._meta.skinkHandBack === true };
     clearAttention(panes.get(mine.session));
     // Ending the other task must not bring back an offer or an earlier yes.
     for (const other of turns.values()) {
@@ -2754,7 +2803,7 @@ export function connect(window) {
     const current = () => check(proc === liveProc && running(mine) && !mine.cancelled);
     let method = "session/prompt";
     try {
-      const route = mine.route = await agreedRoute(params.sessionId, chosen, current, mine);
+      const route = mine.route = await agreedRoute(params.sessionId, chosen, current, mine, params);
       // Read again: a yes just now is recorded.
       const record = chatRoute(params.sessionId);
       mine.recorded = !!record;
@@ -2860,6 +2909,7 @@ export function connect(window) {
     const { provider, destination, model } = asObject(target);
     const route = provider === "Local" ? LOCAL_ROUTE : await onlineRoute({ provider, destination, model });
     check(route.model && proc === liveProc && !busy());
+    if (!sameAI(record?.byDefault === false ? record.route : defaultRoute, route)) approvedRetries.delete(session);
     // Another model from the provider that already has this conversation
     // needs no new question, as long as the yes to that provider stands.
     // With no record, another model (the local one, say) may have had it,
@@ -2974,6 +3024,7 @@ export function connect(window) {
     const params = rebuildParams(msg.method, msg.params);
     if (several && msg.method === "initialize") initializing = msg.id;
     if (msg.method === "session/prompt") return sendPrompt(msg.id, params);
+    if (msg.method === "session/cancel") approvedRetries.delete(params.sessionId);
     const turn = msg.method === "session/cancel" && turns.get(params.sessionId);
     if (turn && !turn.sent) {
       turn.cancelled = true; // it hasn't reached the agent, and now won't
@@ -3427,6 +3478,7 @@ export function connect(window) {
   async function signOut(provider, id) {
     check(!modelJob && !signingOut);
     // At once: the provider can take a while to answer.
+    clearApprovedRetries();
     endQuestions(route => !several || (route.provider === provider && (provider === "Otari" ? route.destination : route.account) === id));
     const ended = signingOut = Promise.withResolvers();
     const { ChatGPT } = ChromeUtils.importESModule("resource:///actors/SkinkServices.sys.mjs");

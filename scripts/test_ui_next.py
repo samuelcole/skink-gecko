@@ -17642,8 +17642,10 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.wait(lambda: not choice_open() and not working(), "the choice to end")
         self.real_type(m, reply, "And a bird")
         self.press_soon(m, "[data-testid=composer-send]")
-        self.wait(lambda: self.question(m) or self.chats(second), "a question or a send to the new server")
-        self.assertIsNone(self.question(m))
+        self.wait(lambda: self.question(m) or self.chats(second), "a question before sending to the new server")
+        self.assertEqual(self.chats(second), [], "the new server has unknown retention")
+        self.answer_question(m, True, "Send this chat to Otari?")
+        self.wait(lambda: self.chats(second), "the consented send to the new server")
         self.assertIn("Name a flower", self.chats(second)[0]["body"])
         self.assertEqual(len(self.chats(first)), 1)
         self.wait(lambda: said().count("Noted.") == 2, "the second answer")
@@ -21746,6 +21748,44 @@ sys.exit(proc.wait())
             self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle",
                       "the page turn to finish", 30)
 
+    def test_an_unknown_otari_answer_with_tools_clears_only_that_ai(self):
+        first, second = self.stand_in(Scripted), self.stand_in(Scripted)
+        first.issues, second.issues = "first-key", "second-key"
+        first.script = ["Hello.", "Welcome back."]
+        site = self.retention_page()
+        second.script = [part for n in range(3) for part in (f"{site}/page-{n}.html", f"Page answer {n}.")]
+        m = self.run_app(ui_next=True)
+        self.sign_in(m, first, first.issues)
+        self.sign_in(m, second, second.issues)
+        self.choose_in_old_ui(m, first)
+        m = self.restart(m)
+        self.wait_agent_ready(m)
+        pane = lambda: m.execute_script("return document.querySelector('[data-testid=conversation]')?.innerText ?? ''")
+        idle = lambda: self.wait(lambda: m.execute_script("return document.querySelector('[data-testid=task-status]')?.dataset.status") == "idle", "the turn to finish", 30)
+        self.run_item(m, "My code word is marigold")
+        self.wait(lambda: "Hello." in pane(), "the first answer", 30)
+        idle()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, second)
+        for n in range(3):
+            before = len(self.chats(second))
+            self.real_type(m, "[data-testid=composer-input]", f"Open page number {n} and summarize it" + Keys.ENTER)
+            self.wait(lambda: self.question(m) or len(self.chats(second)) > before, "a question or an Otari send", 30)
+            if n == 0:
+                self.assertEqual(len(self.chats(second)), before, "nothing goes to the second AI before consent")
+                self.answer_question(m, True, "Send this chat to Otari?")
+            else:
+                self.assertIsNone(self.question(m), "the same Otari AI already answered using a page")
+            self.wait(lambda: f"Page answer {n}." in pane(), "the page answer", 30)
+            idle()
+        self.real_click(m, "[data-testid=model-change]")
+        self.pick_otari(m, first)
+        before = len(self.chats(first))
+        self.real_type(m, "[data-testid=composer-input]", "Back to the first AI" + Keys.ENTER)
+        self.wait(lambda: self.question(m) or len(self.chats(first)) > before, "a question on moving back", 30)
+        self.assertEqual(len(self.chats(first)), before, "returning from another unknown AI still needs a yes")
+        self.answer_question(m, False, "Send this chat to Otari?")
+
     def test_opening_an_address_without_ai_does_not_cross_retention(self):
         m = self.run_app(ui_next=True)
         self.wait_agent_ready(m)
@@ -22119,9 +22159,11 @@ sys.exit(proc.wait())
         self.wait(lambda: any("say fay" in r["body"] for r in other.requests), "a new task to go to the new AI", 30)
         self.conversation(m, "eve")
         self.real_type(m, "[data-testid=composer-input]", "say gus" + Keys.ENTER)
-        self.wait(lambda: self.question(m) or any("say gus" in r["body"] for r in other.requests),
-                  "eve's chat to go to the new AI", 20)
-        self.assertIsNone(self.question(m))
+        sent_gus = lambda: any("say gus" in r["body"] for r in other.requests)
+        self.wait(lambda: self.question(m) or sent_gus(), "a question for eve's chat", 20)
+        self.assertFalse(sent_gus(), "the new AI waits for consent")
+        self.answer_question(m, True, "Send this chat to Otari?")
+        self.wait(sent_gus, "eve's chat to go to the new AI", 20)
         self.assertFalse(any("say gus" in r["body"] for r in server.requests))
 
     def test_a_reply_after_another_ai_is_chosen_goes_to_that_one(self):
@@ -22140,10 +22182,13 @@ sys.exit(proc.wait())
         time.sleep(1)
         self.let_go(server, "ann")
         self.wait(lambda: "For bob: done." in self.conversation(m, "ann"), "the first reply's answer", 30)
-        self.wait(lambda: self.question(m) or "Noted." in self.conversation(m, "ann"), "the second reply", 30)
-        self.assertIsNone(self.question(m))
+        sent_cat = lambda: any("say cat" in r["body"] for r in other.requests)
+        self.wait(lambda: self.question(m) or sent_cat(), "a question for the second reply", 30)
+        self.assertFalse(sent_cat(), "the second reply waits for consent")
+        self.answer_question(m, True, "Send this chat to Otari?")
+        self.wait(sent_cat, "the second reply to go to the selected AI", 30)
+        self.wait(lambda: "Noted." in self.conversation(m, "ann"), "the second reply's answer", 30)
         self.assertFalse(any("say cat" in r["body"] for r in server.requests), "the second went to the old AI")
-        self.assertTrue(any("say cat" in r["body"] for r in other.requests))
 
     def test_several_tasks_side_by_side(self):
         """Three at work at once, each on its own page. One finishes, one is
@@ -23441,11 +23486,16 @@ sys.exit(proc.wait())
         self.assertEqual(len(first.requests), 1)
         self.assertNotIn("Must stay private", first.requests[0]["body"])
 
-        # Another model from the same provider is no new destination.
+        # Choosing the model is not a yes to sharing with it: retention on
+        # the other model is unknown, even on this same account.
         moved = self.request(m, "selectChatModel", session,
                              {"provider": "Otari", "destination": first.api, "model": "second-model"})
         self.assertEqual(moved(), {"value": "Otari · second-model"})
-        self.assertIn("result", self.say(m, session, "Again")())
+        reply = self.say(m, session, "Again")
+        self.wait(lambda: self.question(m) or len(first.requests) > 1, "a question about the other model")
+        self.assertEqual(len(first.requests), 1, "the other model waits for its own yes")
+        self.answer_question(m, True, "Send this chat to Otari?")
+        self.assertIn("result", reply())
         self.assertIsNone(self.question(m))
         self.assertEqual([json.loads(r["body"])["model"] for r in first.requests], ["fixture", "second-model"])
 
@@ -25387,6 +25437,10 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, text=True) as child:
                 self.wait(lambda: self.question(m), "sharing consent for another destination")
                 self.assertFalse(any(r["path"].endswith("/chat/completions") for r in other.requests))
                 self.answer_question(m, True)
+            elif switch:
+                self.wait(lambda: self.question(m) or "Summary complete." in pane(),
+                          "a question or the retry answer", 60)
+                self.assertIsNone(self.question(m), "an exact retry on the same AI after 403 uses the prior yes")
         self.wait(lambda: "Summary complete." in pane(), "a summary", timeout=60)
         counts.append(opens())
         self.screenshot(m, self._testMethodName + "-retry")
