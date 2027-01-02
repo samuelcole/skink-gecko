@@ -47,7 +47,7 @@ import { clearTimeout, setTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import { agentEnvironment, CHATGPT_PORT_BUSY, computeSkinkConfig, runtimeFolder, startAgent, readAgent, memoryMessage, memoryRefusal, modelMissingMessage, modelPath, installModel, paths,
   permissionRequest, verifyLocalModel } from "resource:///actors/SkinkUIParent.sys.mjs";
 import { GATEWAY_PREF, LOCAL_ROUTE, OTARI_PREF, agreeToShare, agreedToUse, chatRoute, checkMovedSignIn, forgetChatRoute, gatewayCredentials, gatewayIdentity,
-  MAY_STORE, mayKeep, newestPick, onlineRoute, otariStop, otariStops, pickAgain, pickModel, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
+  MAY_STORE, mayKeep, newestPick, onlineRoute, otariStop, otariStops, pickAgain, pickModel, retentionSnapshot, sameAccount, saveChatRoute, saveGateway, saveYes, savedGateway, savedGateways, searchServers, unsureServer, unsureWords, useModelAnyway, useServerAnyway } from "resource:///actors/SkinkProviders.sys.mjs";
 import { ShellService } from "moz-src:///browser/components/shell/ShellService.sys.mjs";
 import { SkinkPagesServer } from "resource:///actors/SkinkPagesServer.sys.mjs";
 import { pressKey, pressPage, questionMeta } from "resource:///actors/SkinkAct.sys.mjs";
@@ -79,6 +79,7 @@ function memoryDownload() {
 // The id of the host's own request.
 const MEMORY_START = "skink-memory-start";
 const LEAVE = "skink-leave-";
+const CHAT_PROVENANCE = "skink-chat-provenance-";
 
 // The agent reads this file once, when it starts. The old UI's setting is the
 // same file.
@@ -513,6 +514,7 @@ export function connect(window) {
   // the like): a bundle reply is forwarded only if it answers one of these,
   // and only once. Each with the request itself.
   const pendingAgentRequests = new Map();
+  const provenanceCalls = new Map();
   let agentRoute = null; // what the live agent was started with
   // What new conversations use. Choosing another model changes only this:
   // the agent takes a route with each prompt, so it needn't restart.
@@ -2063,6 +2065,8 @@ export function connect(window) {
     memoryWorks = null;
     visits.discard();
     endEpisode(false);
+    for (const resolve of provenanceCalls.values()) resolve(null);
+    provenanceCalls.clear();
     for (const call of settingsCalls.values()) call.reject(new Error("Skink's AI stopped"));
     settingsCalls.clear();
     const pending = starting;
@@ -2125,6 +2129,10 @@ export function connect(window) {
             return;
           }
           if (parsed.method === undefined) {
+            if (typeof parsed.id === "string" && parsed.id.startsWith(CHAT_PROVENANCE)) {
+              provenanceCalls.get(parsed.id)?.(parsed.error ? null : parsed.result);
+              return;
+            }
             if (layoutRequests.has(parsed.id)) {
               layoutReply(parsed, text);
               return;
@@ -2528,13 +2536,15 @@ export function connect(window) {
   // window closing are all a no.
   // `instead` asks something else in the same place: whether to use an AI that
   // may store what it's sent.
-  function askToShare(session, route, instead, custom = false) {
+  function askToShare(session, route, instead, custom = false, retention, priorOtariNoTraining) {
     if (several) endQuestion(session, false);
     else endQuestions();
     // Stopped while its route was looked up: there's nothing left to ask about.
     if (turns.get(session)?.cancelled) return false;
     const { promise, resolve } = Promise.withResolvers();
-    questions.set(session, { id: ++lastQuestion, session, provider: route.provider, route, ...(instead && { instead, custom }), resolve });
+    questions.set(session, { id: ++lastQuestion, session, provider: route.provider, route,
+      ...(instead && { instead, custom }), ...(retention && { retention }),
+      ...(priorOtariNoTraining === true && retention === "fromZero" && { priorOtariNoTraining }), resolve });
     tellQuestions();
     return promise;
   }
@@ -2556,13 +2566,55 @@ export function connect(window) {
     for (const [session, { route }] of [...questions]) if (about(route)) endQuestion(session, false);
   }
 
-  const agree = (session, route, byDefault) => agreeToShare(askToShare, session, route, byDefault);
+  const agree = (session, route, byDefault, retention, priorOtariNoTraining) => agreeToShare(
+    (sid, to) => askToShare(sid, to, undefined, false, retention, priorOtariNoTraining), session, route, byDefault);
 
-  // The route this conversation's next message takes, asking first if it was
-  // switched online without a yes here, the sign-in has changed since, or
-  // the model for everything has.
-  async function agreedRoute(session, chosen, current) {
+  async function priorUse(session, account, target) {
+    if (!proc || !registries.has(session) || typeof account !== "string" || !account) return null;
+    const id = CHAT_PROVENANCE + Services.uuid.generateUUID();
+    const { promise, resolve } = Promise.withResolvers();
+    provenanceCalls.set(id, resolve);
+    const timer = setTimeout(() => resolve(null), 2000);
+    try {
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "_skink/chat_provenance",
+        params: { sessionId: session, account, ...(target && { target }) } }) + "\n").catch(() => resolve(null));
+      return await promise;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      provenanceCalls.delete(id);
+    }
+  }
+
+  // A different online AI, not another sign-in for the same destination.
+  function changedOnlineAI(from, to) {
+    const online = r => r?.provider === "Otari" || r?.provider === "ChatGPT";
+    return online(from) && online(to) && (from.provider !== to.provider ||
+      (from.provider === "Otari" && from.destination !== to.destination));
+  }
+
+  // The next route, asking before an online switch whose prior use or
+  // consent isn't established. Storage is checked separately, in sendPrompt.
+  async function agreedRoute(session, chosen, current, turn) {
     const record = chatRoute(session);
+    const provenance = async route => {
+      if (route.provider === "Local") return {};
+      const privateWindow = isPrivate();
+      const ai = turn.ai = privateWindow ? null : retentionSnapshot(route);
+      if (fresh.has(session)) return {};
+      const target = ai && { ...ai, account: route.account };
+      const result = await priorUse(session, record?.route.account ?? route.account, target);
+      current();
+      const crossing = target ? result?.retentionCrossing : undefined;
+      // No classification is not evidence that we can continue in place: the
+      // same account may now serve a different model. Private windows do not
+      // make retention claims and keep their existing account check.
+      const retention = privateWindow || crossing === "none" ? null :
+        crossing === "fromZero" || crossing === "possiblyFromZero" ? crossing : "unknown";
+      return { verified: result?.priorUse === "online" && (privateWindow || crossing === "none"),
+        retention, priorOtariNoTraining: crossing === "fromZero" && result?.priorOtariNoTraining === true };
+    };
     if (!record || record.byDefault) {
       // The model chosen when this was sent. Another can have been chosen
       // since, or while a question below is open: this goes to no other
@@ -2589,14 +2641,32 @@ export function connect(window) {
       current();
       // With no record, any model may have had it, unless none has yet.
       const same = record ? sameAccount(record.route, route) : fresh.has(session);
-      if (!same && !await agree(session, route, true)) throw new Told(notShared(route));
+      const { verified, retention, priorOtariNoTraining } = await provenance(route);
+      if (!same || retention) {
+        // A saved route can be written before a storage refusal or other
+        // unsent message. Verify use of the account in that route; proof
+        // of an unrelated online turn can't identify this kind of switch.
+        if (record?.agreed && chosen === defaultRoute && changedOnlineAI(record.route, route) && verified) {
+          current();
+          const signedIn = sameAccount(await onlineRoute(route), route);
+          current();
+          if (!signedIn || chosen !== defaultRoute || !agreedToUse(route)) {
+            throw new Told("Not sent. Choose another AI, then send it again.");
+          }
+          saveChatRoute(session, route, true);
+        } else {
+          current();
+          if (!await agree(session, route, true, retention, priorOtariNoTraining)) throw new Told(notShared(route));
+        }
+      }
       current();
       return route;
     }
     if (record.route.provider === "Local") return LOCAL_ROUTE;
     const route = await onlineRoute(record.route);
     current();
-    if ((!record.agreed || !sameAccount(record.route, route)) && !await agree(session, route)) {
+    const { retention, priorOtariNoTraining } = await provenance(route);
+    if ((!record.agreed || !sameAccount(record.route, route) || retention) && !await agree(session, route, false, retention, priorOtariNoTraining)) {
       throw new Told(notShared(route));
     }
     current();
@@ -2610,9 +2680,12 @@ export function connect(window) {
   // A question or a page read can outlive the saved pick. Don't take
   // another model's mark (or its yes) as an answer for this one. With several
   // tasks, choosing another AI doesn't move what was sent already.
-  function stillApproved({ route, byDefault }) {
+  function stillApproved({ route, byDefault, ai }) {
     if (route.provider !== "Otari") return true;
     try {
+      // The offering may have lost its mark while consent, a page read or
+      // the agent's queue was pending. Don't send on the strength of old facts.
+      if (ai?.zeroRetention === "yes" && retentionSnapshot(route)?.zeroRetention !== "yes") return false;
       if (byDefault && !several) {
         const { api, model } = savedGateway();
         if (api !== route.destination || model !== route.model) return false;
@@ -2690,7 +2763,7 @@ export function connect(window) {
     const current = () => check(proc === liveProc && running(mine) && !mine.cancelled);
     let method = "session/prompt";
     try {
-      const route = mine.route = await agreedRoute(params.sessionId, chosen, current);
+      const route = mine.route = await agreedRoute(params.sessionId, chosen, current, mine);
       // Read again: a yes just now is recorded.
       const record = chatRoute(params.sessionId);
       mine.recorded = !!record;
@@ -2774,6 +2847,7 @@ export function connect(window) {
       endTurn(mine);
       return refuse("Not sent. Choose another AI, then send it again.");
     }
+    if (mine.ai) params._meta.skinkAI = mine.ai; // never take this from bundle params
     // Its account was left while its page was read: the key in it is the old one.
     if (several && params.route?.key && !lent.has(lentKey(mine.route))) {
       endTurn(mine);
