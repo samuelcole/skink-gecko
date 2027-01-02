@@ -21223,6 +21223,69 @@ sys.exit(proc.wait())
             m.switch_to_window(main)
             self.wait(lambda: len(m.chrome_window_handles) == 1, "the About window to close")
 
+    # Stands in for the speech helper, and leaves a mark if anything starts it.
+    SPEECH_HELPER = """#!/bin/sh
+touch "$0.started"
+echo ready
+while sleep 1; do :; done
+"""
+
+    @unittest.skipUnless(MAC, "dictation is Mac only")
+    def test_voice_stays_hidden(self):
+        """Dictation needs its switch and its files. With only one of them
+        there's no microphone in either box or in Settings, and nothing listens."""
+        launch = self.launch
+        for files, switch in ((True, False), (False, True), (True, True)):
+            with self.subTest(files=files, switch=switch):
+                def prepared(url=None):
+                    folder = resources(self.root / APP_NAME) / "bin/parakeet"
+                    shutil.rmtree(folder, ignore_errors=True)
+                    if files:
+                        folder.mkdir()
+                        (folder / "recognize").write_text(self.SPEECH_HELPER)
+                        (folder / "recognize").chmod(0o755)
+                    return launch(url)
+
+                self.launch = prepared
+                # Off is the app's own default, so it isn't set here.
+                prefs = {"skink.voice.enabled": True} if switch else {}
+                m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, extra_prefs=prefs)
+                self.wait_agent_ready(m)
+                m.execute_script("""
+                    window.micAsked = 0;
+                    const devices = navigator.mediaDevices;
+                    for (const name of ["getUserMedia", "enumerateDevices"]) {
+                      const real = devices[name].bind(devices);
+                      Object.defineProperty(devices, name, { configurable: true, value: (...args) => { window.micAsked++; return real(...args); } });
+                    }
+                """)
+                mics = lambda: m.execute_script("""
+                    return [...document.querySelectorAll("[data-testid=dictate], [data-testid=voice-commands], [data-testid=settings-microphone]")].map(e => e.dataset.testid)""")
+                named = lambda: m.execute_script("""
+                    return [...document.querySelectorAll("button, [title], [aria-label], select, label")]
+                      .filter(e => /microphone|dictat|voice|listen/i.test([e.textContent, e.title, e.getAttribute("aria-label")].join(" "))).map(e => e.outerHTML.slice(0, 200))""")
+                shown = files and switch
+                self.assertEqual(mics(), ["dictate"] if shown else [], "the new-task box")
+                if not shown:
+                    self.assertEqual(named(), [])
+                self.screenshot(m, f"{self._testMethodName}-{files}-{switch}-new")
+                self.run_item(m, "say hello")
+                self.assertEqual(mics(), ["dictate"] if shown else [], "the reply box")
+                if not shown:
+                    self.assertEqual(named(), [])
+                m.execute_script("""
+                    const menu = Services.appShell.hiddenDOMWindow.document.getElementById("menu_settings");
+                    Services.tm.dispatchToMainThread(() => menu.doCommand());
+                """)
+                self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=settings]')?.open"), "Settings")
+                self.assertEqual("settings-microphone" in mics(), shown, "Settings")
+                if not shown:
+                    self.assertEqual(named(), [])
+                    self.assertEqual(m.execute_script("return window.micAsked"), 0)
+                self.screenshot(m, f"{self._testMethodName}-{files}-{switch}-settings")
+                self.assertFalse(list(self.root.rglob("recognize.started")), "the speech helper ran")
+                self.quit_app(m)
+
     @unittest.skipUnless(MAC, "the application menu is macOS only")
     def test_the_menu_opens_settings(self):
         """Skink > Settings opens the settings page: with a page on show, a
