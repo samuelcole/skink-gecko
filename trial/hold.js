@@ -1,0 +1,242 @@
+// Runs in a sandbox that belongs to no window, so it goes on when the last one closes.
+const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const SHELL = "skink:app";
+const win = () => Services.wm.getMostRecentWindow(SHELL);
+const pages = new Map(); // name -> its <browser>, wherever that is now
+let holder = null; // the windowless browser
+let survives = false;
+const log = [];
+
+const base = w => w.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIBaseWindow);
+
+async function until(what, label, ms = 20000) {
+  for (const end = Date.now() + ms; ; await sleep(50)) {
+    let value = null;
+    try { value = await what(); } catch (e) { log.push(`${label}: ${e}`); }
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`Timed out: ${label}`);
+  }
+}
+
+// Calls that don't need the page to have been in front.
+const ask = (name, message, data = {}) => Promise.race([
+  pages.get(name).browsingContext.currentWindowGlobal.getActor("SkinkPage").sendQuery(message, data),
+  sleep(10000).then(() => { throw new Error(`${name} gave no answer to ${message}`); }),
+]);
+
+async function open(name, first, then) {
+  const w = win();
+  w.browserDOMWindow.openURI(Services.io.newURI(first), null, 0, 0, Services.scriptSecurityManager.createNullPrincipal({}));
+  const b = [...w.document.getElementById("panes").children].at(-1);
+  pages.set(name, b);
+  const at = url => until(() => b.currentURI?.spec === url && !b.webProgress.isLoadingDocument, `${name} at ${url}`);
+  await at(first);
+  b.fixupAndLoadURIString(then, { triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({}) });
+  await at(then);
+  return state(name);
+}
+
+function state(name) {
+  const b = pages.get(name);
+  if (!b?.browsingContext) return { gone: true };
+  const history = b.browsingContext.sessionHistory;
+  return {
+    connected: !!b?.isConnected, browserId: b?.browserId, contextId: b?.browsingContext?.id,
+    url: b?.currentURI?.spec, history: [history?.index, history?.count], active: b?.docShellIsActive,
+    inWindow: !!b?.isConnected && b.documentGlobal === win(),
+  };
+}
+
+// Skink's own page tools: read the outline, find the thing by its name, do one step.
+async function step(name, label, action) {
+  const read = await ask(name, "Skink:Outline");
+  const line = read?.outline.split("\n").find(l => l.includes(label) && /\[ref=\w+\]/.test(l));
+  if (!line) return { ok: false, reason: "not in the outline", outline: read?.outline };
+  const ref = line.match(/\[ref=(\w+)\]/)[1];
+  const found = await ask(name, "Skink:ActTargets", { refs: [ref], options: [null] });
+  const done = await ask(name, "Skink:ActStep", { step: { ref, ...action }, expect: found.targets[0], approved: true, aside: true });
+  return { ...done, line: line.trim() };
+}
+
+// Reads and presses with the page as it is, then with the page told it's in front.
+// Neither draws anything or takes the keyboard.
+async function useTools(name) {
+  const b = pages.get(name), was = b.docShellIsActive, out = {};
+  const read = await ask(name, "Skink:Read");
+  out.read = read.text.includes("Count");
+  for (const active of [false, true]) {
+    b.docShellIsActive = active;
+    await sleep(1500);
+    try { out[active ? "active" : "quiet"] = await step(name, "Press me", { do: "click" }); } catch (e) { out[active ? "active" : "quiet"] = { error: `${e}` }; }
+    await sleep(700);
+  }
+  b.docShellIsActive = was;
+  return out;
+}
+
+// Moves a page between two browser elements, and says so if it didn't move:
+// swapDocShells swallows the error.
+function move(from, to) {
+  const id = from.browserId;
+  let error = null;
+  const real = from.swapFrameLoaders;
+  from.swapFrameLoaders = function (other) {
+    try { return real.call(this, other); } catch (e) { error = e; throw e; }
+  };
+  from.swapDocShells(to);
+  delete from.swapFrameLoaders;
+  if (error || to.browserId !== id) throw new Error(`The page didn't move: ${error}`);
+}
+
+async function makeHolder(mostly) {
+  holder = Services.appShell.createWindowlessBrowser(true,
+    Ci.nsIWebBrowserChrome.CHROME_REMOTE_WINDOW | Ci.nsIWebBrowserChrome.CHROME_FISSION_WINDOW);
+  holder.browsingContext.useGlobalHistory = false;
+  const url = "chrome://global/content/win.xhtml";
+  holder.loadURI(Services.io.newURI(url), { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+  await until(() => holder.document?.documentURI === url && holder.document.readyState === "complete", "the holder");
+  // A frame loader with a browserDOMWindow won't swap with one that has none.
+  holder.document.documentGlobal.browserDOMWindow = mostly;
+}
+
+async function slot(doc, parent, like) {
+  const b = doc.createXULElement("browser");
+  for (const { name, value } of like.attributes) {
+    if (!["style", "nodefaultsrc", "remoteType"].includes(name)) b.setAttribute(name, value);
+  }
+  b.setAttribute("remoteType", like.remoteType);
+  const { width, height } = like.getBoundingClientRect();
+  b.style.cssText = `min-width:${Math.round(width) || 1024}px;min-height:${Math.round(height) || 768}px;`;
+  parent.append(b);
+  b.getBoundingClientRect();
+  await until(() => b.browsingContext?.currentWindowGlobal && b.frameLoader, "an empty place for the page");
+  return b;
+}
+
+const ways = {
+  // Nothing held: what Skink does today.
+  T: { closing: () => true },
+  // The same window, hidden.
+  H: {
+    closing(w) {
+      for (const b of pages.values()) b.docShellIsActive = false;
+      base(w).visibility = false;
+      return false;
+    },
+    async back() {
+      const w = win();
+      base(w).visibility = true;
+      w.focus();
+      for (const b of pages.values()) b.docShellIsActive = b.style.visibility !== "hidden";
+    },
+  },
+  // No window at all: the pages move to a browser that has none.
+  N: {
+    async closing(w) {
+      await makeHolder(w.browserDOMWindow);
+      for (const [name, b] of pages) {
+        const to = await slot(holder.document, holder.document.documentElement, b);
+        move(b, to);
+        to.docShellIsActive = false;
+        pages.set(name, to);
+      }
+      // Not the closing window's: it would keep all of it in memory.
+      holder.document.documentGlobal.browserDOMWindow = {
+        QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]), canClose: () => true, tabCount: 0,
+      };
+      return true;
+    },
+    async back() {
+      const { openSkinkWindow } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
+      openSkinkWindow();
+      const w = await until(() => win()?.document.readyState === "complete" && win().browserDOMWindow && win(), "a new window");
+      for (const [name, b] of pages) {
+        const blank = Services.io.newURI("about:blank");
+        w.browserDOMWindow.openURI(blank, null, 0, 0, Services.scriptSecurityManager.createNullPrincipal({}));
+        const made = w.document.getElementById("panes").lastElementChild;
+        await until(() => made.browsingContext?.currentWindowGlobal && made.isRemoteBrowser && !made.webProgress.isLoadingDocument, "a pane");
+        made.getBoundingClientRect();
+        move(b, made);
+        made.docShellIsActive = made.style.visibility !== "hidden";
+        pages.set(name, made);
+      }
+      holder.close();
+      holder = null;
+    },
+  },
+};
+
+// Answers the window's own close, however it was asked for.
+const closes = [];
+function hold(way) {
+  const w = win();
+  if (way !== "T" && Services.appinfo.OS !== "Darwin") {
+    Services.startup.enterLastWindowClosingSurvivalArea();
+    survives = true;
+  }
+  let going = false, done = false;
+  // The close button sends "close". Cmd-W and the Close menu call window.close(),
+  // which sends only "DOMWindowClose". A page's own close has that page as its target.
+  const onClose = async e => {
+    if (e.target !== w && e.target !== w.document) return;
+    closes.push(e.type);
+    if (way === "T" || done) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (going) return;
+    going = true;
+    try {
+      done = await ways[way].closing(w);
+      if (done) w.close();
+    } catch (error) { log.push(`closing: ${error}\n${error.stack}`); }
+    going = false;
+  };
+  w.addEventListener("close", onClose, true);
+  w.addEventListener("DOMWindowClose", onClose, true);
+}
+
+// A window on show for a moment, which whoever watches the screen has to notice.
+async function flash(ms) {
+  const w = Services.ww.openWindow(null, "chrome://global/content/win.xhtml", "_blank", "chrome,dialog=no,width=300,height=200", null);
+  await until(() => w.document.readyState === "complete", "the flash");
+  await sleep(ms);
+  w.close();
+}
+
+const back = way => ways[way].back();
+
+// The same event a close button sends. Only for runs with no screen.
+function pretendClose() {
+  const w = win();
+  if (w.dispatchEvent(new w.Event("close", { bubbles: true, cancelable: true }))) w.close();
+}
+
+// What Firefox itself counts as a window, and as visible.
+function windows() {
+  return [...Services.wm.getEnumerator(null)].map(w => ({
+    type: w.document.documentElement.getAttribute("windowtype"), hidden: w.document.hidden,
+  }));
+}
+
+async function memory() {
+  const info = await ChromeUtils.requestProcInfo();
+  const mb = n => Math.round(n / 1048576 * 10) / 10;
+  return { app: mb(info.memory), children: info.children.map(c => [c.type, c.origin ?? "", mb(c.memory)]),
+    total: mb(info.children.reduce((sum, c) => sum + c.memory, info.memory)) };
+}
+
+(async () => {
+  for (;;) {
+    let job;
+    try {
+      job = await (await fetch(`${ORIGIN}/job`, { method: "POST" })).json();
+    } catch { await sleep(300); continue; }
+    if (!job.code) continue;
+    let answer;
+    try {
+      answer = { value: await Cu.evalInSandbox(`(async () => { ${job.code} })()`, globalThis, null, "chrome://browser/content/job.js", 1) };
+    } catch (e) { answer = { error: `${e}\n${e?.stack ?? ""}` }; }
+    await fetch(`${ORIGIN}/done/${job.id}`, { method: "POST", body: JSON.stringify(answer) ?? "{}" }).catch(() => {});
+  }
+})();
