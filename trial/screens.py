@@ -41,7 +41,11 @@ class Base:
     def close(self, keys):
         before = list(self.now)
         for name, way in (self.by_keys if keys else self.by_button)():
-            way()
+            try:
+                way()
+            except Exception as error:
+                print(name, "failed:", str(error)[:500], flush=True)
+                continue
             for _ in range(30):
                 time.sleep(0.1)
                 if self.now != before:
@@ -69,24 +73,6 @@ class Mac(Base):
         $.NSThread.sleepForTimeInterval(+look);
       }
     }"""
-    CLICK = """
-    ObjC.import("CoreGraphics");
-    function run([x, y]) {
-      for (const type of [5, 1, 2]) {
-        $.CGEventPost(0, $.CGEventCreateMouseEvent(null, type, { x: +x, y: +y }, 0));
-        delay(0.1);
-      }
-    }"""
-    KEYS = """
-    ObjC.import("CoreGraphics");
-    function run([pid]) {
-      for (const down of [true, false]) {
-        const e = $.CGEventCreateKeyboardEvent(null, 13, down);
-        $.CGEventSetFlags(e, 0x100000);
-        $.CGEventPost(0, e);
-        delay(0.05);
-      }
-    }"""
     ABOUT = """
     ObjC.import("AppKit");
     function run([pid]) {
@@ -110,16 +96,14 @@ class Mac(Base):
         subprocess.run(["screencapture", "-x", path], check=True, timeout=20)
 
     def by_button(self):
-        _, _, x, y, *_ = max(self.now, key=lambda w: w[4] * w[5])
-        yield "a click on the red button", lambda: self.script(self.CLICK, x + 20, y + 15)
-        yield "the red button, pressed through Accessibility", lambda: print(self.script(f"""
-          function run() {{
-            const app = Application("System Events").processes.whose({{ unixId: {self.pid} }})[0];
-            app.windows[0].buttons.whose({{ subrole: "AXCloseButton" }})[0].click();
-          }}""").stderr, flush=True)
+        yield "the red button, pressed by AppKit", lambda: self.js("return redButton()")
 
     def by_keys(self):
-        yield "Command-W", lambda: self.script(self.KEYS, self.pid)
+        def press():
+            self.js("front()")
+            time.sleep(1)
+            self.js("setTimeout(commandW, 0)")
+        yield "Command-W, as a system key event", press
 
     def stop(self):
         self.child.kill()

@@ -54,7 +54,9 @@ async function step(name, label, action) {
   const line = read?.outline.split("\n").find(l => l.includes(label) && /\[ref=\w+\]/.test(l));
   if (!line) return { ok: false, reason: "not in the outline", outline: read?.outline };
   const ref = line.match(/\[ref=(\w+)\]/)[1];
-  const found = await ask(name, "Skink:ActTargets", { refs: [ref], options: [null] });
+  // Release 6 takes a plain list.
+  const found = await ask(name, "Skink:ActTargets", { refs: [ref], options: [null] })
+    .catch(() => ask(name, "Skink:ActTargets", [ref]));
   const done = await ask(name, "Skink:ActStep", { step: { ref, ...action }, expect: found.targets[0], approved: true, aside: true });
   return { ...done, line: line.trim() };
 }
@@ -211,6 +213,28 @@ function pretendClose() {
   const w = win();
   if (w.dispatchEvent(new w.Event("close", { bubbles: true, cancelable: true }))) w.close();
 }
+
+// The Mac's own red button, pressed as AppKit presses it. Another program isn't
+// allowed to click in a machine nobody has given that permission.
+function redButton() {
+  const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
+  const objc = ctypes.open("/usr/lib/libobjc.A.dylib"), id = ctypes.voidptr_t;
+  const sel = name => objc.declare("sel_registerName", ctypes.default_abi, id, ctypes.char.ptr)(name);
+  const send = objc.declare("objc_msgSend", ctypes.default_abi, id, id, id);
+  const sendInt = objc.declare("objc_msgSend", ctypes.default_abi, id, id, id, ctypes.long);
+  const sendId = objc.declare("objc_msgSend", ctypes.default_abi, id, id, id, id);
+  let at = id(ctypes.UInt64("0x" + base(win()).nativeHandle.replace(/0x/g, "")));
+  const button = sendInt(at, sel("standardWindowButton:"), 0);
+  if (button.isNull()) throw new Error("The window has no red button");
+  setTimeout(() => sendId(button, sel("performClick:"), id(0)), 0);
+  return send(button, sel("isEnabled")).isNull() ? "off" : "on";
+}
+
+function front() {
+  Cc["@mozilla.org/widget/macdocksupport;1"].getService(Ci.nsIMacDockSupport).activateApplication(true);
+  win().focus();
+}
+const commandW = () => win().windowUtils.sendNativeKeyEvent(0, 13, 0x4000, "w", "w");
 
 // What Firefox itself counts as a window, and as visible.
 function windows() {

@@ -221,6 +221,7 @@ def case(binary, root, way, names, hold, idle, headless=True, screen=None, keys=
     try:
         js = app.js
         if screen:
+            screen.js = js
             screen.watch(app.proc.pid)
             outside = screen.look
             time.sleep(2)
