@@ -16553,6 +16553,9 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.assertEqual(js("return document.getElementById('skink-choice-unsure').innerText"),
                          f"Skink can’t tell whether the AI at {origin} stores your questions and pages. Use it anyway?")
         self.assertEqual([js(f"return document.querySelector('[data-testid={name}]').innerText") for name in ("choice-anyway", "choice-not-anyway")], ["Use it", "Not now"])
+        # The safe answer is the filled one, and first, as in the chat.
+        self.assertEqual(js("return [...document.querySelector('[data-testid=choice-anyway]').parentElement.querySelectorAll('button')].map(el => [el.dataset.testid, el.className])"),
+                         [["choice-not-anyway", "skink-main"], ["choice-anyway", "skink-plain"]])
         self.assert_orange(m, "#skink-choice-unsure")
         for width in (1280, 390):
             self.look(m, width, 800)

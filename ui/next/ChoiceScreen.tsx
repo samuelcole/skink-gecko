@@ -134,16 +134,16 @@ export function ChoiceScreen({ choice, servers, accounts, model, activeModel }: 
         <div role="group" aria-labelledby="skink-choice-unsure" data-testid="choice-unsure" className="skink-choice-server">
           <p id="skink-choice-unsure" role="alert">{unsure}</p>
           <div>
-            <button type="button" data-testid="choice-anyway" className="skink-main" onClick={() => void choice.choose("otari", server.trim(), true)}>
-              Use it
-            </button>
             {/* It has the keyboard, so a second Enter on Connect isn't a yes. */}
-            <button type="button" autoFocus data-testid="choice-not-anyway" className="skink-plain" onClick={() => {
+            <button type="button" autoFocus data-testid="choice-not-anyway" className="skink-main" onClick={() => {
               setUnsure(null);
               // This button goes, and the keyboard with it.
               requestAnimationFrame(() => field.current?.focus());
             }}>
               Not now
+            </button>
+            <button type="button" data-testid="choice-anyway" className="skink-plain" onClick={() => void choice.choose("otari", server.trim(), true)}>
+              Use it
             </button>
           </div>
         </div>
