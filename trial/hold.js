@@ -73,6 +73,14 @@ async function useTools(name) {
     try { out[active ? "active" : "quiet"] = await step(name, "Press me", { do: "click" }); } catch (e) { out[active ? "active" : "quiet"] = { error: `${e}` }; }
     await sleep(700);
   }
+  // A page behind another one is also hidden by its window's own style.
+  if (!out.active.ok && b.style.visibility === "hidden") {
+    b.style.visibility = "visible";
+    await sleep(1500);
+    try { out.uncovered = await step(name, "Press me", { do: "click" }); } catch (e) { out.uncovered = { error: `${e}` }; }
+    await sleep(700);
+    b.style.visibility = "hidden";
+  }
   b.docShellIsActive = was;
   return out;
 }
@@ -151,17 +159,25 @@ const ways = {
     },
     async back() {
       const { openSkinkWindow } = ChromeUtils.importESModule("moz-src:///browser/components/BrowserContentHandler.sys.mjs");
-      openSkinkWindow();
+      // The older Linux package doesn't share its own. This is the same call.
+      if (openSkinkWindow) openSkinkWindow();
+      else Services.ww.openWindow(null, "chrome://browser/content/skink/next/shell.xhtml", "_blank", "chrome,all,dialog=no,resizable,remote,fission", null);
       const w = await until(() => win()?.document.readyState === "complete" && win().browserDOMWindow && win(), "a new window");
-      for (const [name, b] of pages) {
-        const blank = Services.io.newURI("about:blank");
-        w.browserDOMWindow.openURI(blank, null, 0, 0, Services.scriptSecurityManager.createNullPrincipal({}));
-        const made = w.document.getElementById("panes").lastElementChild;
-        await until(() => made.browsingContext?.currentWindowGlobal && made.isRemoteBrowser && !made.webProgress.isLoadingDocument, "a pane");
-        made.getBoundingClientRect();
-        move(b, made);
-        made.docShellIsActive = made.style.visibility !== "hidden";
-        pages.set(name, made);
+      // All the places first. Skink's find bar listens to the page in front, and
+      // can't let go of one that has been swapped since.
+      const made = [];
+      for (const name of pages.keys()) {
+        w.browserDOMWindow.openURI(Services.io.newURI("about:blank"), null, 0, 0, Services.scriptSecurityManager.createNullPrincipal({}));
+        const place = w.document.getElementById("panes").lastElementChild;
+        await until(() => place.browsingContext?.currentWindowGlobal && place.isRemoteBrowser && !place.webProgress.isLoadingDocument, `a pane for ${name}`);
+        place.getBoundingClientRect();
+        made.push(place);
+      }
+      for (const [name, b] of [...pages]) {
+        const place = made.shift();
+        move(b, place);
+        place.docShellIsActive = place.style.visibility !== "hidden";
+        pages.set(name, place);
       }
       holder.close();
       holder = null;

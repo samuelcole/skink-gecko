@@ -116,11 +116,7 @@ class Linux(Base):
         self.X, self.display = X, display.Display()
         self.root = self.display.screen().root
         self.root.change_attributes(event_mask=X.SubstructureNotifyMask)
-        self.maps = []
-
-    def watch(self, pid):
-        self.others = {w[0] for w in self.windows()}  # the window manager's own
-        super().watch(pid)
+        self.others = {w[0] for w in self.windows()}  # the window manager's own, before Skink starts
 
     def windows(self):
         seen = []

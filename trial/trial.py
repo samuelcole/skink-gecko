@@ -339,7 +339,7 @@ def main():
             if args.screen:
                 import screens
                 screen = screens.Screen(args.output / name)
-            result = case(args.binary, root, way, CASES[pages], args.hold, args.idle, not args.screen, screen, how == ["keys"])
+            result = case(args.binary, root, way, CASES[pages], 300 if "long" in how else args.hold, args.idle, not args.screen, screen, how == ["keys"])
         except Exception as error:
             result = {"way": way, "pages": pages, "failed": str(error)}
         (args.output / f"{name}.json").write_text(json.dumps(result, indent=1))
