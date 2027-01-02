@@ -3502,18 +3502,24 @@ class UINext(unittest.TestCase):
             self.real_type(m, "[data-testid=composer-input]", f"say Reading line number {n}" + Keys.ENTER)
             self.wait(lambda: m.execute_script("return [...document.querySelectorAll('[data-testid=turn-text]')].at(-1)?.textContent.trim()") == f"Reading line number {n}", "the next line")
 
-        for width, dark in ((390, False), (390, True), (1280, False), (1280, True)):
+        layouts = ((390, False, False), (390, True, False), (1280, False, False), (1280, True, False),
+                   (390, False, True), (1280, True, True))
+        for width, dark, reduced in layouts:
             self.look(m, width, 800, dark)
+            m.execute_script("Services.prefs.setIntPref('ui.prefersReducedMotion', arguments[0])", script_args=[int(reduced)])
+            self.wait(lambda: m.execute_script("return matchMedia('(prefers-reduced-motion: reduce)').matches") == reduced,
+                      "the motion preference")
             for zoom in (1, 2):
                 m.execute_script("window.browsingContext.textZoom = arguments[0]", script_args=[zoom])
                 time.sleep(0.5)
-                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}-{zoom}")
+                mode = "-reduced" if reduced else ""
+                self.screenshot(m, f"{self._testMethodName}-{width}-{'dark' if dark else 'light'}-{zoom}{mode}")
                 cases = [(False, True), (True, True)]
-                if (width, dark, zoom) == (1280, True, 2):
+                if (width, dark, zoom, reduced) == (1280, True, 2, False):
                     # Gecko can stop anchoring after several small corrections.
                     cases.append((False, False))
                 for end, native_anchor in cases:
-                    with self.subTest(width=width, dark=dark, zoom=zoom, end=end, native_anchor=native_anchor):
+                    with self.subTest(width=width, dark=dark, zoom=zoom, end=end, native_anchor=native_anchor, reduced=reduced):
                         frames = m.execute_async_script("""
                             const [end, nativeAnchor, done] = arguments, root = document.documentElement;
                             const scroll = document.querySelector('[data-testid=transcript]');
@@ -3530,6 +3536,7 @@ class UINext(unittest.TestCase):
                                 root.style.removeProperty('--loading-room');
                                 await watch(850);
                                 scroll.scrollTop = end ? 0 : -(scroll.scrollHeight - scroll.clientHeight) / 2;
+                                await watch(30);
                                 const box = scroll.getBoundingClientRect(), last = scroll.firstElementChild.lastElementChild;
                                 const line = end ? last.querySelector('[data-testid=turn-text]') :
                                     [...scroll.querySelectorAll('[data-testid=turn-text]')].find(el => {
@@ -3542,7 +3549,7 @@ class UINext(unittest.TestCase):
                                     return done(null);
                                 }
                                 const top = line.getBoundingClientRect().top, tail = last.getBoundingClientRect().bottom;
-                                const seen = [];
+                                const seen = [[box.bottom, 0, 0]];
                                 root.style.setProperty('--loading-room', room);
                                 await watch(600, () => {
                                     const bottom = scroll.getBoundingClientRect().bottom;
@@ -3557,6 +3564,56 @@ class UINext(unittest.TestCase):
                         self.assertGreater(max(f[0] for f in frames) - min(f[0] for f in frames), 20, "the bar really changed the viewport")
                         self.assertLessEqual(max(abs(moved - expected) for _, moved, expected in frames), 2,
                                              f"the line moved more than needed: {frames}")
+
+    def test_the_reading_line_survives_more_text_during_a_bar_wrap(self):
+        """Keeping a line through a column change must not reuse a collapsed range."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive = folder / "Skink-Memory.zip"
+        archive.write_bytes(b"not an archive")
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT, memory=archive)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.wait_memory(m, "failed", 30)
+        self.look(m, 1280, 800)
+        self.run_item(m, "say First line")
+        self.wait(lambda: self.loading(m).get("box") == "composer", "the bar in the reply")
+        self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=turn-text] p')"), "the first answer")
+        result = m.execute_async_script("""
+            const [done] = arguments, root = document.documentElement;
+            const scroll = document.querySelector('[data-testid=transcript]');
+            const text = scroll.querySelector('[data-testid=turn-text] p').firstChild;
+            const words = 'some words to read here '.repeat(150) + 'end';
+            text.nodeValue = words;
+            const frame = () => new Promise(requestAnimationFrame);
+            (async () => {
+                scroll.scrollTop = -250;
+                await frame(); await frame();
+                const view = scroll.getBoundingClientRect(), probe = document.createRange();
+                let letter = 0;
+                const top = () => {
+                    probe.setStart(text, letter); probe.setEnd(text, letter + 1);
+                    return probe.getBoundingClientRect().top;
+                };
+                while (letter + 1 < words.length && top() < view.top) letter++;
+                const first = top(), seen = [];
+                const room = parseFloat(root.style.getPropertyValue('--loading-room'));
+                window.skinkPaneHost.columnsTravel()();
+                // Same change as a wrap, without waiting on a page/window resize.
+                root.style.setProperty('--loading-room', `${room + 12}px`);
+                for (let n = 0, start = performance.now(); performance.now() - start < 650; n++) {
+                    // React appends to a paragraph by replacing the text node's value.
+                    if (n === 3) text.nodeValue = words + ' and more';
+                    await frame();
+                    seen.push([top() - first, parseFloat(getComputedStyle(root).getPropertyValue('--loading-room'))]);
+                }
+                done({letter, seen});
+            })().catch(error => done({error: String(error)}));
+        """)
+        self.assertNotIn("error", result)
+        self.assertGreater(result["letter"], 0, "the paragraph starts above the viewport")
+        self.assertGreater(result["seen"][-1][1] - result["seen"][0][1], 5, "the bar changed height")
+        self.assertLessEqual(max(abs(y) for y, _ in result["seen"]), 2, f"the reading line jumped: {result}")
 
     def test_the_address_above_the_page(self):
         """The box above a page shows that page's real address while it isn't
@@ -18838,6 +18895,13 @@ done
         self.assertLess(frames[0][0], float(seen["target"].removesuffix("px")), "the bar was still growing")
         for column in zip(*frames):
             self.assertLessEqual(max(column) - min(column), 0.02, f"moved behind the question: {frames}")
+        self.real_click(m, "[data-testid=choice-cancel]")
+        self.wait(lambda: m.execute_script("""
+            const root = document.documentElement;
+            return !document.querySelector('[data-testid=choice]').open &&
+                getComputedStyle(root).getPropertyValue('--loading-room') === arguments[0] &&
+                !root.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === '--loading-room');
+        """, script_args=[seen["target"]]), "the bar to finish growing after Not now")
 
     def test_nothing_moves_behind_the_question(self):
         """A first task asks where Skink's AI should run over the screen as it

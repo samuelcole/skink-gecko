@@ -328,8 +328,8 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>, arri
 
 /** Keeps the line being read where it is while a conversation's words wrap
  * anew. One at its end stays at its end by itself (shell.css). */
-function lineStays(scroll: HTMLElement | null): () => void {
-  if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => {};
+function lineStays(scroll: HTMLElement | null): () => boolean {
+  if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => false;
   const { top } = scroll.getBoundingClientRect();
   // The first letter in sight: a paragraph can be longer than the view.
   const line = document.createRange();
@@ -357,10 +357,14 @@ function lineStays(scroll: HTMLElement | null): () => void {
     line.setEnd(text, from + 1);
     found = line.getBoundingClientRect().height > 0;
   }
-  if (!found) return () => {};
+  if (!found) return () => false;
   const was = line.getBoundingClientRect().top;
   return () => {
+    // A streaming reply can replace a text node's value and collapse the
+    // saved letter to the beginning of its paragraph.
+    if (line.collapsed || !scroll.contains(line.startContainer)) return false;
     scroll.scrollTop += line.getBoundingClientRect().top - was;
+    return true;
   };
 }
 
@@ -370,8 +374,7 @@ let lineHolding: AbortController | undefined;
 /** The change of columns can wrap the download bar on a later frame. The
  * transcript already anchors ordinary bar changes; here it is also rewrapping,
  * so keep using the same line anchor until the two moves finish. */
-function holdLineThroughBar(stay: () => void, scroll: HTMLElement | null) {
-  lineHolding?.abort();
+function holdLineThroughBar(stay: () => boolean, scroll: HTMLElement | null) {
   const root = document.documentElement;
   if (!scroll || !root.style.getPropertyValue("--loading-room")) return;
   const hold = lineHolding = new AbortController();
@@ -384,7 +387,7 @@ function holdLineThroughBar(stay: () => void, scroll: HTMLElement | null) {
   const follow = (time: number) => {
     if (hold.signal.aborted || !scroll.isConnected) return hold.abort();
     const now = size();
-    if (room !== now) stay();
+    if (room !== now && !stay()) return hold.abort();
     room = now;
     const moving = root.getAnimations().some(animation => animation.playState === "running" &&
       animation instanceof CSSTransition && animation.transitionProperty === "--loading-room");
@@ -404,8 +407,8 @@ export function columnsTravel(pageButton = false): () => void {
   const words = at("transcript");
   const stay = lineStays(words);
   const holdLine = () => {
-    stay();
-    holdLineThroughBar(stay, words);
+    lineHolding?.abort();
+    if (stay()) holdLineThroughBar(stay, words);
   };
   if (still()) return holdLine;
   const list = at("list");
