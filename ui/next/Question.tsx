@@ -2,8 +2,20 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { QuestionScroll } from "./QuestionScroll.tsx";
+
+/** The one box in the chat: for a question, right above the reply, and for what
+ * Skink forgot, under the message that asked. Nothing else gets one without
+ * the maintainer's yes (DESIGN.md). */
+export function Card({ actions, children, className = "", ...rest }: { actions: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div {...rest} className={`skink-card ${className}`.trim()}>
+      {children}
+      <div className="skink-permission-actions">{actions}</div>
+    </div>
+  );
+}
 
 /** What a question says. It's always drawn in this order, whatever is asked. */
 export interface Asked {
@@ -41,7 +53,7 @@ export function Question({ asked, testId, label, shown, yes, no }: {
 }) {
   const { kind, warnings = [], question, stores, empty, thing, know = [] } = asked;
   const [armed, setArmed] = useState(false);
-  const actions = useRef<HTMLDivElement | null>(null);
+  const yesRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!shown) return;
     const timer = setTimeout(() => setArmed(true), YES_DELAY_MS);
@@ -53,14 +65,14 @@ export function Question({ asked, testId, label, shown, yes, no }: {
   // The question goes once it's answered. If it has the keyboard, that goes
   // back to the reply.
   useLayoutEffect(() => {
-    const buttons = actions.current;
+    const buttons = yesRef.current?.parentElement;
     return () => {
       if (buttons?.contains(document.activeElement)) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
     };
   }, []);
   const toKnow = know.map((words, index) => <p key={index} className="skink-ask-know">{words}</p>);
   const buttons = [
-    <button key="yes" type="button" data-testid="permission-allow" className={stores ? "skink-plain" : "skink-main"} disabled={!armed} onClick={yes.onPress}>
+    <button key="yes" ref={yesRef} type="button" data-testid="permission-allow" className={stores ? "skink-plain" : "skink-main"} disabled={!armed} onClick={yes.onPress}>
       {yes.label}
     </button>,
     <button key="no" type="button" data-testid={no.testId} className={stores ? "skink-main" : "skink-plain"} onClick={no.onPress}>
@@ -68,7 +80,7 @@ export function Question({ asked, testId, label, shown, yes, no }: {
     </button>,
   ];
   return (
-    <div data-testid={testId} role="group" aria-label={label} className="skink-permission">
+    <Card data-testid={testId} role="group" aria-label={label} className="skink-permission" actions={stores ? buttons.reverse() : buttons}>
       <QuestionScroll>
         <div data-testid={kind} className="skink-ask">
           <div role="alert">
@@ -85,7 +97,6 @@ export function Question({ asked, testId, label, shown, yes, no }: {
           {thing && know.length > 0 && <div role="alert">{toKnow}</div>}
         </div>
       </QuestionScroll>
-      <div ref={actions} className="skink-permission-actions">{stores ? buttons.reverse() : buttons}</div>
-    </div>
+    </Card>
   );
 }

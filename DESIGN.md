@@ -181,7 +181,7 @@ This is what the new window should look like. The app doesn't match all of it ye
 
 Skink is for people with work to do, who care how it's done. It should be elegant and simple, with clarity and room to breathe, and it should make you want to make things.
 
-**Skink is the frame. The web page is the picture.** People made the web, and their pages are the liveliest thing on the screen. Everything of Skink's is one quiet surface around them, like the mat around a print: the list, the address and the conversation sit directly on it, with no panels, cards or dividing lines. The one exception is a question Skink asks in the conversation, which has a box ([Every question](#every-question)). When you're choosing between making Skink more noticeable and making the page more noticeable, choose the page.
+**Skink is the frame. The web page is the picture.** People made the web, and their pages are the liveliest thing on the screen. Everything of Skink's is one quiet surface around them, like the mat around a print: the list, the address and the conversation sit directly on it, with no panels, cards or dividing lines. Two things in the conversation have a box, and nothing else: a question Skink asks, and what Skink forgot, with Undo ([Every question](#every-question)). When you're choosing between making Skink more noticeable and making the page more noticeable, choose the page.
 
 From field notes, take the manner: what you wanted, what was found, and where. Take none of the props. No paper, texture, stamps, tape or handwriting. For restraint, look at the app Things.
 
@@ -276,7 +276,7 @@ Back to page only puts Skink away here. A task is completed in the list, or from
 
 ## Shapes
 
-Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page, the reply and a question, 12px for "What's next?". Check circles are round. Only the page, what's on top of it and a question cast a shadow: notices, and the box while you type a new task there.
+Corners are gently rounded: 7px for rows, 8px for controls, 10px for the page, the reply and the chat's own box, 12px for "What's next?". Check circles are round. Only the page, what's on top of it and the chat's own box cast a shadow: notices, and the box while you type a new task there.
 
 ## Motion
 
@@ -371,7 +371,7 @@ The button never changes under your finger. If it means something else by the ti
 Anything new in the chat uses one of them as it is. A new part, size, color or kind of button needs the maintainer's yes first, with a drawing.
 
 <a id="every-question"></a>
-**Every question** Skink asks in the chat is the same card, `ui/next/Question.tsx`. It's the only box in the chat, so nothing said there can pass for a question. It's on the lightest ground, with a thin edge and a soft shadow, and lines up with the reply right under it. What it says is always in this order, and what a question doesn't have takes no room:
+**Every question** Skink asks in the chat is the same card, `Question` in `ui/next/Question.tsx`. It's on the lightest ground, with a thin edge and a soft shadow, and lines up with the reply right under it. The same box, `Card`, holds what Skink forgot, with Undo. That one sits in the conversation under its message, because it isn't waiting for an answer. Nothing else in the chat gets a box without the maintainer's yes. What it says is always in this order, and what a question doesn't have takes no room:
 
 1. **Warning:** bold ink. When an AI may store what's sent, the question itself is the warning, in orange.
 2. **Question:** ink, not bold, except a site's or tool's name. What's still empty on the page comes right under it, in bold.
@@ -455,7 +455,7 @@ The box makes room with the one easing. In the open space it grows down, so the 
 
 - Do leave room empty.
 - Do write short and plain, about what you wanted.
-- Don't add a panel, card, divider, badge or second accent color. Only a question in the conversation has a box.
+- Don't add a panel, card, divider, badge or second accent color. In the conversation, only a question and what Skink forgot have a box.
 - Don't use sparkles, robots or glowing effects to mean AI.
 - Don't make it look like a website. It's an app, and the website is inside it.
 - Don't put color on Skink's part of the window to make it livelier. That's the page's job.

@@ -470,7 +470,7 @@
 
 /* Under forced colors a shadow is dropped, so the edge is a real one. */
 @media (forced-colors: active) {
-  .skink-permission {
+  .skink-card {
     border: 1px solid CanvasText;
   }
 
@@ -2325,17 +2325,9 @@
   color: var(--ink);
 }
 
-/* Every question Skink asks (Question.tsx). The only box in the chat, so
-   nothing said there can pass for a question. It lines up with the reply
-   right under it. */
-.skink-permission {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  /* It takes the conversation's room before it scrolls. */
-  max-height: 75%;
-  margin-block-end: 14px;
-  margin-inline-start: -6px;
+/* The only box in the chat (Card in Question.tsx): a question, or what Skink
+   forgot. */
+.skink-card {
   padding: 14px;
   border-radius: 10px;
   background: var(--type);
@@ -2343,6 +2335,22 @@
   font-size: 14px;
   line-height: 21px;
   color: var(--ink);
+}
+
+.skink-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Every question Skink asks, right above the reply and in line with it. */
+.skink-permission {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  margin-inline-start: -6px;
+  /* It takes the conversation's room before it scrolls. */
+  max-height: 75%;
+  margin-block-end: 14px;
 }
 
 /* If it still has to scroll, a note under it says there's more. A long text
@@ -2377,11 +2385,6 @@
 /* QuestionScroll.tsx sets its least height. */
 .skink-ask > [data-scrolls] {
   flex: 0 1 auto;
-}
-
-.skink-permission p {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
 .skink-permission .skink-ask-know {
@@ -3444,6 +3447,9 @@
 
     & .skink-permission {
       margin-inline: 0;
+    }
+
+    & .skink-card {
       padding-inline: 16px;
       border-radius: 12px;
     }
@@ -3471,7 +3477,7 @@
 
     & .skink-answer,
     & .skink-answer h2,
-    & .skink-permission {
+    & .skink-card {
       font-size: 15px;
       line-height: 22px;
     }
