@@ -8,12 +8,12 @@ description: Resolve and claim one ready Skink Gecko task before building. Check
 
 If this ticket was dispatched through Rex Fleet, follow the [ticket session instructions](../start-session/fleet.md#ticket-session) for sender checks and progress reports. The manager's assignment picks the ticket, so don't wait for the maintainer to confirm it. All intake, claim and worktree steps below still apply. Other sessions skip Fleet.
 
-Rules: [the workflow](../../../docs/agent-workflow.md). This skill prepares a task's scope, a worktree and a ledger, and records a claim in Linear. Then it invokes **orchestrate**.
+Rules: [the workflow](../../../docs/agent-workflow.md). One ticket for each session: if this one has already resolved a ticket, say so and offer a [new session](../start-session/SKILL.md). This skill prepares a task's scope, a worktree and a ledger, and records a claim in Linear. Then it invokes **orchestrate**.
 
 1. **Resolve the request.** Skink's tracker is team `SKK` in Mozilla's Linear workspace (`linear.app/mozillaorg`), through the `linear-server-mozilla` MCP server.
    - Make every Linear call exactly as the workflow's [Linear calls](../../../docs/agent-workflow.md#linear-calls) gives it: field names, the team ID and the view are there, and a guessed one fails and costs a retry.
    - Check the workspace once per session (`GetCurrentUser`), not once per task: it must be Mozilla, and team `SKK` must be reachable. Never use another Linear connection for Skink work, even if one is available. If `SKK` can't be reached, say so and prepare locally with no remote claim.
-   - With an SKK number, read the issue, its comments and its relations. For a plain-English request, search and explain the match.
+   - With an SKK number, read the issue, its comments and its relations, starting from the last session's handover if there is one. For a plain-English request, search and explain the match.
    - With no task, after the workspace check, make these three reads before offering anything, and no others:
      1. One `ListIssues` for **Todo and In Progress** together (facet `all`, `status: {$is: ["Todo", "In Progress"]}`), selecting `identifier`, `title`, `status`, `priority`, `labels` (names) and `project` (name). Never use the `backlog` facet for this: it leaves out Todo, and an empty Todo list from it is wrong.
      2. One `ListProjects` for the team, selecting `name` and `status`.

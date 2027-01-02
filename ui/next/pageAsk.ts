@@ -12,11 +12,17 @@
 export type Part = string | { quote: string; /** Set apart, since it can hold quote marks. */ own?: boolean };
 
 export interface AskedStep {
-  act: "click" | "type" | "press";
+  act: "click" | "type" | "press" | "choose";
   /** What would be typed, exactly. */
   text: string;
   key: string;
+  /** The entry in a list, by the page's own name for it. */
+  option: string;
+  /** The entry's own optgroup, by the page's words for it. "" with none. */
+  group: string;
   role: string;
+  /** The agent confirmed an earlier press on this same button in this task. */
+  repeat: boolean;
   name: string;
   under: string;
   /** How many have its name, which one it is, and the words in its row if
@@ -57,9 +63,10 @@ const count = (value: unknown): number => (typeof value === "number" && Number.i
 function readStep(value: unknown): AskedStep | null {
   const step = record(value);
   const act = step.do;
-  if (act !== "click" && act !== "type" && act !== "press") return null;
+  if (act !== "click" && act !== "type" && act !== "press" && act !== "choose") return null;
   if (act === "type" && typeof step.text !== "string") return null;
   if (act === "press" && !plain(step.key)) return null;
+  if (act === "choose" && !plain(step.option)) return null;
   const { alwaysAsks } = record(step.browser);
   if (!Array.isArray(alwaysAsks)) return null;
   const page = record(step.page);
@@ -68,7 +75,10 @@ function readStep(value: unknown): AskedStep | null {
     act,
     text: act === "type" ? (step.text as string) : "",
     key: act === "press" ? plain(step.key) : "",
+    option: act === "choose" ? plain(step.option) : "",
+    group: act === "choose" ? plain(page.group) : "",
     role: plain(page.role),
+    repeat: act === "click" && page.role === "button" && !!plain(page.name) && step.repeat === true,
     name: plain(page.name),
     under: plain(page.under),
     alike: count(page.alike),
@@ -175,14 +185,25 @@ const keyName = (key: string) => KEYS[key] ?? key;
  * from the next. */
 const under = (step: AskedStep): Part[] => (step.under && !step.near ? ["under ", { quote: step.under }] : []);
 
+const repeatedButton = (step: AskedStep): Part[] => [
+  { quote: step.name }, ...(step.near ? [" for ", { quote: step.near }] : under(step).length ? [" ", ...under(step)] : []),
+];
+
+/** The entry a step chooses, with its own optgroup beside it when it has one:
+ * "from", since "under" already names the heading above the list. */
+const chosen = (step: AskedStep): Part[] => [{ quote: step.option }, ...(step.group ? [" from ", { quote: step.group }] : [])];
+
 /** One step on its own, as a sentence. */
 export function sentence({ site, steps: [step] }: PageAsk): Part[] {
+  if (step.repeat) return ["Skink already pressed ", ...repeatedButton(step), ". Press it again?"];
   const doing: Part[] =
     step.act === "type"
       ? ["type ", { quote: step.text }, " in ", ...thing(step)]
       : step.act === "press"
         ? [`press ${keyName(step.key)} in `, ...thing(step)]
-        : [opensLink(step) ? "open " : "press ", ...thing(step)];
+        : step.act === "choose"
+          ? ["choose ", ...chosen(step), " in ", ...thing(step)]
+          : [opensLink(step) ? "open " : "press ", ...thing(step)];
   return ["Skink wants to ", ...doing, ...(under(step).length ? [" ", ...under(step)] : []), ` on ${site}.`];
 }
 
@@ -204,8 +225,10 @@ export const heading = ({ site, steps }: PageAsk): string => `Skink wants to do 
 
 /** A step's line in a list, and the quieter line that says where it is. */
 export function listed(step: AskedStep): { what: Part[]; where: Part[] } {
+  if (step.repeat) return { what: ["Press ", ...repeatedButton(step), " again. Skink already pressed it."], where: [] };
   if (step.act === "click") return { what: ["Click ", ...thing(step)], where: under(step) };
   const where: Part[] = ["in ", ...thing(step), ...(under(step).length ? [", ", ...under(step)] : [])];
+  if (step.act === "choose") return { what: ["Choose ", ...chosen(step)], where };
   return { what: step.act === "type" ? ["Type ", { quote: step.text, own: true }] : [`Press ${keyName(step.key)}`], where };
 }
 

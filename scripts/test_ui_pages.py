@@ -2,8 +2,10 @@
 
 Same app, helpers and arguments as test_ui_next.py; needs no model:
 
-- test_pages_server_auth: the server accepts only the current task's exact
-  token, and refuses requests from a web origin even with that token.
+- test_pages_server_auth and test_pages_server_auth_several: the server
+  accepts only a live task's exact token and refuses web origins. Starting
+  another task retires the old token only in single-task mode; deleting a
+  task retires its own token.
 - test_a_form_offers_earlier_entries: a field offers what was typed there
   before, by keyboard and by mouse, and an entry can be deleted.
 - test_a_form_offers_saved_passwords: a sign-in form offers the saved names,
@@ -15,8 +17,13 @@ Same app, helpers and arguments as test_ui_next.py; needs no model:
   the front, even if its page won't close it, and a page that isn't on show
   can't open one.
 - test_a_download_whose_page_closed: its notice still goes to the task it's from.
+- test_page_keys_do_not_answer_a_pending_question: the page and its inline
+  frame can receive keys without answering Skink's question.
+- test_a_crashed_page_loads_again_with_a_notice: a new pane restores the page.
+- test_http_sign_in_cancel_and_beforeunload: HTTP auth and leave-page dialogs.
 """
 
+import json
 import sys
 import threading
 import time
@@ -26,8 +33,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from marionette_driver.keys import Keys
 from marionette_driver.marionette import Marionette
 
+import e2e
 from test_ui_next import SCRIPTED_AGENT, UINext, executable, take_option
 
 
@@ -41,12 +50,16 @@ class UIPages(UINext):
               .map(r => r.querySelector("autocomplete-row-item")?.label || r.getAttribute("ac-label") || r.textContent.trim());
         """)
 
-    def click_page(self, m: Marionette, selector: str) -> None:
-        """A real click on something in the page on show."""
+    def click_page(self, m: Marionette, selector: str, frame: str | None = None) -> None:
+        """A real click on something in the page on show, or in its inline frame."""
         tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
         x, y = self.ui_in_pane(m, tab, """
-            const r = document.querySelector(arguments[0]).getBoundingClientRect();
-            return [r.x + r.width / 2, r.y + r.height / 2];""", selector)
+            const [selector, frame] = arguments;
+            const child = frame ? document.querySelector(frame) : null;
+            const outer = child?.getBoundingClientRect();
+            const r = (child?.contentDocument ?? document).querySelector(selector).getBoundingClientRect();
+            return [r.x + r.width / 2 + (outer ? outer.x + child.clientLeft : 0),
+                    r.y + r.height / 2 + (outer ? outer.y + child.clientTop : 0)];""", selector, frame)
         m.execute_script("""
             const {x, y} = window.skinkPaneHost.selected().getBoundingClientRect();
             for (const type of ["mousemove", "mousedown", "mouseup"])
@@ -59,7 +72,7 @@ class UIPages(UINext):
         m.execute_script("""
             const tip = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
             if (!tip.beginInputTransactionForTests(window)) throw new Error("no keyboard");
-            const codes = {ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9};
+            const codes = {ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9, ' ': 32};
             for (const key of arguments[0]) {
               const event = new KeyboardEvent("", {key, keyCode: codes[key] ?? key.toUpperCase().charCodeAt(0)});
               tip.keydown(event);
@@ -155,10 +168,125 @@ class UIPages(UINext):
     def on(self, m: Marionette, title: str) -> None:
         self.wait(lambda: m.execute_script("return window.skinkPaneHost?.selected()?.contentTitle") == title, f"the {title} page")
 
+    @unittest.skipIf(e2e.WINDOWS, "needs the Python scripted-agent launcher")
+    def test_page_keys_do_not_answer_a_pending_question(self):
+        url = self.serve(keys=b'''<!doctype html><title>keys</title><input id="top">
+            <iframe title="Inline" srcdoc="<input id='inside'>"></iframe>''') + "/keys"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT,
+                         files={"search.json": {"query": "fixture query"}})
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {url}")
+        self.on(m, "keys")
+        self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=item-stop]')"),
+                  "the page-opening turn to finish")
+        self.real_type(m, "[data-testid=composer-input]", "pages__web_search" + Keys.ENTER)
+        allow = "[data-testid=permission-allow]"
+        self.wait(lambda: m.execute_script("return document.querySelector(arguments[0])?.disabled === false",
+                                           script_args=[allow]), "the question and its enabled Allow button")
+        reply = self.data_root / "reply"
+        tab = m.execute_script("return String(window.skinkPaneHost.selected().browserId)")
+        self.wait(lambda: self.ui_in_pane(m, tab, """
+            return !!document.querySelector('iframe')?.contentDocument?.querySelector('#inside');
+        """), "the inline input to load")
+        for frame in (None, "iframe"):
+            with self.subTest(inline_frame=bool(frame)):
+                self.ui_in_pane(m, tab, """
+                    const d = arguments[0] ? document.querySelector(arguments[0]).contentDocument : document;
+                    const field = d.querySelector('input');
+                    field.onkeydown = event => field.dataset.lastKey = event.key;
+                """, frame)
+                self.click_page(m, "input", frame)
+                for key in ("Enter", " "):
+                    self.press(m, key)
+                    self.wait(lambda: self.ui_in_pane(m, tab, """
+                        const d = arguments[0] ? document.querySelector('iframe').contentDocument : document;
+                        return d.querySelector('input').dataset.lastKey;
+                    """, frame) == key, "the key to reach the intended page input")
+                    self.assertFalse(reply.exists(), "a page key did not answer the question")
+                    self.assertTrue(m.execute_script("return !!document.querySelector(arguments[0])", script_args=[allow]))
+        self.real_click(m, "[data-testid=permission-deny]")
+        self.wait(lambda: reply.is_file() and reply.read_text().endswith("\n"),
+                  "only the actual Deny button to answer the question")
+        self.assertEqual(json.loads(reply.read_text())["result"]["outcome"],
+                         {"outcome": "selected", "optionId": "deny"})
+
+    def test_a_crashed_page_loads_again_with_a_notice(self):
+        url = self.serve(recover=b"<!doctype html><title>Recovery page</title><p>Still here</p>") + "/recover"
+        m = self.run_app(ui_next=True, url=url)
+        self.on(m, "Recovery page")
+        remote = m.execute_script("""
+            const b = window.skinkPaneHost.selected();
+            const pid = b.browsingContext.currentWindowGlobal.osPid;
+            return b.isRemoteBrowser && pid > 0 && pid !== Services.appinfo.processID;
+        """)
+        self.assertTrue(remote, "the packaged page must be in a separate content process before the test can terminate it")
+        self.kill_page(m)
+        self.wait(lambda: "127.0.0.1 stopped working, so Skink reloaded it." in self.notices(m),
+                  "the visible reload notice")
+        self.on(m, "Recovery page")
+        self.assertEqual(m.execute_script("return window.skinkPaneHost.selected().currentURI.spec"), url)
+
+    def test_http_sign_in_cancel_and_beforeunload(self):
+        class Pages(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/auth":
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="fixture"')
+                    body = b"<!doctype html><title>Unauthorized</title>"
+                else:
+                    self.send_response(200)
+                    body = {
+                        "/": b'<!doctype html><title>Start</title><a href="/auth">Sign in</a> <a href="/leave">Leave test</a>',
+                        "/leave": b'''<!doctype html><title>Leave test</title><button onclick="window.onbeforeunload = e => {e.preventDefault(); e.returnValue = true}">Edit</button> <a href="/away">Leave</a>''',
+                        "/away": b"<!doctype html><title>Destination</title>",
+                    }.get(self.path, b"")
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.stand_in(Pages)
+        url = server.api.removesuffix("/v1")
+        m = self.run_app(ui_next=True, url=url + "/", extra_prefs={"dom.disable_beforeunload": False})
+
+        def answer(button):
+            self.wait(lambda: m.execute_script("""
+                const d = [...Services.wm.getEnumerator(null)]
+                  .map(w => w.document.getElementById('commonDialog')).find(d => d?._buttons);
+                const button = arguments[0];
+                if (!d?._buttons[button] || d._buttons[button].disabled) return false;
+                if (button === 'cancel') d.cancelDialog(); else d.acceptDialog();
+                return true;
+            """, script_args=[button]), f"the browser dialog to accept {button}")
+
+        self.on(m, "Start")
+        self.click_page(m, 'a[href="/auth"]')
+        answer("cancel")
+        self.on(m, "Unauthorized")
+        m.execute_script("window.skinkPaneHost.selected().goBack()")
+        self.on(m, "Start")
+        self.click_page(m, 'a[href="/leave"]')
+        self.on(m, "Leave test")
+        self.click_page(m, "button")  # trusted interaction gives beforeunload its user activation
+        self.click_page(m, 'a[href="/away"]')
+        answer("accept")
+        self.on(m, "Destination")
+
     def test_pages_server_auth(self):
-        """Each task gets its own page server token. Even with it, a web
-        origin cannot use the server, and the next task retires the token."""
-        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.check_pages_server_auth(several=False)
+
+    def test_pages_server_auth_several(self):
+        self.check_pages_server_auth(several=True)
+
+    def check_pages_server_auth(self, *, several):
+        agent = SCRIPTED_AGENT
+        if several:
+            agent = agent.replace('"agentCapabilities": {}}',
+                                  '"agentCapabilities": {}, "_meta": {"skink": {"severalTasks": True}}}')
+        m = self.run_app(ui_next=True, agent=agent, extra_prefs={"skink.tasks.several": several})
         self.wait_agent_ready(m)
         m.execute_script("""
             const {SkinkPagesServer} = ChromeUtils.importESModule("resource:///actors/SkinkPagesServer.sys.mjs");
@@ -172,8 +300,11 @@ class UIPages(UINext):
         """)
 
         def task(words, count):
-            self.run_item(m, words)
-            self.wait(lambda: m.execute_script("return window.testBindings.length") >= count, "the task's page server")
+            self.run_item(m, f"say {words}")
+            self.wait(lambda: m.execute_script("return window.testBindings.length") == count, "the task's page server")
+            self.wait(lambda: m.execute_script(
+                "return document.querySelector('[data-testid=turn-text]')?.innerText") == words,
+                "the task's answer")
             return m.execute_script("return window.testBindings.at(-1)")
 
         # Send Origin on the wire: the browser's fetch strips this header.
@@ -196,15 +327,62 @@ class UIPages(UINext):
         # Give the scripted agent two completed turns, not a pending approval
         # that would keep the second task in the queue.
         (self.data_root / "go").touch()
-        first = task("say First task", 1)
+        first = task("First task", 1)
         self.assertEqual(ping(*first), 200)
         self.assertEqual(ping(first[0]), 401)
         self.assertEqual(ping(first[0], "unknown"), 401)
         self.assertEqual(ping(first[0], first[1] + "-not-it"), 401)
         self.assertEqual(ping(*first, origin="https://example.org"), 403)
-        second = task("say Second task", 2)
+        second = task("Second task", 2)
         self.assertEqual(ping(*second), 200)
-        self.assertEqual(ping(*first), 401)
+        self.assertEqual(ping(*first), 200 if several else 401)
+        opened = lambda: m.execute_script(
+            "return document.querySelector('[data-testid=item-open][aria-current=true]')?.textContent")
+        if not several:
+            # A reply to the first task loads its session again.
+            self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+            self.wait(lambda: opened() == "say First task", "the first task to open again")
+            self.real_type(m, "[data-testid=composer-input]", "say Follow-up" + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return window.testBindings.length") == 3,
+                      "the reloaded task's page server")
+            reloaded = m.execute_script("return window.testBindings.at(-1)")
+            self.assertEqual(ping(*reloaded), 200)
+            self.assertEqual(ping(*first), 401)
+            self.assertEqual(ping(*second), 401)
+            return
+
+        # Open the completed task, then switch away with the search still on
+        # screen. Closing the pane must not revoke the key; deleting must.
+        self.assertEqual(self.rows(m)[0]["name"], "say First task")
+        self.complete_item(m)
+        self.wait(lambda: all(row["name"] != "say First task" for row in self.rows(m)),
+                  "the completed task to leave the list")
+        self.real_type(m, "[data-testid=add-input]", "say First task")
+        found = lambda: [row["name"] for row in m.execute_script(self.FOUND)]
+        self.wait(lambda: found() == ["say First task"], "the completed task in search")
+        self.real_click(m, "[data-testid=found] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say First task", "the completed task to open")
+        m.execute_script("""
+            const host = window.skinkPaneHost;
+            const close = host.closeTask;
+            window.closedTasks = [];
+            host.closeTask = function (task) {
+              window.closedTasks.push(task);
+              return close.call(this, task);
+            };
+        """)
+        self.real_click(m, "[data-testid=item] [data-testid=item-open]")
+        self.wait(lambda: opened() == "say Second task", "the other task to open")
+        items = json.loads((self.data_root / "items.json").read_text())
+        first_session = next(item["sessionId"] for item in items if item["text"] == "say First task")
+        self.wait(lambda: first_session in m.execute_script("return window.closedTasks"),
+                  "the completed task's pane to close")
+        self.assertEqual(found(), ["say First task"])
+        self.assertEqual(ping(*first), 200)
+        self.remove_item(m)
+        self.wait(lambda: not found(), "the deleted task to leave search")
+        self.assertEqual(ping(*first), 401, "the deleted task's page key")
+        self.assertEqual(ping(*second), 200, "the other task's page key")
 
     def test_a_form_offers_earlier_entries(self):
         url = self.serve(form=self.form_page)

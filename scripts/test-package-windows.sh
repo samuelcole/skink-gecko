@@ -47,8 +47,13 @@ if not before or before != after:
     sys.exit(f'SizeOfHeaders changed from {before} to {after}')
 PY
 # The same check run by packaging must reject the unchanged Firefox stub.
-if python3 scripts/windows-installer-icon.py branding/firefox.ico dist/installer/7zSD.Win32.sfx; then
+if python3 scripts/windows-installer-icon.py branding/firefox.ico dist/installer/7zSD.Win32.sfx 1.0+1; then
   echo 'Unbranded self-extractor passed the icon check' >&2
+  exit 1
+fi
+# The updater trusts the build number inside the signed installer, so the check must notice a wrong one.
+if python3 scripts/windows-installer-icon.py branding/firefox.ico "$1" 1.0+2; then
+  echo 'An installer with another build number passed the check' >&2
   exit 1
 fi
 echo 'ok   Windows packaging does not launch the app or agent'

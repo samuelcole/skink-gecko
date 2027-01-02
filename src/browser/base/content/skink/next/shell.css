@@ -29,6 +29,12 @@
   --quiet: #53615a;
   --ghost: #5e6b64;
   --needs-you: #a33808;
+  --loading: #125443;
+  --loading-sheen: #1f6a55;
+  --on-loading: #fdfefb;
+  --loading-track: #1d332b14;
+  --red: #c8105a;
+  --on-red: #ffffff;
   --line: #1d332b2b;
   --field-line: #77847c;
   --tick: #66756d;
@@ -50,6 +56,12 @@
     --quiet: #a3afa7;
     --ghost: #87948b;
     --needs-you: #f39a63;
+    --loading: #d2edb8;
+    --loading-sheen: #ecfbdc;
+    --on-loading: #18211d;
+    --loading-track: #e2e7df1a;
+    --red: #ff7fa6;
+    --on-red: #18211d;
     --line: #dfe8e02e;
     --field-line: #84958b;
     --tick: #7f8f86;
@@ -72,6 +84,12 @@
     --quiet: CanvasText;
     --ghost: CanvasText;
     --needs-you: CanvasText;
+    --loading: Canvas;
+    --loading-sheen: Canvas;
+    --on-loading: CanvasText;
+    --loading-track: Canvas;
+    --red: Canvas;
+    --on-red: CanvasText;
     --line: ButtonBorder;
     --field-line: ButtonBorder;
     --tick: ButtonText;
@@ -430,12 +448,13 @@
   z-index: 2;
   left: var(--open-left);
   width: var(--open-width);
-  bottom: calc(100% - var(--open-line));
+  /* The bar goes under that line too, so your words stay where they are. */
+  bottom: calc(100% - var(--open-line) - var(--room, 0px));
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  min-height: 104px;
-  padding: 18px 14px 12px 24px;
+  min-height: calc(104px + var(--room, 0px));
+  padding: 18px 14px calc(12px + var(--room, 0px)) 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line);
@@ -460,6 +479,207 @@
     outline: 2px solid Highlight;
     outline-offset: 1px;
   }
+}
+
+/* --- What's on its way: Skink's AI, its memory ------------------------- */
+
+/* How much taller a box is for the bar. Loading.tsx sets it to the bar's own
+   height, and it eases here, so all that makes room moves together. It goes
+   after the bar has faded. */
+@property --loading-room { syntax: "<length>"; inherits: true; initial-value: 0px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    transition: --loading-room var(--move) 0.4s;
+  }
+
+  :root[loading] {
+    transition-delay: 0s;
+  }
+}
+
+:is([data-testid="add"], [data-testid="composer"]):has(> .skink-loading) {
+  --room: var(--loading-room);
+}
+
+/* And a little more, so the AI's name has the same room above and below. */
+[data-testid="add"]:has(> .skink-loading) {
+  --room: calc(var(--loading-room) * 1.25);
+}
+
+:root:is([open], [pages]) [data-testid="add"]:not([data-over]):has(> .skink-loading) {
+  --room: var(--loading-room);
+}
+
+/* Across the bottom, against the inside of the box's edge: it belongs to the
+   box, so it's Skink speaking and not your words. Its ends follow the box's
+   corners (`--corner`), and it keeps inside the heavier edge of a box with
+   the keyboard. */
+.skink-loading {
+  --edge-line: 1px;
+  /* Where your words start. */
+  --inset: 24px;
+  position: absolute;
+  inset: auto var(--edge-line) var(--edge-line);
+  border-radius: 0 0 calc(var(--corner, 12px) - var(--edge-line)) calc(var(--corner, 12px) - var(--edge-line));
+  background: var(--loading-track);
+  color: var(--ink);
+  font: 500 12px / 16px var(--sans);
+  letter-spacing: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.4s, visibility 0s 0.4s;
+}
+
+/* The box makes room first. */
+.skink-loading[data-kind] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.25s 0.15s;
+}
+
+[data-testid="composer"] .skink-loading {
+  --inset: 14px;
+}
+
+:root[open]:not([beside]) [data-testid="composer"] .skink-loading {
+  --inset: 24px;
+}
+
+/* The one-line box over a page. */
+:root:is([open], [pages]) [data-testid="add"]:not([data-over]) .skink-loading {
+  --inset: 12px;
+}
+
+:root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading {
+  --inset: 68px;
+}
+
+:is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
+  --edge-line: 2px;
+}
+
+.skink-loading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding: 4px calc(14px - var(--edge-line)) 4px calc(var(--inset) - var(--edge-line));
+  border-radius: inherit;
+}
+
+.skink-loading-percent {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The fill, with the same words in its own color. Both end at the same place,
+   so the words can be read at any percent. */
+.skink-loading-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--loading);
+  color: var(--on-loading);
+  clip-path: inset(0 calc(100% - var(--done)) 0 0);
+  transition: clip-path 0.6s linear;
+}
+
+.skink-loading[data-drawn="failed"] {
+  background: var(--red);
+  color: var(--on-red);
+}
+
+.skink-pane-root .skink-loading button {
+  position: relative;
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 1;
+}
+
+/* More to press than the words. */
+.skink-loading button::before {
+  content: "";
+  position: absolute;
+  inset: -6px -10px;
+}
+
+.skink-pane-root .skink-loading button:focus-visible {
+  outline-color: currentColor;
+}
+
+/* The button ends the sentence. */
+.skink-loading-row[data-together] {
+  justify-content: flex-start;
+  gap: 0.3em;
+}
+
+/* A soft light, lighter than the fill and never against the words. */
+@media (prefers-reduced-motion: no-preference) {
+  .skink-loading[data-kind] .skink-loading-fill {
+    background: linear-gradient(90deg, transparent, var(--loading-sheen), transparent) no-repeat 0 0 / 45% 100%, var(--loading);
+    animation: skink-loading-sheen 3.6s ease-in-out infinite;
+  }
+}
+
+@keyframes skink-loading-sheen {
+  from { background-position: -90% 0, 0 0; }
+  to { background-position: 200% 0, 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skink-loading,
+  .skink-loading[data-kind],
+  .skink-loading-fill {
+    transition: none;
+  }
+}
+
+/* Plain words, and a line under them for how much is here. */
+@media (forced-colors: active) {
+  .skink-loading {
+    border-top: 1px solid CanvasText;
+  }
+
+  .skink-loading-fill {
+    background: none !important;
+    border-bottom: 4px solid Highlight;
+    color: transparent;
+    forced-color-adjust: none;
+  }
+
+  /* The box's edge is a real one here, and focus is a line outside it. */
+  :is([data-testid="add"], [data-testid="composer"]) .skink-loading,
+  :is([data-testid="add"], [data-testid="composer"]):has(textarea:focus-visible) .skink-loading {
+    --edge-line: 0px;
+  }
+}
+
+/* The local AI, on its way: where it will run, and an x to stop it. */
+.skink-model-coming {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.skink-pane-root .skink-model-coming button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+.skink-model-coming svg {
+  width: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
 }
 
 /* The words, and with nothing open the name of the AI under them. */
@@ -500,90 +720,109 @@
 
 .skink-answer-choice {
   display: block;
-  width: 100%;
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.skink-model .skink-answer-choice { width: 100%; }
+
+/* The corner participates in the list layout. The new-task drawer grows
+   from the fixed box's edge instead of moving the textarea or Go. */
+.skink-answer-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--move), visibility var(--move);
+}
+
+.skink-answer-choice[data-open] .skink-answer-reveal {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+.skink-answer-clip { min-height: 0; overflow: hidden; }
+
+.skink-box-foot .skink-answer-reveal {
+  position: absolute;
+  inset: calc(100% - 1px) 0 auto;
+  border-radius: 0 0 12px 12px;
+  background: var(--type);
+  box-shadow: inset 0 -1px var(--field-line), inset 1px 0 var(--field-line), inset -1px 0 var(--field-line);
 }
 
 .skink-answer-options {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 12px 4px 0;
-  border-top: 1px solid var(--line);
-  font: 14px / 20px var(--sans);
+  padding: 5px 5px 3px;
+  font: 13px / 18px var(--sans);
   color: var(--ink);
 }
 
-.skink-stops {
-  display: flex;
-  justify-content: space-between;
-  position: relative;
-}
+.skink-box-foot .skink-answer-options { padding-inline: 24px; }
+
+.skink-stops { display: flex; justify-content: space-between; }
 
 .skink-wedge {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 24px;
-  pointer-events: none;
+  position: relative;
+  --wedge-hit: 32px;
+  height: var(--wedge-hit);
+  margin-inline: 5px;
+  touch-action: none;
+  cursor: pointer;
 }
 
 .skink-wedge::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: calc((var(--wedge-hit) - 12px) / 2) 0;
   background: linear-gradient(to right, var(--tick) var(--position), var(--press) var(--position));
-  clip-path: polygon(0 92%, 100% 0, 100% 100%, 0 100%);
+  clip-path: polygon(0 86%, 100% 0, 100% 100%, 0 100%);
 }
 
 .skink-wedge[data-marked]::after {
   content: "";
   position: absolute;
-  left: var(--position);
+  inset: calc((var(--wedge-hit) - 20px) / 2) auto auto var(--position);
+  height: 20px;
   transform: translateX(-50%);
-  width: 8px;
-  height: 100%;
+  width: 7px;
   border-radius: 4px;
   background: var(--ink);
-  outline: 3px solid var(--type);
+  outline: 2px solid var(--type);
 }
 
-.skink-pane-root .skink-answer-options [data-stop] {
-  flex: 1;
-  min-width: 0;
-  padding: 32px 0 6px;
-  text-align: center;
-  color: var(--quiet);
+@media (forced-colors: active) {
+  .skink-wedge::before { forced-color-adjust: none; background: GrayText; }
+  .skink-wedge[data-marked]::after { forced-color-adjust: none; background: ButtonText; outline-color: Canvas; }
 }
 
-.skink-stops [data-stop]:first-of-type { text-align: left; }
-.skink-stops [data-stop]:last-of-type { text-align: right; }
+.skink-wedge:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.skink-pane-root .skink-answer-options [data-stop] { padding: 4px 0; color: var(--quiet); }
 .skink-pane-root .skink-answer-options [aria-pressed="true"] { font-weight: 600; color: var(--ink); }
-.skink-stop-example { display: block; font: 17px / 23px var(--serif); }
-.skink-answer-links { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 13px; }
-.skink-answer-links button:last-child { margin-inline-start: auto; }
-.skink-model .skink-answer-options { font-size: 13px; }
-.skink-model .skink-wedge { display: none; }
-.skink-pane-root .skink-model [data-stop] { padding-top: 0; }
-.skink-model .skink-stops { flex-wrap: wrap; gap: 8px; }
-.skink-pane-root .skink-model .skink-stops button { flex: none; }
+.skink-answer-links { display: flex; align-items: baseline; gap: 6px; }
+.skink-answer-links button { margin-inline-start: auto; flex: none; }
+
+@property --answer-space { syntax: "<length>"; inherits: false; initial-value: 0px; }
 
 @media (min-width: 900px) {
-  :root:has(.skink-box-foot .skink-answer-options) { --open-line: min(466px, 76vh); }
+  /* Ease the answer options separately. The rows make room for the download
+     on exactly the same frames as the box, including its wait before shrinking. */
+  :root .skink-list[data-home] .skink-rows { transition: --answer-space var(--move); }
+  :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) .skink-rows {
+    --answer-space: 116px;
+  }
 }
 
 @media (width < 900px) {
   .skink-pane-root .skink-answer-choice button { min-height: 44px; }
+  .skink-wedge { --wedge-hit: 44px; }
+  .skink-box-foot .skink-answer-reveal {
+    inset: auto 0 calc(100% - 1px);
+    border-radius: 12px 12px 0 0;
+    box-shadow: inset 0 1px var(--field-line), inset 1px 0 var(--field-line), inset -1px 0 var(--field-line);
+  }
+  :root .skink-list[data-home] { transition: margin-block-end var(--move); }
+  :root .skink-list[data-home]:has(.skink-answer-choice[data-open]) { margin-block-end: calc(284px + var(--loading-room) * 1.25); }
 }
-
-[data-testid="add"]:has(.skink-answer-options) {
-  max-height: 90vh;
-  overflow-y: auto;
-  align-items: start;
-}
-
-/* Use the room below Go as well as below the name. */
-.skink-box-foot .skink-answer-options { margin-inline-end: -76px; }
 
 [data-testid="add"] .skink-main {
   width: 64px;
@@ -636,12 +875,13 @@
    no room above it, so more words grow down over the page while you type them,
    and are one line again when you leave the box. */
 :root:is([open], [pages]) [data-testid="add"] {
+  --corner: 8px;
   left: var(--list-width);
   width: calc(100vw - var(--list-width) - var(--talk-width));
   top: 8px;
   bottom: auto;
-  min-height: 32px;
-  padding: 7px 8px 7px 12px;
+  min-height: calc(32px + var(--room, 0px));
+  padding: 7px 8px calc(7px + var(--room, 0px)) 12px;
   border-radius: 8px;
   background: var(--mat);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -668,7 +908,7 @@
   /* Larger text takes some of the 7px above and below it, so the box still
      ends above the page. */
   :root:is([open], [pages]) [data-testid="add"]:not([data-over]) {
-    padding-block: max(4px, 20px - 1em);
+    padding-block: max(4px, 20px - 1em) calc(max(4px, 20px - 1em) + var(--room, 0px));
 
     & .skink-address {
       top: max(4px, 20px - 1em);
@@ -684,10 +924,18 @@
   font-size: 12px;
 }
 
+/* The page makes room for a bar in the box above it. */
+@media (min-width: 900px) {
+  :root[pages]:not([open]) :is(stack#panes, box#identity-icon-box) {
+    margin-block-start: calc(var(--above-page) + var(--loading-room));
+  }
+}
+
 /* A new task over a page: its full size again, on top of the page. */
 :root:is([open], [pages]) [data-testid="add"][data-over] {
-  min-height: 104px;
-  padding: 18px 14px 12px 24px;
+  --corner: 12px;
+  min-height: calc(104px + var(--room, 0px));
+  padding: 18px 14px calc(12px + var(--room, 0px)) 24px;
   border-radius: 12px;
   background: var(--type);
   box-shadow: inset 0 0 0 1px var(--field-line), 0 10px 30px var(--shadow);
@@ -726,7 +974,7 @@
   pointer-events: none;
 }
 
-.skink-pane-root .skink-page-back {
+.skink-pane-root :is(.skink-page-back, .skink-page-reload) {
   position: absolute;
   z-index: 2;
   top: 0;
@@ -742,43 +990,79 @@
   color: var(--ink);
 }
 
-.skink-page-back:enabled:hover {
+.skink-pane-root .skink-page-reload { left: 32px; }
+
+:is(.skink-page-back, .skink-page-reload):enabled:hover {
   background-color: var(--press);
 }
 
-.skink-pane-root .skink-page-back:focus-visible {
+.skink-pane-root :is(.skink-page-back, .skink-page-reload):focus-visible {
   /* The 2px ring draws outside its offset, so its outer edge is 3px in. */
   outline-offset: -5px;
 }
 
 :root[pages] [data-testid="add"]:has(.skink-page-back) {
-  padding-inline-start: 36px;
+  padding-inline-start: 68px;
 
   & .skink-address {
-    left: 36px;
+    left: 68px;
   }
 }
 
+/* The browser's load, not Skink's turn or the model download below it. */
+.skink-page-loading {
+  position: absolute;
+  inset: auto 5px 1px;
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.skink-page-loading::after {
+  content: "";
+  display: block;
+  width: min(96px, 28%);
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tick);
+  margin-inline-start: 16%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skink-page-loading::after { animation: skink-page-load 1.8s ease-in-out infinite alternate; }
+}
+
+@keyframes skink-page-load {
+  from { margin-inline-start: 8%; }
+  to { margin-inline-start: 64%; }
+}
+
 @media (width < 900px) {
-  .skink-pane-root .skink-page-back {
+  .skink-pane-root :is(.skink-page-back, .skink-page-reload) {
     width: 44px;
     height: 44px;
   }
 
+  .skink-pane-root .skink-page-reload { left: 44px; }
+
   :root[pages] [data-testid="add"]:has(.skink-page-back) {
-    padding-inline-start: 54px;
+    padding-inline-start: 98px;
 
-    & .skink-page-back { top: 9px; left: 6px; }
-    & .skink-address { left: 54px; }
+    & :is(.skink-page-back, .skink-page-reload) { top: 9px; }
+    & .skink-page-back { left: 6px; }
+    & .skink-page-reload { left: 50px; }
+    & .skink-address { left: 98px; }
   }
 
-  [data-bar] :is(.skink-bar-site, .skink-bar-note) {
-    left: 56px;
-  }
-
-  .skink-pane-root [data-bar] .skink-bar-open {
-    left: 44px;
-  }
+  :root[pages] [data-testid="add"]:not([data-over]):has(.skink-page-back) .skink-loading { --inset: 98px; }
+  [data-bar] :is(.skink-bar-site, .skink-bar-note) { left: 56px; }
+  [data-bar]:has(.skink-page-reload) :is(.skink-bar-site, .skink-bar-note) { left: 96px; }
+  .skink-pane-root [data-bar] .skink-bar-open { left: 44px; }
+  .skink-pane-root [data-bar]:has(.skink-page-reload) .skink-bar-open { left: 88px; }
+  [data-bar] .skink-page-loading { right: var(--button); }
+  [data-bar="up"] .skink-page-loading { top: calc(var(--reply-top) - 4px); bottom: auto; }
 }
 
 :root[pages] [data-testid="add"]:not(:has(textarea:focus)) .skink-address {
@@ -1403,11 +1687,6 @@
   margin-block-start: 14px;
 }
 
-.skink-pane-root .skink-row-memory button {
-  color: var(--ink);
-  font-weight: 500;
-}
-
 /* --- Suggestions ------------------------------------------------------- */
 
 /* A task that hasn't happened yet: in the tasks' own columns, as faint as
@@ -1506,7 +1785,7 @@
   position: fixed;
   left: var(--open-left);
   width: var(--open-width);
-  top: calc(var(--open-line) + 12px);
+  top: calc(var(--open-line) + var(--loading-room) * 1.25 + 12px + var(--answer-space));
   bottom: 0;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -1715,9 +1994,7 @@
   font-weight: 600;
 }
 
-/* Always there, so a download's progress moves nothing. The memory line
-   used to live here too; it's its own row in the list now (below), under
-   your tasks and above the suggestions. */
+/* Always there, so a download's progress moves nothing. */
 .skink-model {
   flex: none;
   display: flex;
@@ -1788,8 +2065,22 @@
   list-style: none;
 }
 
+.skink-transcript {
+  --turn-gap: 26px;
+}
+
 .skink-transcript li[data-testid="turn"] {
-  margin-block-end: 26px;
+  margin-block-end: var(--turn-gap);
+}
+
+/* Give up the last turn's empty space before moving the end of the
+   transcript. If more is needed, scroll just enough to keep it visible. */
+.skink-conversation:not([data-bar]):has([data-testid="composer"] > .skink-loading) {
+  --reply-loading-room: var(--loading-room);
+}
+
+.skink-transcript li[data-testid="turn"]:last-child {
+  margin-block-end: max(0px, calc(var(--turn-gap) - var(--reply-loading-room, 0px)));
 }
 
 .skink-transcript li:nth-last-child(1 of [data-testid="turn"]) {
@@ -2261,9 +2552,12 @@
 /* Lighter than the mat, like every place to type, but softer than "What's
    next?": it's always beside the page. */
 [data-testid="composer"] {
+  --corner: 10px;
+  position: relative;
   flex: none;
   margin-inline-start: -6px;
-  border-radius: 10px;
+  padding-block-end: var(--room, 0px);
+  border-radius: var(--corner);
   background: var(--reply);
   box-shadow: inset 0 0 0 1px var(--field-line);
   color: var(--ink);
@@ -2390,9 +2684,12 @@
   margin-inline: 0;
 }
 
+:root[open]:not([beside]) .skink-transcript {
+  --turn-gap: 34px;
+}
+
 :root[open]:not([beside]) .skink-transcript li[data-testid="turn"] {
   max-width: 620px;
-  margin-block-end: 34px;
 }
 
 :root[open]:not([beside]) .skink-next {
@@ -2527,6 +2824,8 @@
   margin-inline-start: 8px;
   font: 12px / 18px var(--sans);
 }
+
+.skink-choice-exact { overflow-wrap: anywhere; }
 
 .skink-choice-place span {
   display: block;
@@ -3076,7 +3375,7 @@
     }
 
     & .skink-list {
-      margin-block: 0 124px;
+      margin-block: 0 calc(124px + var(--loading-room) * 1.25);
       /* The box is taller with larger text, and the last row still clears it. */
       padding-block-end: 48px;
       scroll-padding-block-end: 48px;
@@ -3089,8 +3388,8 @@
       right: var(--side);
       top: auto;
       bottom: 16px;
-      min-height: 62px;
-      padding: 16px 9px 16px 16px;
+      min-height: calc(62px + var(--room, 0px));
+      padding: 16px 9px calc(16px + var(--room, 0px)) 16px;
       border-radius: 12px;
       background: var(--type);
       box-shadow: inset 0 0 0 1px var(--field-line);
@@ -3121,6 +3420,21 @@
       min-height: 30px;
       margin-block-start: 8px;
       font-size: 13px;
+    }
+
+    & .skink-loading {
+      --inset: 16px;
+      font-size: 13px;
+    }
+
+    & .skink-loading-row {
+      min-height: 32px;
+    }
+
+    & .skink-pane-root .skink-model-coming button {
+      width: 44px;
+      height: 44px;
+      margin-block: -9px;
     }
 
     & .skink-rows > .skink-may-store {
@@ -3314,7 +3628,7 @@
 
     & [data-testid="composer"] {
       margin: 0;
-      border-radius: 12px;
+      --corner: 12px;
     }
 
     & [data-testid="composer"] .skink-field {
@@ -3553,6 +3867,7 @@
         min-height: 56px;
         /* The button's room: the site and the words beside it end before it. */
         --button: 60px;
+        --reply-top: max(46px, calc(12px + 21em / 17));
         transition: min-height var(--move), background var(--move), box-shadow var(--move);
       }
 
@@ -3563,11 +3878,8 @@
       & [data-testid="composer"] .skink-field {
         min-height: 23px;
         max-height: 115px;
-        /* The site's line is above it, and grows with the text: 27px. */
-        --reply-top: calc(6px + 21em / 17);
+        /* The reply starts below both 44px browser targets and the site. */
         margin: var(--reply-top) 12px 6px;
-        /* Beside Back until the site's line puts the reply below its 44px target. */
-        margin-inline-start: calc(12px + 44px * max(0, sign(44px - var(--reply-top))));
         /* Visible at once, so it can take the keyboard as it opens. */
         transition: max-height var(--move), margin var(--move), opacity var(--move);
       }

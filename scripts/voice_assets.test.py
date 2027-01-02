@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -150,7 +151,16 @@ class AppChecks(unittest.TestCase):
 
     def test_microphone_prompt_discloses_dictation(self):
         self.info["NSMicrophoneUsageDescription"] = "Only sites you allow can use the microphone."
+        mac.verify_voice(self.app, self.info, False)
         with self.assertRaisesRegex(VoiceError, "dictation"):
+            mac.verify_voice(self.app, self.info, True)
+
+    def test_an_ordinary_build_has_no_speech_files(self):
+        with self.assertRaisesRegex(VoiceError, "SKINK_VOICE=1"):
+            mac.verify_no_voice(self.app)
+        shutil.rmtree(self.voice)
+        mac.verify_no_voice(self.app)
+        with self.assertRaisesRegex(VoiceError, "missing bundled"):
             mac.verify_voice(self.app, self.info, False)
 
     def test_unexpected_or_missing_native_file(self):

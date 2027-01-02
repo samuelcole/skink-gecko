@@ -16,12 +16,16 @@
 // Unifying the two pane hosts, once the new UI's layout is settled, is a
 // follow-up, not required here.
 
-import { installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
+import { hasVideoPopOut, installFullScreen, paneTabs } from "chrome://browser/content/skink/fullscreen.mjs";
 import { createFind } from "chrome://browser/content/skink/next/find.mjs";
 import { createNotices } from "chrome://browser/content/skink/next/notices.mjs";
-import { installMenu, moveInHistory } from "chrome://browser/content/skink/next/menu.mjs";
+import { installMenu, moveInHistory, reloadPage } from "chrome://browser/content/skink/next/menu.mjs";
 
 const { SkinkAgent } = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
+const { startBrowserProtections } = ChromeUtils.importESModule(
+  "chrome://browser/content/skink/next/browser-protections.sys.mjs"
+);
+window.addEventListener("load", startBrowserProtections, { once: true });
 
 const panes = document.getElementById("panes");
 let shown = null;
@@ -156,6 +160,16 @@ function create({ openWindowInfo, name, remoteType, task = viewing, signIn = nul
   // A question belongs to the page that asked: it goes when the page does.
   b.skinkLeaving = {
     QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+    onStateChange(webProgress, request, flags) {
+      if (!webProgress.isTopLevel) return;
+      const { STATE_START, STATE_STOP } = Ci.nsIWebProgressListener;
+      if (!(flags & (STATE_START | STATE_STOP))) return;
+      b.skinkLoading = !(flags & STATE_STOP);
+      b.skinkLoadChange = (b.skinkLoadChange ?? 0) + 1;
+      if (b === shown) window.dispatchEvent(new Event("skink-page-load"));
+      b.skinkChat?.event("loading", { loading: b.skinkLoading });
+      if (!b.skinkLoading) b.skinkChat?.report();
+    },
     onLocationChange(webProgress, request, uri, flags) {
       if (webProgress.isTopLevel && !(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
         window.PopupNotifications.locationChange(b);
@@ -168,10 +182,15 @@ function create({ openWindowInfo, name, remoteType, task = viewing, signIn = nul
         cover(b);
         if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE)) showOncePainted(b);
       }
-      if (webProgress.isTopLevel && b === shown) tellAddress();
+      if (webProgress.isTopLevel) {
+        // An old Reload press doesn't apply after even a same-document move.
+        if (!b.skinkLoading) b.skinkLoadChange = (b.skinkLoadChange ?? 0) + 1;
+        if (b === shown) tellAddress();
+        b.skinkChat?.report();
+      }
     },
   };
-  b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION);
+  b.addProgressListener(b.skinkLeaving, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
   // A page from another site can be drawn before the change of address is known.
   b.addEventListener("WillChangeBrowserRemoteness", () => {
     if (b.skinkHeld?.covers) cover(b);
@@ -197,6 +216,15 @@ const { PopupNotifications } = ChromeUtils.importESModule("resource://gre/module
 // on TabSelect. Use the same visible page and events as permission prompts.
 const tabs = paneTabs(window, {
   panes, tabContainer, anchor: pageCorner, selected: () => asking() ?? noPage,
+  isShown: b => b === shown,
+  returnToVideo(b) {
+    const task = b.skinkTask;
+    // The task list owns what's open. Its ordinary selection brings the
+    // pane into view; make this particular page the one it will show.
+    if (task !== viewing && !host.showTaskForVideo?.(task)) return;
+    host.setAside(task, false);
+    show(b);
+  },
 });
 window.PopupNotifications = new PopupNotifications(
   tabs,
@@ -336,8 +364,8 @@ function render(pageButton = false) {
     if (on || b.skinkTask === viewing) b.skinkIdleSince = null;
     else b.skinkIdleSince ??= Date.now();
     b.style.visibility = on ? "visible" : "hidden";
-    // Gecko throttles and stops painting a pane that isn't showing, as for a background tab.
-    b.docShellIsActive = on;
+    // Don't paint background panes here, but keep a popped-out video's source active.
+    b.docShellIsActive = on || hasVideoPopOut(b);
     b.renderLayers = on;
   }
   const root = document.documentElement;
@@ -441,23 +469,6 @@ const host = {
   createPane(chat) {
     const b = create({ task: chat.task });
     b.skinkChat = chat;
-    const progress = {
-      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
-      onStateChange(webProgress, request, flags) {
-        if (!webProgress.isTopLevel) return;
-        const listener = Ci.nsIWebProgressListener;
-        if (flags & listener.STATE_START) b.skinkChat?.event("loading", { loading: true });
-        if (flags & listener.STATE_STOP) {
-          b.skinkChat?.event("loading", { loading: false });
-          b.skinkChat?.report();
-        }
-      },
-      onLocationChange(webProgress) {
-        if (webProgress.isTopLevel) b.skinkChat?.report();
-      },
-    };
-    b.skinkProgress = progress;
-    b.addProgressListener(progress, Ci.nsIWebProgress.NOTIFY_LOCATION | Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
     b.addEventListener("pagetitlechanged", () => b.skinkChat?.report());
     return b;
   },
@@ -469,6 +480,29 @@ const host = {
   find: id => [...panes.children].find(b => String(b.browserId) === String(id)),
   canGoBack: () => !!shown && !shown.skinkCovered && shown.canGoBackIgnoringUserInteraction,
   goBack: () => navigateHistory(false),
+  pageAction() {
+    if (!shown || signInOf(shown) || panes.hidden) return null;
+    const action = shown.skinkLoading ? "stop" : (!isBlank(shown) && !shown.skinkCovered) ? "reload" : null;
+    return action && `${action}:${shown.browserId}:${shown.skinkLoadChange ?? 0}`;
+  },
+  stopPageLoad(name) {
+    const task = now(name);
+    const page = front.get(task);
+    if (page?.skinkLoading && !signInOf(page)) page.stop();
+  },
+  runPageAction(expected, name, stopTurn) {
+    if (!expected || viewing !== now(name) || expected !== host.pageAction()) return;
+    const page = shown;
+    if (page.skinkLoading) {
+      stopTurn?.();
+      host.stopPageLoad(name);
+      return;
+    }
+    // Count as the person's own navigation, before an old turn could use it.
+    SkinkAgent.userInput(page, "reload");
+    stopTurn?.();
+    reloadPage(page);
+  },
   selected: () => shown,
   signingIn: () => !!signInOf(shown),
   hasPage: task => front.has(task),

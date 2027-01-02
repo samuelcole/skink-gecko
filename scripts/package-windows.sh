@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^Version=//p' dist/skink/application.ini | head -1 | tr -d '\r')
 [[ $version =~ ^[0-9][0-9.]*$ ]] || { echo "Unexpected app version '$version'" >&2; exit 1; }
 build=${SKINK_BUILD_NUMBER:-$(git rev-list --count HEAD)}
-[[ $build =~ ^[0-9]+$ ]]
+[[ $build =~ ^[1-9][0-9]*$ ]]
 test -f dist/skink/bin/skink-agent.exe
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -36,9 +36,9 @@ python3 scripts/check-dlls.py "$root/app/core/bin"
 out="dist/skink-$version+$build-setup.exe"
 # Brand the standalone stub, not the already bundled or signed installer.
 icon=branding/firefox.ico
-python3 scripts/windows-installer-icon.py "$icon" dist/installer/7zSD.Win32.sfx --output "$root/skink.sfx"
+python3 scripts/windows-installer-icon.py "$icon" dist/installer/7zSD.Win32.sfx "$version+$build" --output "$root/skink.sfx"
 cat "$root/skink.sfx" branding/installer.tag "$root/app.7z" > "$out"
-python3 scripts/windows-installer-icon.py "$icon" "$out"
+python3 scripts/windows-installer-icon.py "$icon" "$out" "$version+$build"
 if [ -n "${SKINK_WINDOWS_CHECK_DIR:-}" ]; then
   test ! -e "$SKINK_WINDOWS_CHECK_DIR"
   mv "$root/app/core" "$SKINK_WINDOWS_CHECK_DIR"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowMicrophone, microphonePreference, openParakeet, recoveringRecognizer } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
+import { allowMicrophone, localDictation, microphonePreference, openParakeet, recoveringRecognizer } from "../src/browser/base/content/skink/next/parakeet.sys.mjs";
 
 function fake(replies) {
   const writes = [];
@@ -12,6 +12,30 @@ function fake(replies) {
   };
   return { proc, writes, kills: () => kills };
 }
+
+test("there is no dictation without both the switch and the speech files", async () => {
+  const before = { Services: globalThis.Services, IOUtils: globalThis.IOUtils, PathUtils: globalThis.PathUtils, Ci: globalThis.Ci };
+  let on, files;
+  Object.assign(globalThis, {
+    Ci: {},
+    PathUtils: { join: (...parts) => parts.join("/") },
+    IOUtils: { exists: async () => files },
+    Services: {
+      appinfo: { OS: "Darwin" },
+      dirsvc: { get: () => ({ path: "/app" }) },
+      prefs: { getBoolPref: (name, fallback) => (name === "skink.voice.enabled" ? on ?? fallback : fallback) },
+    },
+  });
+  try {
+    for ([on, files] of [[undefined, true], [false, true], [true, false], [undefined, false]]) {
+      assert.equal(await localDictation(), null, `switch ${on}, files ${files}`);
+    }
+    [on, files] = [true, true];
+    assert.ok(await localDictation());
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
 
 test("Parakeet warms once and sends count plus float PCM through the existing pipe", async () => {
   const f = fake(["rea", "dy\n", "\n", "test phrase\n"]);

@@ -143,8 +143,10 @@ export async function recoveringRecognizer(signal, open) {
   };
 }
 
+/** Null unless voice is switched on and this app has the speech files. Without
+ * it the window has no microphone and no choice of one. */
 export async function localDictation() {
-  if (Services.appinfo.OS !== "Darwin" || !await IOUtils.exists(PathUtils.join(parakeetDir(), "recognize"))) return null;
+  if (Services.appinfo.OS !== "Darwin" || !Services.prefs.getBoolPref("skink.voice.enabled", false) || !await IOUtils.exists(PathUtils.join(parakeetDir(), "recognize"))) return null;
   const service = () => Cc["@mozilla.org/ospermissionrequest;1"].getService(Ci.nsIOSPermissionRequest);
   const fake = () => Services.prefs.getBoolPref("media.navigator.streams.fake", false);
   return {

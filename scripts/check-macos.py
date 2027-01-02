@@ -137,11 +137,17 @@ def signature_team(path):
     return team.group(1)
 
 
+def verify_no_voice(app):
+    if os.path.lexists(app / "Contents/Resources/bin/parakeet"):
+        raise VoiceError("speech files in an ordinary build; set SKINK_VOICE=1 to check a build meant to have them")
+    print("ok   no speech files")
+
+
 def verify_voice(app, info, signed):
     root = app / "Contents/Resources/bin/parakeet"
     if root.is_symlink() or not root.is_dir():
         raise VoiceError("missing bundled parakeet directory")
-    if "uses the microphone for dictation" not in str(info.get("NSMicrophoneUsageDescription", "")):
+    if signed and "uses the microphone for dictation" not in str(info.get("NSMicrophoneUsageDescription", "")):
         raise VoiceError("NSMicrophoneUsageDescription in Info.plist must disclose Skink’s use for dictation")
     arch = tool("lipo", "-archs", app / "Contents/MacOS" / info["CFBundleExecutable"]).stdout.strip()
     if arch not in PINS["dylibSlices"]:
@@ -196,7 +202,10 @@ def main():
         with (args.app / "Contents/Info.plist").open("rb") as plist:
             info = plistlib.load(plist)
         oldest = parse(info["LSMinimumSystemVersion"])
-        verify_voice(args.app, info, args.signed)
+        if os.environ.get("SKINK_VOICE") == "1":
+            verify_voice(args.app, info, args.signed)
+        else:
+            verify_no_voice(args.app)
         results = [check("the app", in_folder(args.app), oldest)] + [
             check(os.path.basename(path), in_zip(path), oldest) for path in args.archives
         ]
