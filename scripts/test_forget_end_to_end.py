@@ -17,10 +17,11 @@ in a new task. Three runs:
 
 Each run makes these checks, and reports each by itself:
 
+- asked: the question went to the AI once;
 - sent: the word is in no request the AI got after the Forget, up to the end
   of the run. A Forget that is typed is itself sent to the AI, and memory asks
-  the AI what it's about: only those requests may have the word, and only
-  until memory has made its mark;
+  the AI what it's about: only those requests may have the word, one of each
+  kind, and only until memory has made its mark;
 - live: it's in nothing the new task shows;
 - reopened: nor once another task has been opened and this one again;
 - restarted: nor once Skink has been quit and started again;
@@ -122,24 +123,44 @@ def carries(request: dict) -> bool:
     return has(request["path"]) or has(unquote(request["path"])) or has(request["body"])
 
 
-def own(request: dict, typed: str) -> bool:
-    """Whether it's one of a typed Forget's own requests: the message itself,
-    or memory asking the AI whether to keep it, or what it's about."""
+def own(request: dict, typed: str):
+    """Which of a typed Forget's own requests it is, exactly as each is made,
+    or None: the message itself, memory asking the AI whether to keep it,
+    what it's about, or who it names."""
     if request["path"] != "/v1/chat/completions":
-        return False
+        return None
     if request["body"] == typed:
-        return True
+        return "the message"
     try:
         messages = json.loads(request["body"])["messages"]
         first, last = messages[0]["content"], messages[-1]["content"]
     except (ValueError, LookupError, TypeError):
-        return False
-    if not isinstance(first, str) or not isinstance(last, str):
-        return False
-    if "You decide whether a message a person typed" in first:
-        return FORGET in last and SAID not in last and ALSO_SAID not in last
-    return any(last.startswith(new) and rest in last and last.split(rest, 1)[0].removeprefix(new).strip() == FACTS[FORGET]
-               for new, rest in (("NEW: ", "\nEARLIER:\n"), ("REQUEST: ", "\nNOTES:\n")))
+        return None
+    if not isinstance(first, str) or not isinstance(last, str) or len(messages) != 2:
+        return None
+    if first.startswith("You decide whether a message a person typed") and last == "Message:\n" + FORGET:
+        return "whether to keep it"
+    if first.startswith("You get a NEW note") and last.startswith(f"NEW: {FACTS[FORGET]}\nEARLIER:\n"):
+        return "what it's about"
+    if last.startswith(f"REQUEST: {FACTS[FORGET]}\nNOTES:\n"):
+        return "who it names"
+    return None
+
+
+def unwanted(requests: list, cut: int, marked: int, typed: str) -> list:
+    """The requests with the word in them that the AI shouldn't have got, by
+    number. From the Forget on, that's all of them but a typed Forget's own:
+    one of each kind, and none once memory has made its mark. So one that is
+    sent again, then or later, counts."""
+    found, had = [], set()
+    for n, request in enumerate(requests):
+        if n < cut or not carries(request):
+            continue
+        kind = own(request, typed)
+        if n >= marked or kind is None or kind in had:
+            found.append(n)
+        had.add(kind)
+    return found
 
 
 def ai(messages):
@@ -192,9 +213,11 @@ class ForgetEndToEnd(UINext):
     def save(self) -> None:
         """What the AI was sent, without the key it came with, and how each check went."""
         cut, marked = (getattr(self, name, len(self.server.requests)) for name in ("cut", "marked"))
+        typed = getattr(self, "typed", None)
+        wrong = unwanted(self.server.requests, cut, marked, typed)
         requests = [{"n": n, "when": "before the Forget" if n < cut else "during the Forget" if n < marked else "after the Forget",
-                     "has the word": carries(r), "the Forget's own": n >= cut and own(r, getattr(self, "typed", None)),
-                     "path": r["path"], "body": r["body"]}
+                     "has the word": carries(r), "the Forget's own": own(r, typed) if n >= cut else None,
+                     "shouldn't have been sent": n in wrong, "path": r["path"], "body": r["body"]}
                     for n, r in enumerate(self.server.requests)]
         (self.output / f"{self._testMethodName}-requests.json").write_text(json.dumps(requests, indent=1))
         (self.output / f"{self._testMethodName}-checks.json").write_text(
@@ -223,10 +246,9 @@ class ForgetEndToEnd(UINext):
         except (OSError, ValueError):  # not yet, or being written
             return None
 
-    def fact(self) -> dict:
-        """Memory's own record of the fact with the word, all of it."""
-        (record,) = [r for r in self.records() if r["content"] == FACTS[SAID]]
-        return record
+    def fact(self) -> list:
+        """Memory's own records of the fact with the word, whole: there should be one."""
+        return [r for r in self.records() or [] if r["content"] == FACTS[SAID]]
 
     def stored(self) -> list:
         """Each fact with either word in it that the real service has, not what it wrote down of a request to forget."""
@@ -254,11 +276,7 @@ class ForgetEndToEnd(UINext):
         self.settled(lambda: len(self.server.requests), "the AI to be asked nothing more", timeout=60, still=30)
 
     def sent(self) -> list:
-        """The requests with the word in them that the AI shouldn't have got,
-        by number. From the Forget on, that's all of them but a typed
-        Forget's own, and those too once memory has made its mark."""
-        return [n for n, r in enumerate(self.server.requests)
-                if n >= self.cut and carries(r) and (n >= self.marked or not own(r, self.typed))]
+        return unwanted(self.server.requests, self.cut, self.marked, self.typed)
 
     # What the window shows.
 
@@ -318,7 +336,7 @@ class ForgetEndToEnd(UINext):
         self.assertIn(ALSO_SAID, self.ask_online(m, server, ALSO_SAID))
         self.wait_saved(KEPT, ALSO_KEPT)
         self.quiet(m)
-        was = self.fact()
+        (was,) = self.fact()  # before the Forget: without it there's nothing to test
         self.typed = None
         if forget == "typed":
             self.cut = len(server.requests)  # from here on, only the Forget's own requests may have the word
@@ -340,7 +358,7 @@ class ForgetEndToEnd(UINext):
         self.quiet(m)
         stored, now = self.stored(), self.fact()
         # The agent's own record of the new task, which opening it again is read from.
-        (record,) = [kept.splitlines() for path in (self.data_root / "service/native/tasks").glob("*.jsonl") if QUESTION in (kept := path.read_text())]
+        records = [kept.splitlines() for path in (self.data_root / "service/native/tasks").glob("*.jsonl") if QUESTION in (kept := path.read_text())]
         live = self.shown(m, "live")
         self.open_other_then_this(m)
         reopened = self.shown(m, "reopened")
@@ -358,7 +376,8 @@ class ForgetEndToEnd(UINext):
         sent = self.sent()
         with_question = [has_other(server.requests[n]["body"]) for n in asked]
 
-        self.assertEqual(len(asked), 1, "the question went to the AI once")
+        with self.check("asked: the question went to the AI once, and the agent kept one record of its task"):
+            self.assertEqual((len(asked), len(records)), (1, 1))
         on_show = lambda seen: {part: has(seen[part]) for part in ("pane", "row")}
         if not forget:
             with self.check("control, sent: the word reaches the AI with the question"):
@@ -368,7 +387,7 @@ class ForgetEndToEnd(UINext):
                     self.assertIn(KNOWN, seen["words"])
                     self.assertEqual(on_show(seen), {"pane": True, "row": False})
             with self.check("control, record: the agent's own record of the new task has the word"):
-                self.assertTrue(has(record))
+                self.assertTrue(records and all(map(has, records)))
             with self.check("control, stored: memory has both facts, not forgotten"):
                 self.assertEqual(stored, sorted([KEPT, ALSO_KEPT], key=json.dumps))
             with self.check("control, recalled: what was said in another task came with the question too"):
@@ -383,11 +402,11 @@ class ForgetEndToEnd(UINext):
                 self.assertEqual(on_show(seen), {"pane": False, "row": False})
                 self.assertIn(UNKNOWN, seen["words"])
         with self.check("record: the word isn't in the agent's own record of the new task"):
-            self.assertFalse(has(record))
+            self.assertFalse(has(records))
         with self.check("stored: memory still has the fact, marked as forgotten"):
             self.assertEqual(stored, sorted([{**KEPT, "forgotten": True}, ALSO_KEPT], key=json.dumps))
-            self.assertEqual(now["id"], was["id"], "the same memory, not a new one with its words")
-            self.assertEqual({key: now["metadata"].get(key) for key in was["metadata"]}, was["metadata"], "what it had before")
+            self.assertEqual([r["id"] for r in now], [was["id"]], "the same memory, once, not a new one with its words")
+            self.assertEqual({key: now[0]["metadata"].get(key) for key in was["metadata"]}, was["metadata"], "what it had before")
         with self.check("recalled: what wasn't forgotten came with the question"):
             self.assertEqual(with_question, [True], "memory brought nothing up, so the word's absence says nothing")
             for seen in (live, reopened, restarted):
