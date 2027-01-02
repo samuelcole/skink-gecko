@@ -1,19 +1,12 @@
 diff --git a/taskcluster/config.yml b/taskcluster/config.yml
+index f9952a0956..97916fc4c6 100644
 --- a/taskcluster/config.yml
 +++ b/taskcluster/config.yml
-@@ -998,2 +998,7 @@ mac-signing:
+@@ -998,2 +998,3 @@ mac-signing:
                        - "/Contents/MacOS/*.dylib"
 +                      - "/Contents/Resources/bin/skink-agent"
-+                      - "/Contents/Resources/bin/parakeet/libonnxruntime.dylib"
-+                      - "/Contents/Resources/bin/parakeet/libsherpa-onnx-c-api.dylib"
-+                      - "/Contents/Resources/bin/parakeet/recognize"
-+                      - "/Contents/Resources/bin/parakeet/meeting-audio"
                        - "/Contents/Resources/gmp-clearkey/*/*.dylib"
-@@ -1060,2 +1065,7 @@ mac-signing:
+@@ -1060,2 +1061,3 @@ mac-signing:
                        - "/Contents/MacOS/*.dylib"
 +                      - "/Contents/Resources/bin/skink-agent"
-+                      - "/Contents/Resources/bin/parakeet/libonnxruntime.dylib"
-+                      - "/Contents/Resources/bin/parakeet/libsherpa-onnx-c-api.dylib"
-+                      - "/Contents/Resources/bin/parakeet/recognize"
-+                      - "/Contents/Resources/bin/parakeet/meeting-audio"
                        - "/Contents/Resources/gmp-clearkey/*/*.dylib"

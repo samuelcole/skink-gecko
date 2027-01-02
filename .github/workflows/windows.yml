@@ -537,6 +537,11 @@ jobs:
         shell: pwsh
         run: scripts/check-windows-profile-chooser.ps1
 
+      - name: Check that Skink can update itself
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: scripts/check-windows-update.ps1
+
       - name: Update, then remove
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh

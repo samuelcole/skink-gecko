@@ -91,7 +91,7 @@ diff --git a/browser/base/content/nonbrowser-mac.js b/browser/base/content/nonbr
 diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/components/BrowserContentHandler.sys.mjs
 --- a/browser/components/BrowserContentHandler.sys.mjs
 +++ b/browser/components/BrowserContentHandler.sys.mjs
-@@ -409,6 +409,47 @@
+@@ -409,6 +409,53 @@
    });
  }
 
@@ -113,6 +113,12 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
 +    win.focus();
 +    return win;
 +  }
++  // Normandy waits for tabbed session restore. Skink has no tabbed session,
++  // so start Nimbus now to remove enrollments left by earlier builds.
++  const { ExperimentAPI } = ChromeUtils.importESModule(
++    "resource://nimbus/ExperimentAPI.sys.mjs"
++  );
++  ExperimentAPI.init().catch(console.error);
 +  // openWindow treats an empty argument list differently from one null argument.
 +  let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
 +  args.appendElement(null);
@@ -139,7 +145,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
  function openPreferences(cmdLine) {
    openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:preferences");
  }
-@@ -580,6 +621,21 @@
+@@ -580,6 +627,21 @@
        }
      } catch (e) {
        console.error(e);
@@ -161,7 +167,7 @@ diff --git a/browser/components/BrowserContentHandler.sys.mjs b/browser/componen
      }
 
      var chromeParam = cmdLine.handleFlagWithParam("chrome", false);
-@@ -1803,6 +1859,32 @@
+@@ -1803,6 +1865,32 @@
        }
      }
 
@@ -612,3 +618,163 @@ index b3ceb31..d259799 100644
      def moz_gpu_process_bundle_id(app_displayname, gpu_process_name, distribution_id):
          if not app_displayname:
              return
+diff --git a/toolkit/components/nimbus/ExperimentAPI.sys.mjs b/toolkit/components/nimbus/ExperimentAPI.sys.mjs
+--- a/toolkit/components/nimbus/ExperimentAPI.sys.mjs
++++ b/toolkit/components/nimbus/ExperimentAPI.sys.mjs
+@@ -514,3 +514,6 @@
+   get labsEnabled() {
+-    return Services.policies.isAllowed("FirefoxLabs");
++    return (
++      Services.prefs.getBoolPref("skink.nimbus.labs.enabled", true) &&
++      Services.policies.isAllowed("FirefoxLabs")
++    );
+   }
+diff --git a/toolkit/components/pictureinpicture/PictureInPicture.sys.mjs b/toolkit/components/pictureinpicture/PictureInPicture.sys.mjs
+--- a/toolkit/components/pictureinpicture/PictureInPicture.sys.mjs
++++ b/toolkit/components/pictureinpicture/PictureInPicture.sys.mjs
+@@ -472,10 +472,8 @@
+       this.originatingWinWeakMap.delete(parentWin, 0);
+       this.setOriginatingWindowActive(parentWin.browsingContext, false);
+
+-      let gBrowser = browser.getTabBrowser();
+-      if (gBrowser) {
+-        gBrowser.tabContainer.removeEventListener("TabSelect", this);
+-      }
++      // The originating pane may already have been removed.
++      parentWin.gBrowser?.tabContainer.removeEventListener("TabSelect", this);
+       parentWin.removeEventListener("sizemodechange", this);
+       parentWin.removeEventListener("occlusionstatechange", this);
+     } else {
+@@ -562,6 +560,9 @@
+     // PiP player windows associated with them.
+     for (let win of Services.wm.getEnumerator(WINDOW_TYPE)) {
+       let browser = this.weakWinToBrowser.get(win);
++      if (!browser) {
++        continue;
++      }
+       let gBrowser = browser.getTabBrowser();
+       if (gBrowser?.selectedBrowser == browser) {
+         // If there are any background stopwatches running for this window, finish
+@@ -615,13 +616,13 @@
+
+   async focusTabAndClosePip(window, pipActor) {
+     let browser = this.weakWinToBrowser.get(window);
+-    if (!browser) {
++    let gBrowser = browser?.getTabBrowser();
++    let tab = gBrowser?.getTabForBrowser(browser);
++    if (!tab) {
++      await this.closeSinglePipWindow({ reason: "Unpip", actorRef: pipActor });
+       return;
+     }
+
+-    let gBrowser = browser.getTabBrowser();
+-    let tab = gBrowser.getTabForBrowser(browser);
+-
+     // "Back to tab" is a deliberate request to return to the originating tab.
+     // On macOS the player is a non-activating window (bug 1688932): a plain
+     // window focus marks the originating window active but does not order it in
+@@ -636,7 +637,11 @@
+     // focus the tab's window
+     tab.documentGlobal.focus();
+
+-    gBrowser.selectedTab = tab;
++    if (gBrowser.selectPictureInPictureTab) {
++      gBrowser.selectPictureInPictureTab(tab);
++    } else {
++      gBrowser.selectedTab = tab;
++    }
+     await this.closeSinglePipWindow({ reason: "Unpip", actorRef: pipActor });
+   },
+
+@@ -779,6 +784,9 @@
+       this.getEligiblePipVideoCount(browser);
+
+     let pipToggle = win.document.getElementById("picture-in-picture-button");
++    if (!pipToggle) {
++      return;
++    }
+     if (
+       totalPipCount === 1 ||
+       (totalPipDisabled > 0 && lazy.RESPECT_PIP_DISABLED)
+@@ -910,6 +918,9 @@
+    */
+   setUrlbarPipIconActive(win) {
+     let pipToggle = win.document.getElementById("picture-in-picture-button");
++    if (!pipToggle) {
++      return;
++    }
+     pipToggle.toggleAttribute("pipactive", true);
+
+     this.updateUrlbarHoverText(
+@@ -930,6 +941,9 @@
+       return;
+     }
+     let pipToggle = win.document.getElementById("picture-in-picture-button");
++    if (!pipToggle) {
++      return;
++    }
+     pipToggle.toggleAttribute("pipactive", false);
+
+     this.updateUrlbarHoverText(
+@@ -1130,6 +1144,24 @@
+
+     if (isApiRequest) {
+       await this.closeApiPipWindowIfOpen();
++    }
++
++    let browser = wgp.browsingContext.top.embedderElement;
++    let parentWin = browser?.documentGlobal;
++    if (!wgp.isCurrentGlobal || !browser?.getTabBrowser()) {
++      return;
++    }
++
++    let win = await this.openPipWindow(parentWin, videoData);
++    let tab = browser.getTabBrowser()?.getTabForBrowser(browser);
++    if (!wgp.isCurrentGlobal || !tab) {
++      // The page can close while the player is loading. Its normal unload
++      // handler isn't installed until setupPlayer below.
++      Glean.pictureinpicture.windowOpenDuration.stopAndAccumulate(
++        win._openDurationTimerId
++      );
++      await this.closePipWindow(win);
++      return;
+     }
+
+     this.currentPlayerCount += 1;
+@@ -1141,15 +1173,10 @@
+       this.maxConcurrentPlayerCount
+     );
+
+-    let browser = wgp.browsingContext.top.embedderElement;
+-    let parentWin = browser.documentGlobal;
+-
+-    let win = await this.openPipWindow(parentWin, videoData);
+     win.setIsPlayingState(videoData.playing);
+     win.setIsMutedState(videoData.isMuted);
+
+     // set attribute which shows pip icon in tab
+-    let tab = parentWin.gBrowser.getTabForBrowser(browser);
+     tab.setAttribute("pictureinpicture", true);
+
+     this.setUrlbarPipIconActive(parentWin);
+@@ -1177,6 +1204,9 @@
+       browser.docShellIsActive = true;
+       this.weakAutoPipBrowserToParent.set(browser, actorRef);
+     }
++    if (browser.getTabBrowser()?.shouldActivateDocShell(browser)) {
++      browser.docShellIsActive = true;
++    }
+
+     if (isApiRequest) {
+       this.setApiWindow(win);
+@@ -1727,6 +1757,10 @@
+       "context_MovePictureInPictureToggle"
+     );
+
++    if (!popup || !contextMoveToggle) {
++      return;
++    }
++
+     // Set directional string for toggle position
+     let position = Services.prefs.getStringPref(
+       TOGGLE_POSITION_PREF,
