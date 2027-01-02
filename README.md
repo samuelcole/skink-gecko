@@ -594,9 +594,20 @@ The browser counts synchronous JavaScript steps and checks elapsed time in the p
 - Firefox's own menus can still open a normal Firefox window.
 - Builds for Apple silicon Macs, x86-64 Linux and x86-64 Windows 11. The Linux build was tested on Ubuntu 24.04 emulated on an Apple silicon Mac, not on a native PC; there the local model is too slow to answer within the agent's two-minute limit, so local chat on Linux is untested. The Windows build was tested on GitHub's hosted x86-64 Windows Server runners, not on a Windows 11 PC. On their two cores the local model reads about 15 tokens a second, so a longer question or one that recalls a memory can pass that two-minute limit; there, installing memory and saving to it are tested, and answering from it isn't.
 
-### Optional local dictation on macOS
+### Dictation in the new window (hidden)
 
-For a local GGUF chat, set SKINK_PARAKEET_MODEL to the Parakeet TDT 110M int8 directory (encoder, decoder and joiner .int8.onnx files plus tokens.txt), SHERPA_ONNX_INCLUDE to the directory containing sherpa-onnx/c-api/c-api.h, and SHERPA_ONNX_LIB to the directory containing libsherpa-onnx-c-api.dylib and libonnxruntime.dylib before running scripts/build.sh. These inputs must be installed locally. Without them the normal build omits dictation.
+Dictation isn't finished, so nobody sees it: an ordinary build has no microphone button, no microphone choice in Settings and no speech files. It needs both of these, on a Mac:
+
+- a build made with `SKINK_VOICE=1`, which adds the English Parakeet model and its runtime
+- `skink.voice.enabled` set to `true` in the profile before Skink starts
+
+Speech is then recognized on the Mac, and nothing is recorded. The words go into the writing box, and to the task's AI only when they're sent.
+
+Before building with `SKINK_VOICE=1`, place the two archives named in [`scripts/voice/pins.json`](scripts/voice/pins.json) under `~/Code/skink-gecko-builds/voice-assets/` (or set `SKINK_VOICE_CACHE`): Parakeet in `model/`, and the sherpa-onnx 1.13.8 macOS universal2 shared no-TTS archive in `runtime-1.13.8/`. Keep their upstream filenames and don't unpack them. The build checks both, downloads nothing, and stops if either is missing or wrong. Run `scripts/check.sh` on that app with `SKINK_VOICE=1` too; without it, the check fails if it finds speech files. Such a build can't be signed for release yet.
+
+### Local voice commands in the old window on macOS
+
+Voice commands are off by default in the old window. To test them, build with `SKINK_VOICE=1`, set `skink.voice.legacy` to `true` in a test profile before opening the old window, then use a local GGUF chat. The packaged checks below set the preference for their test profiles.
 
 Start listening to submit completed utterances in order to an idle chat with an empty composer. If the microphone sends only silence at startup, check the selected input device and wait for “Listening on this Mac”. Recognition runs locally after a pause. No audio is written. Chat text and learned shortcuts persist in plaintext. Stop listening to discard the pending queue. A changed document or chat can require repeating the request.
 
@@ -612,7 +623,7 @@ For packaged queue and cancellation checks, set SKINK_VOICE_WAV to an absolute p
 
 ### Meeting notes on macOS
 
-The optional Parakeet build adds Meeting beside Voice commands when a local GGUF is selected. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
+In a build made with `SKINK_VOICE=1`, with `skink.voice.legacy` set to `true` in a test profile and a local GGUF selected, the old Mac window shows Meeting beside Voice commands. Choose microphone, Mac audio, or both. Mac audio can include notifications and unrelated apps. Use headphones to avoid recording the same speaker twice. Make sure everyone knows you’re recording. Choose Start recording for each meeting. Wait for Recording before speaking. Stop recording releases the sources and finishes the transcript. If the model is busy, retry the summary once chat is idle.
 
 Parakeet transcribes short chunks separately for each source. The local model summarizes the text without browser tools. Check the notes against the transcript, especially around overlapping speech and chunk boundaries. Skink keeps the meeting in the window only. Clear meeting, starting again, switching providers or closing the window discards it. No Electron settings are imported.
 

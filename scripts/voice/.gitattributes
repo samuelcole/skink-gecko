@@ -1,0 +1,4 @@
+# Preserve upstream notices verbatim, including their original whitespace.
+licenses/*.txt -text
+licenses/CC-BY-4.0.txt whitespace=-blank-at-eof
+licenses/Nlohmann-JSON.txt whitespace=-blank-at-eol

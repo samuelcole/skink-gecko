@@ -13,10 +13,12 @@
 
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { ComposerDictation } from "./ComposerDictation.tsx";
+import type { LocalDictation } from "./dictationMic.ts";
 import { Component, Fragment, useContext, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { SkinkWireClient, type PointOutcome, type ShareAsked } from "../src/wire/client.ts";
 import { createInProcessTransport } from "../src/wire/inProcessTransport.ts";
-import { connectChromeHost } from "./chromeHost.ts";
+import { connectChromeHost, packagedDictation } from "./chromeHost.ts";
 import { onCloseKey } from "./closeKey.ts";
 import { discardable } from "./discardable.ts";
 import { boot, type ConnectionPhase } from "./boot.ts";
@@ -76,6 +78,8 @@ function phaseMessage(phase: ConnectionPhase, message: string | undefined, tries
 
 /** What's wrong when there's no agent and there won't be one, or "". */
 const Trouble = createContext("");
+const Dictation = createContext<LocalDictation | null>(null);
+const DictationVisible = createContext(true);
 
 const WAITS_FOR_LOCAL = `Waiting for ${navigator.platform.startsWith("Mac") ? "this Mac" : "this computer"}’s AI`;
 
@@ -1011,10 +1015,13 @@ function Composer({
   bar = null,
   onClose,
   foot,
+  canDictate = false,
   loading,
   pageTask = null,
   stopPageTurn,
 }: {
+  /** Only the current reply or the new-task box, never the address field. */
+  canDictate?: boolean;
   pageTask?: string | null;
   stopPageTurn?: () => void;
   /** In a narrow window, over a page: this box is a bar until it's `up`. */
@@ -1131,6 +1138,8 @@ function Composer({
   // Ready to type as soon as it can take anything. autoFocus alone misses
   // the usual case: it mounts disabled, while the list is still loading.
   const away = bar !== null && !bar.up;
+  const dictation = useContext(Dictation);
+  const dictationVisible = useContext(DictationVisible);
   // The bar's hint can wrap at large text sizes. Size the field for it just like a draft,
   // but not under a question: its buttons need the room.
   const barHint = bar ? "Reply to Skink" : "";
@@ -1202,6 +1211,13 @@ function Composer({
     // The conversation shows it already, so it gives way to anything newer.
     if (taken === false) setDraft(current => (current === "" ? text : current));
   }
+
+  const mic = dictation && canDictate && !disabled && !away && (
+    <ComposerDictation key={at ?? testId} source={dictation} visible={dictationVisible} draft={draft}
+      input={() => inputRef.current}
+      replace={text => { setSent(null); setDraft(text); }}
+      submit={() => { if (!composingRef.current) void submit(); }} />
+  );
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // New Task over a page: Escape puts it back as the address, whatever's
@@ -1341,7 +1357,8 @@ function Composer({
             }}
           />
         </div>
-        {foot && <div className="skink-box-foot">{foot}</div>}
+        {(foot || (!onStop && mic)) && <div className="skink-box-foot">{foot}{!onStop && mic}</div>}
+        {onStop && mic}
       </div>
       <BeforeChange when={over} before={() => (sizeRef.current = formRef.current?.getBoundingClientRect() ?? null)} />
       {address && draft === "" && (
@@ -2243,6 +2260,7 @@ function Conversation({
         stopPageTurn={busy ? () => list.stop(id) : undefined}
         label="Reply"
         action="Send"
+        canDictate={item.state !== "archived"}
         disabled={disabled || unstarted}
         busy={busy}
         working={working}
@@ -2572,6 +2590,7 @@ function ListScreen({
   // Replies and edits are by item; the main composer's own draft is lifted
   // to Shell, so it survives the agent not existing yet.
   const [replies, setReplies] = useState<Record<string, string>>({});
+  const [conversationHidden, setConversationHidden] = useState(false);
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   // Before anything newer in the box, unless the conversation has them already.
   useEffect(() => {
@@ -2711,6 +2730,7 @@ function ListScreen({
           testId="add"
           label="What’s next?"
           action="Go"
+          canDictate={nothingOpen && !signingIn}
           disabled={false}
           draft={draft}
           setDraft={setDraftTracked}
@@ -2762,7 +2782,7 @@ function ListScreen({
       <PageEdges client={agent?.client ?? null} about={`${openId} ${question}`} active={pageShown || (pageAside && conversationShown)}
         aside={pageAside && conversationShown} putAside={conversationShown && viewed !== null && !signingIn ? (on, hold, fromButton) => !!paneHost()?.setAside?.(viewed, on, hold, fromButton) : null}
         needsList={!!asking || !!state.error || !!trouble}
-        required={question !== ""}
+        required={question !== ""} onConversationHidden={setConversationHidden}
         stop={open && list && !trouble && (state.running.includes(open.identifier) || state.queued.includes(open.identifier) ||
           state.modelWaiting.includes(open.identifier) || !!state.next[open.identifier]) ? () => stopTask(list, open) : null} />
       {
@@ -2780,6 +2800,7 @@ function ListScreen({
         list &&
         createPortal(
           <div className="skink-pane-root">
+            <DictationVisible value={!conversationHidden}>
             <Conversation
               key={open.identifier}
               reading={reading}
@@ -2798,6 +2819,7 @@ function ListScreen({
               permissionRequests={permissionRequests}
               shareAsked={shareAsked}
             />
+            </DictationVisible>
           </div>,
           CONVERSATION_ROOT,
         )}
@@ -2913,7 +2935,11 @@ function ModelLine({ choosing, model, choice, wire }: { choosing: ChoiceState; m
   );
 }
 
-function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient; cwd: string }) {
+// Without `speech` there's no microphone anywhere. It's null unless
+// skink.voice.enabled is on and the app has the speech files.
+function Shell({ version, wire, cwd, speech = null }: {
+  version: string; wire: SkinkWireClient; cwd: string; speech?: LocalDictation | null;
+}) {
   const { phase, phaseMessageText, helps, agent, choice, settings, memories, model, storageWarning, link, permissionRequests, shareAsked, replaceAgent, tries, tryAgain, held } = useShell(wire, cwd);
   const ready = phase === "ready";
   const trying = phase === "connecting" && tries > 0;
@@ -2932,6 +2958,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
     retried.current = nowhere ? retried.current && phase === "connecting" : now === retryRef.current;
   });
   const choosing = useSyncExternalStore(choice.subscribe, choice.getSnapshot);
+  const showingSettings = useSyncExternalStore(settings.subscribe, settings.getSnapshot).open;
   // Lifted above ListScreen so what's typed before the agent exists is
   // still there once it does.
   const [draft, setDraft] = useState("");
@@ -2988,6 +3015,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
       <ModelName value={choosing.working ? "" : model}>
       <NotStartedNote value={notStartedNote(choosing, model)}>
         <Trouble value={trying ? "" : said}>
+          <Dictation value={showingSettings || choosing.asking ? null : speech}>
           <ListScreen
             agent={agent}
             choice={choice}
@@ -3005,6 +3033,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
             model={model}
             storageWarning={storageWarning}
           />
+          </Dictation>
         </Trouble>
       </NotStartedNote>
       </ModelName>
@@ -3014,6 +3043,7 @@ function Shell({ version, wire, cwd }: { version: string; wire: SkinkWireClient;
         settings={settings}
         memories={memories}
         sitesHost={wire.page}
+        speech={speech}
         ai={model.split(" · ")[0]}
         busy={choosing.working !== null}
         change={() => {
@@ -3033,7 +3063,8 @@ async function main() {
   const config = await wire.settings.config();
   const container = document.getElementById("root");
   if (!container) throw new Error("shell.xhtml is missing #root");
-  createRoot(container).render(<Shell version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} />);
+  const speech = await packagedDictation().catch(() => null);
+  createRoot(container).render(<Shell version={config.GOOSE_VERSION} wire={wire} cwd={config.GOOSE_WORKING_DIR} speech={speech} />);
   document.documentElement.dataset.gooseVersion = config.GOOSE_VERSION;
   document.documentElement.dataset.localMemory = String(config.localMemory);
   document.documentElement.dataset.ready = "true";
