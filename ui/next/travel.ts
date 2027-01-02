@@ -328,8 +328,8 @@ export function rowsTravel(list: HTMLElement, before: Map<string, RowSnap>, arri
 
 /** Keeps the line being read where it is while a conversation's words wrap
  * anew. One at its end stays at its end by itself (shell.css). */
-function lineStays(scroll: HTMLElement | null): () => void {
-  if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => {};
+function lineStays(scroll: HTMLElement | null): () => boolean {
+  if (!scroll || Math.abs(scroll.scrollTop) < 1) return () => false;
   const { top } = scroll.getBoundingClientRect();
   // The first letter in sight: a paragraph can be longer than the view.
   const line = document.createRange();
@@ -357,14 +357,45 @@ function lineStays(scroll: HTMLElement | null): () => void {
     line.setEnd(text, from + 1);
     found = line.getBoundingClientRect().height > 0;
   }
-  if (!found) return () => {};
+  if (!found) return () => false;
   const was = line.getBoundingClientRect().top;
   return () => {
+    // A streaming reply can replace a text node's value and collapse the
+    // saved letter to the beginning of its paragraph.
+    if (line.collapsed || !scroll.contains(line.startContainer)) return false;
     scroll.scrollTop += line.getBoundingClientRect().top - was;
+    return true;
   };
 }
 
 let columnsMoving: Animation[] = [];
+let lineHolding: AbortController | undefined;
+
+/** The change of columns can wrap the download bar on a later frame. The
+ * transcript already anchors ordinary bar changes; here it is also rewrapping,
+ * so keep using the same line anchor until the two moves finish. */
+function holdLineThroughBar(stay: () => boolean, scroll: HTMLElement | null) {
+  const root = document.documentElement;
+  if (!scroll || !root.style.getPropertyValue("--loading-room")) return;
+  const hold = lineHolding = new AbortController();
+  for (const event of ["pointerdown", "wheel", "keydown", "resize"]) {
+    window.addEventListener(event, () => hold.abort(), { capture: true, signal: hold.signal });
+  }
+  const size = () => getComputedStyle(root).getPropertyValue("--loading-room");
+  const until = performance.now() + (still() ? 0 : MOVE.duration);
+  let room = size(), frames = 0;
+  const follow = (time: number) => {
+    if (hold.signal.aborted || !scroll.isConnected) return hold.abort();
+    const now = size();
+    if (room !== now && !stay()) return hold.abort();
+    room = now;
+    const moving = root.getAnimations().some(animation => animation.playState === "running" &&
+      animation instanceof CSSTransition && animation.transitionProperty === "--loading-room");
+    if (++frames < 2 || time < until || moving) requestAnimationFrame(follow);
+    else hold.abort();
+  };
+  requestAnimationFrame(follow);
+}
 
 /** A page opening beside a conversation that had the space to itself, or
  * closing: the list, the address box and the reply go to their new places, and
@@ -373,12 +404,16 @@ let columnsMoving: Animation[] = [];
 export function columnsTravel(pageButton = false): () => void {
   if (matchMedia("(max-width: 899px)").matches) return () => {};
   const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid=${id}]`);
-  const stay = lineStays(at("transcript"));
-  if (still()) return stay;
+  const words = at("transcript");
+  const stay = lineStays(words);
+  const holdLine = () => {
+    lineHolding?.abort();
+    if (stay()) holdLineThroughBar(stay, words);
+  };
+  if (still()) return holdLine;
   const list = at("list");
   const rows = list && snapshotRows(list);
   const page = document.getElementById("panes");
-  const words = at("transcript");
   const wordsBefore = words?.getBoundingClientRect();
   const boxes = [at("add"), at("composer")].filter(box => box !== null).map(box => {
     const { left, bottom, width } = box.getBoundingClientRect();
@@ -388,7 +423,7 @@ export function columnsTravel(pageButton = false): () => void {
     boxEnds();
     // One that was still on its way goes on from where it was drawn.
     columnsMoving.forEach(move => move.cancel());
-    stay();
+    holdLine();
     const options = pageButton ? { ...MOVE, id: "skink-edge-travel" } : MOVE;
     columnsMoving = boxes.map(({ box, left, bottom, width, start }) => {
       const to = box.getBoundingClientRect();

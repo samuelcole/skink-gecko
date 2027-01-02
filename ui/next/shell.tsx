@@ -505,8 +505,8 @@ function Turn({ turn, doing, waitingOn, onLink, onPoint }: {
 // Following the bottom as turns arrive, holding a scrolled-up position as
 // later ones grow underneath it, starting a short conversation at the top
 // and a long one at the bottom, surviving a resize or being hidden and
-// shown again: all of this is shell.css's own layout (.skink-transcript,
-// reversed, around .skink-transcript-list), not this component's job.
+// shown again: the reversed scroller in shell.css does this. The bar can
+// outlast Gecko's own scroll anchoring, which stops after repeated small moves.
 function Transcript({
   view,
   unsent,
@@ -532,8 +532,40 @@ function Transcript({
   onLink: (url: string) => void;
   onPoint: (passage: Passage) => Promise<PointOutcome>;
 }) {
+  const transcript = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const scroll = transcript.current!;
+    const room = () => parseFloat(getComputedStyle(scroll).getPropertyValue("--reply-loading-room")) || 0;
+    let previousRoom = room(), top = scroll.scrollTop, width = scroll.clientWidth;
+    const scrolled = () => {
+      // A scroll event for Gecko's own correction can come before resize.
+      // Let the resize see that change rather than correcting it again.
+      if (room() === previousRoom) top = scroll.scrollTop;
+    };
+    const sized = new ResizeObserver(() => {
+      const next = room(), wide = scroll.clientWidth;
+      // Do not fight a scroll that already moved, a change of columns, or a
+      // reader at the end (where there has to be room for the last line).
+      if (next !== previousRoom && wide > 0 && wide === width && top < -1 && scroll.scrollTop === top) {
+        // Compare the bar's two heights using the current tail. A queued reply
+        // or a page prompt can replace the last turn without resizing the box.
+        const gap = scroll.firstElementChild?.lastElementChild?.matches('[data-testid="turn"]')
+          ? parseFloat(getComputedStyle(scroll).getPropertyValue("--turn-gap")) : 0;
+        scroll.scrollTop += Math.max(0, previousRoom - gap) - Math.max(0, next - gap);
+      }
+      previousRoom = next;
+      top = scroll.scrollTop;
+      width = wide;
+    });
+    scroll.addEventListener("scroll", scrolled, { passive: true });
+    sized.observe(scroll);
+    return () => {
+      sized.disconnect();
+      scroll.removeEventListener("scroll", scrolled);
+    };
+  }, []);
   return (
-    <div data-testid="transcript" className="skink-transcript">
+    <div ref={transcript} data-testid="transcript" className="skink-transcript">
       <ol className="skink-transcript-list">
         {unsent && view.turns.length === 0 && (
           <li data-testid="turn">

@@ -59,7 +59,11 @@ export function useLoading(wire: SkinkWireClient, choice: ModelChoice, choosing:
   if (choosing.working) settled.current = false;
   else if (memory.word !== "" && memory.word !== "installing" && memory.word !== "waiting") settled.current = true;
   afterAI.current = !choosing.working && choosing.percent === 100 && !settled.current;
-  const loading = loadingOf(choosing, memory, afterAI.current);
+  const nextLoading = loadingOf(choosing, memory, afterAI.current);
+  // Leave the bar the way it was behind the question, not just the task list.
+  const behindQuestion = useRef<Loading | null>(null);
+  if (!choosing.asking) behindQuestion.current = nextLoading;
+  const loading = choosing.asking ? behindQuestion.current : nextLoading;
   const tryAgain = () => {
     if (loading?.of === "ai") choice.change();
     else void wire.memory.retryInstall().catch(() => {}).then(() => setTries(count => count + 1));
@@ -93,6 +97,16 @@ export function LoadingBar() {
       root.style.removeProperty("--loading-room");
     };
   }, [on, failed]); // a failure has a row of its own
+  useLayoutEffect(() => {
+    if (!asking) return;
+    // The question opens over the window as it is, including a box which was
+    // still making room for the bar. Finish that move only when it closes.
+    const room = document.documentElement.getAnimations().find(animation =>
+      animation instanceof CSSTransition && animation.transitionProperty === "--loading-room");
+    if (!room || room.playState !== "running") return;
+    room.pause();
+    return () => { if (room.playState === "paused") room.play(); };
+  }, [asking]);
   // The button goes with the failure. If it had the keyboard, or the question
   // it opened gives the keyboard back to it, the box gets it instead.
   const pressed = useRef(false);
