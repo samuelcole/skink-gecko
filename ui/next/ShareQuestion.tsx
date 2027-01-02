@@ -19,14 +19,29 @@ export const USE_ANYWAY = "Use it anyway";
 export const ANOTHER_AI = "Choose another AI";
 export const SHARE = "Share";
 export const NOT_NOW = "Not now";
+export const OPENAI_RETENTION = "OpenAI says it stores content and, on personal plans, may use it to train its models.";
+export const shareLabel = (asked: ShareAsked) => asked.custom ? "Use it" : asked.instead ? USE_ANYWAY :
+  asked.retention ? `Send to ${asked.provider}` : SHARE;
 
 export function ShareQuestion({ asked, yes, onNo }: { asked: ShareAsked; yes: ReactNode; onNo: () => void }) {
   const { question, what } = asked.instead ? { question: asked.instead, what: "" } : words(asked.provider);
+  const heading = asked.retention ? `Send this chat to ${asked.provider}?` : question;
+  const fromZero = asked.retention === "fromZero";
+  // A catalog mark alone does not establish the earlier AI's training policy.
+  const earlier = asked.priorOtariNoTraining === true ?
+    "Otari says the AI you’ve used here doesn’t store your messages or learn from them." :
+    "Otari says the AI you’ve used here doesn’t store your messages.";
+  const destination = asked.provider === "ChatGPT" ?
+    `ChatGPT stores ${fromZero ? "them" : "your messages"}, and may learn from them unless you’ve turned that off in its settings.` :
+    "Skink can’t tell whether this Otari AI stores your messages or learns from them.";
   return (
-    <div data-testid="share-question" role="group" aria-label={question} className="skink-permission">
+    <div data-testid="share-question" role="group" aria-label={heading} className="skink-permission">
       <QuestionScroll>
         <div role="alert">
-          <p className={asked.instead && "skink-may-store"}>{question}</p>
+          <p className={asked.instead && "skink-may-store"}>{heading}</p>
+          {asked.retention && <p className="skink-share-what">
+            {fromZero && `${earlier} `}{destination}
+          </p>}
           {what && <p className="skink-share-what">{what}</p>}
         </div>
       </QuestionScroll>

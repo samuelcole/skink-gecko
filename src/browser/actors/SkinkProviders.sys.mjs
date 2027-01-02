@@ -422,6 +422,30 @@ export function mayKeep(route) {
   return warnings.some(([at, id]) => at === route.destination && id === route.model);
 }
 
+// What Skink knows about this actual offering at send time. A yes to use it
+// anyway (or the absence of a pending warning) is not proof about retention.
+// The caller snapshots these facts in the transcript, not in the saved route.
+export function retentionSnapshot(route) {
+  if (typeof route.model !== "string" || !route.model) return null;
+  if (route.provider === "ChatGPT") {
+    return { connection: "ChatGPT", model: route.model, servingProvider: "OpenAI", zeroRetention: "no" };
+  }
+  if (route.provider !== "Otari") return null;
+  const ai = { connection: "Otari", model: route.model, zeroRetention: "unknown" };
+  try {
+    const { api, model, name, checked, unmarked } = pickForWarning();
+    const offering = route.model.match(/^([^:]+):[^:]/);
+    if (offering && promised(route.destination) && api === route.destination &&
+        model === route.model && name && checked === true && !unmarked) {
+      ai.servingProvider = offering[1];
+      ai.zeroRetention = "yes";
+    }
+  } catch {
+    // A lost or unreadable mark doesn't make this a checked offering.
+  }
+  return ai;
+}
+
 export function useModelAnyway(route) {
   if (!mayKeep(route)) return;
   const pick = savedGateway();

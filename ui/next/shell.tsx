@@ -30,7 +30,7 @@ import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
 import { QuestionScroll } from "./QuestionScroll.tsx";
-import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, USE_ANYWAY } from "./ShareQuestion.tsx";
+import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, shareLabel } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
 import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.tsx";
@@ -2196,7 +2196,7 @@ function Conversation({
           {!disabled && share && (
             <ShareQuestion
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={share.custom ? "Use it" : share.instead ? USE_ANYWAY : SHARE} plain={!!share.instead} onAllow={() => answerShare(true)} />}
+              yes={<AllowButton key={share.id} shown={!away} label={shareLabel(share)} plain={!!share.instead} onAllow={() => answerShare(true)} />}
               onNo={() => {
                 answerShare(false);
                 if (share.instead && !share.custom) chooseAI(null);
