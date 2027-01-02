@@ -5,7 +5,7 @@
  * words, so they hold in any language. They began as goose's
  * (ui/src/webPaneAct.ts). */
 
-import { cardNumber, conceal, plain, privateFields, readNode, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
+import { PRESSED, cardNumber, clean, conceal, cut, plain, privateFields, readNode, rowAround, secretField } from "resource:///actors/SkinkOutline.sys.mjs";
 
 const ACTIVE = "a[href],button,input,select,textarea,label,summary,[contenteditable]";
 const TEXT_TYPES = new Set(["text", "search", "tel", "url", "email", "number"]);
@@ -71,19 +71,10 @@ export function alwaysAsks(el, key) {
   return trees.flatMap(tree => [...tree.querySelectorAll("iframe")]).some(frame => pays(frame) && inSight(frame)) ? "sensitive" : false;
 }
 
-// Without marks that nobody sees, or that turn the words around them, and
-// without the letters icon fonts draw their pictures with. In one Unicode
-// form, so an accent stored as a letter and one stored apart still match.
-// \p{Default_Ignorable_Code_Point} covers most of what leaves nothing to see
-// (joiners, selectors, Hangul fillers); a blank braille cell isn't in it.
-const clean = text => plain(text ?? "").normalize("NFC")
-  .replace(/[\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u2800]/gu, "").replace(/\s+/g, " ").trim();
 // What Firefox shows for an entry, never just the label attribute: that stays
 // empty on screen only when it's absent, not when it's there but blank.
 // (`renderedLabel` is chrome-only; a plain object in a test has none.)
 const labelOf = option => option.renderedLabel ?? option.label;
-// Cut where it has to be, and it shows.
-const cut = (text, most) => text.length > most ? text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : text;
 const inView = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
 function headingAbove(el, hidden) {
@@ -125,14 +116,12 @@ function seen(el, name, hidden) {
   return { name: !/[\p{L}\p{N}]/u.test(words) || told ? name : name ? `${short} (${name})` : short, words };
 }
 
-const PRESSED = "button,a[href],summary,[role=button],[role=link],[role=menuitem],[role=checkbox],input:is([type=submit],[type=button],[type=image],[type=checkbox])";
 // Cheap enough to ask of every button on a page, which innerText isn't.
 const called = el => (el.ariaLabel || el.textContent || el.value || "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /** The words in the largest part of the page around it that holds none of `others`. */
 function rowOf(el, others, hidden) {
-  let row = null;
-  for (let place = el.parentElement; place && !place.matches("body,html") && !others.some(other => place.contains(other)); place = place.parentElement) row = place;
+  const row = rowAround(el, others);
   if (!row) return "";
   let words = row.innerText ?? "";
   for (const button of row.querySelectorAll(PRESSED)) if (!button.matches("a[href],[role=link]") || button === el) words = words.replace(button.innerText || "\0", " ");

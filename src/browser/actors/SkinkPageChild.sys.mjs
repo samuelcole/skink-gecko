@@ -665,12 +665,12 @@ export class SkinkPageChild extends JSWindowActorChild {
         return this.#snapshot(data.first);
       case "Skink:Outline": {
         const { readOutline } = ChromeUtils.importESModule("resource:///actors/SkinkOutline.sys.mjs");
-        const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef }));
+        const read = await this.#withAccessibility(() => readOutline(doc, { firstRef: this.#nextRef, forSmall: data?.forSmall === true }));
         if (!read) return null;
         // Never used again: a ref from an older read finds nothing, not something else.
         this.#nextRef += read.refs.size;
         this.#outlined = new Map([...read.refs].map(([ref, { el }]) => [ref, el]));
-        return { outline: read.outline, stopped: read.stopped };
+        return { outline: read.outline, stopped: read.stopped, beside: read.beside, lists: read.lists };
       }
       case "Skink:ActTargets": {
         const { targets } = ChromeUtils.importESModule("resource:///actors/SkinkAct.sys.mjs");
