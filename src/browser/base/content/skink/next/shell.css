@@ -2328,6 +2328,8 @@
 /* The only box in the chat (Card in Question.tsx): a question, or what Skink
    forgot. */
 .skink-card {
+  /* Made for the mat: in the dark it can't be told from this ground. */
+  --press: var(--line);
   padding: 14px;
   border-radius: 10px;
   background: var(--type);
@@ -3703,13 +3705,19 @@
       }
 
       /* A question can take more of a very small window when the text is
-         large, up to the reply box, so Deny is always on show. */
+         large, up to the reply box, so Deny is always on show. 28px is the
+         card's own padding. */
       & .skink-panel-in:has(.skink-permission) {
-        max-height: min(max(55vh, 12.5em), 100vh - 24px - 4em);
+        max-height: min(max(55vh, 12.5em + 28px), 100vh - 24px - 4em);
       }
 
       & .skink-transcript {
         flex: 0 1 auto;
+      }
+
+      /* It gives up its room before the question has to scroll. */
+      & .skink-panel-in:has(.skink-permission) .skink-transcript {
+        flex-shrink: 1000;
       }
 
       & .skink-transcript-list {
@@ -3734,9 +3742,9 @@
 
       & .skink-permission {
         flex: 0 1 auto;
-        /* 120px, and more with larger text, as far as the panel has room
+        /* 130px, and more with larger text, as far as the panel has room
            under its own buttons. */
-        min-height: min(8em, max(55vh, 12.5em * 13 / 15) - 84px);
+        min-height: min(9.2em - 8px, max(55vh, 12.5em * 13 / 15 + 28px) - 84px);
         max-height: none;
         margin-block-end: 12px;
       }

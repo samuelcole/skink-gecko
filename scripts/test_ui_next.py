@@ -18191,6 +18191,13 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
                         sized: [...card.querySelectorAll(".skink-ask-know")].every(el => size(el) === size(asked)),
                         filled: card.querySelector(".skink-permission-actions button").matches(".skink-main"),
                         inside: !inside.length,
+                        // What would be typed can be told from Skink's own words.
+                        marked: [...card.querySelectorAll(".skink-ask-text bdi")].every(el => {
+                            const [r, g, b, a = 1] = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g).map(Number), under = look.backgroundColor.match(/[\\d.]+/g).map(Number);
+                            const light = c => c.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0.05);
+                            const two = [light([r, g, b].map((v, i) => v * a + under[i] * (1 - a))), light(under)].sort((x, y) => y - x);
+                            return two[0] / two[1] >= 1.2;
+                        }),
                     };
                 """)
                 problems += [f"{where} at {width} {'dark' if dark else 'light'}: not {name}" for name, ok in got.items() if not ok]
