@@ -1,3 +1,41 @@
+diff --git a/accessible/base/nsAccessibilityService.cpp b/accessible/base/nsAccessibilityService.cpp
+--- a/accessible/base/nsAccessibilityService.cpp
++++ b/accessible/base/nsAccessibilityService.cpp
+@@ -2127,11 +2127,34 @@
+   }
+ 
+   if (!nsAccessibilityService::gAccessibilityService) {
++    RefPtr<nsAccessibilityService> service = new nsAccessibilityService();
++    if (!service->Init(aCacheDomains, aNewConsumer)) {
++      service->Shutdown();
++      return nullptr;
++    }
++  } else if (XRE_IsContentProcess() &&
++             aNewConsumer == nsAccessibilityService::eMainProcess &&
++             !(nsAccessibilityService::gConsumers &
++               (nsAccessibilityService::eMainProcess |
++                nsAccessibilityService::ePdfOutput))) {
++    // Skink: accessibility was already on in this content process alone (for
++    // a Skink page read, or WebDriver), and now the parent process wants it.
++    // The trees built so far were never sent to the parent, and nothing sends
++    // one later, so a screen reader would find these pages empty. Start again,
++    // as if the parent had switched accessibility off and on: the new trees
++    // are sent. Not while a PDF is being made from a tree here, which would
++    // be lost: those pages stay empty to the parent until they load again.
++    // No reference is kept to the old service: its destructor clears the
++    // global, so it has to go before the new one is there.
++    GetAccService()->Shutdown();
+     RefPtr<nsAccessibilityService> service = new nsAccessibilityService();
+     if (!service->Init(aCacheDomains, aNewConsumer)) {
+       service->Shutdown();
+       return nullptr;
+     }
++    if (xpcAccessibilityService::IsInUse()) {
++      service->SetConsumers(nsAccessibilityService::eXPCOM, false);
++    }
+   }
+ 
+   MOZ_ASSERT(nsAccessibilityService::gAccessibilityService,
 diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
