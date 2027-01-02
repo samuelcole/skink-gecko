@@ -470,6 +470,10 @@
 
 /* Under forced colors a shadow is dropped, so the edge is a real one. */
 @media (forced-colors: active) {
+  .skink-permission {
+    border: 1px solid CanvasText;
+  }
+
   [data-testid="add"],
   [data-testid="composer"] {
     border: 1px solid ButtonBorder;
@@ -2321,14 +2325,21 @@
   color: var(--ink);
 }
 
-/* The question speaks for itself, right above the reply. */
+/* Every question Skink asks (Question.tsx). The only box in the chat, so
+   nothing said there can pass for a question. It lines up with the reply
+   right under it. */
 .skink-permission {
   flex: none;
   display: flex;
   flex-direction: column;
   /* It takes the conversation's room before it scrolls. */
   max-height: 75%;
-  margin-block-end: 22px;
+  margin-block-end: 14px;
+  margin-inline-start: -6px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--type);
+  box-shadow: 0 0 0 1px var(--edge), 0 4px 16px var(--shadow);
   font-size: 14px;
   line-height: 21px;
   color: var(--ink);
@@ -2373,7 +2384,7 @@
   overflow-wrap: anywhere;
 }
 
-.skink-permission .skink-share-what {
+.skink-permission .skink-ask-know {
   margin-block-start: 6px;
   color: var(--quiet);
 }
@@ -2427,23 +2438,17 @@
 }
 
 /* What Skink wants to do on a page. */
-.skink-ask :is(.skink-ask-heading, .skink-ask-warning) {
+.skink-ask .skink-ask-warning {
   font-weight: 600;
 }
 
-.skink-ask :is(p + .skink-ask-warning, .skink-ask-warning + p, .skink-ask-says) {
+.skink-ask :is(p + .skink-ask-warning, .skink-ask-warning + p:not(.skink-ask-know)) {
   margin-block-start: 4px;
 }
 
 /* What would be typed keeps its line breaks. */
 .skink-ask bdi {
   white-space: pre-wrap;
-}
-
-.skink-ask .skink-ask-says {
-  color: var(--quiet);
-  font-size: 12px;
-  line-height: 17px;
 }
 
 /* What would be typed has a ground of its own, so nothing in it can pass for
@@ -2458,7 +2463,7 @@
 /* A long text to be typed scrolls by itself, with room for the scroll bar. */
 .skink-ask-text {
   max-height: 212px;
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   padding-inline-end: 12px;
   overflow-y: auto;
   overflow-wrap: anywhere;
@@ -2468,7 +2473,7 @@
 /* Three steps and part of the next show; the rest scroll. */
 .skink-ask-steps {
   max-height: 212px;
-  margin: 8px 0 0;
+  margin: 10px 0 0;
   padding: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -2519,7 +2524,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 14px 2px 2px;
+  padding-block-start: 14px;
 }
 
 /* With larger text they grow, and Deny goes under Allow before it would leave
@@ -2597,6 +2602,10 @@
 
 :root[open]:not([beside]) :is(.skink-transcript, .skink-permission, .skink-item-head) {
   padding-inline: 24px;
+}
+
+:root[open]:not([beside]) .skink-permission {
+  margin-inline: 0;
 }
 
 :root[open]:not([beside]) .skink-transcript {
@@ -3429,8 +3438,14 @@
       padding: 0 var(--side) 16px;
     }
 
-    & :is(.skink-permission, .skink-item-head) {
+    & .skink-item-head {
       padding-inline: 0;
+    }
+
+    & .skink-permission {
+      margin-inline: 0;
+      padding-inline: 16px;
+      border-radius: 12px;
     }
 
     /* Keep the keyboard's ring room (above) in a narrow window too: the
@@ -3472,7 +3487,6 @@
       padding-block: 7px 18px;
     }
 
-    & .skink-ask .skink-ask-says,
     & .skink-ask-steps small {
       font-size: 13px;
       line-height: 19px;

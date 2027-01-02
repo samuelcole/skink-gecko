@@ -29,11 +29,11 @@ import { PageLine, usePlace, type LinePlace } from "./SkinkLine.tsx";
 import { STARTING_WORD, underWay } from "./steps.ts";
 import { Steps } from "./Steps.tsx";
 import { WorkButton } from "./WorkButton.tsx";
-import { QuestionScroll } from "./QuestionScroll.tsx";
-import { NOT_NOW, OldTasksQuestion, SHARE, ShareQuestion, shareLabel } from "./ShareQuestion.tsx";
+import { Question, type Asked } from "./Question.tsx";
+import { NOT_NOW, oldTasksQuestion, SHARE, ShareQuestion } from "./ShareQuestion.tsx";
 import { Markdown, onlyAddress, typedAddress } from "./markdown.ts";
 import { allowLabel, readAsk, readLevel, siteSearch } from "./pageAsk.ts";
-import { LevelQuestion, PageQuestion, SiteSearchQuestion } from "./PageQuestion.tsx";
+import { levelQuestion, pageQuestion, siteSearchQuestion } from "./PageQuestion.tsx";
 import type { AcpClient, Item, Passage, PermissionRequest, Suggestion } from "../src/agent/connection.ts";
 import { ModelChoice, type ChoiceState, type Place, type SignIn } from "./choice.ts";
 import { AnswerChoice } from "./AnswerChoice.tsx";
@@ -574,37 +574,6 @@ interface PermissionToolCall {
   _meta?: { skink?: { page?: { site: string; tool: string } | null; share?: { to: string; known: boolean }; saved?: { site: string; does: string; code: string }; lookedInCompletedTasks?: boolean } };
 }
 
-/** How long Allow takes to work, like Firefox's own permission dialogs: the
- * question can appear under a click that was already on its way. It counts
- * from when the question is on show, not from when it came. */
-const ALLOW_DELAY_MS = 1000;
-
-function AllowButton({ shown, label, plain, onAllow }: { shown: boolean; label: string; plain?: boolean; onAllow: () => void }) {
-  const [armed, setArmed] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (!shown) return;
-    const timer = setTimeout(() => setArmed(true), ALLOW_DELAY_MS);
-    return () => {
-      clearTimeout(timer);
-      setArmed(false);
-    };
-  }, [shown]);
-  // The question goes once it's answered. If it has the keyboard, that goes
-  // back to the reply.
-  useLayoutEffect(() => {
-    const actions = buttonRef.current?.parentElement;
-    return () => {
-      if (actions?.contains(document.activeElement)) document.querySelector<HTMLElement>("[data-testid=composer-input]")?.focus();
-    };
-  }, []);
-  return (
-    <button ref={buttonRef} type="button" data-testid="permission-allow" className={plain ? "skink-plain" : "skink-main"} disabled={!armed} onClick={onAllow}>
-      {label}
-    </button>
-  );
-}
-
 /* Characters that draw nothing, move text about or break a line unasked.
  * Emoji are matched first: some of these join and style them. */
 const unseen = new RegExp(
@@ -649,41 +618,48 @@ function Input({ input, label }: { input: unknown; label: string }) {
 }
 
 /** A tool Skink wrote. What it does is the AI's word for it. */
-function SavedToolQuestion({ site, does, code, input }: { site: string; does: string; code: string; input: unknown }) {
-  return (
-    <div className="skink-ask">
-      <div role="alert">
-        <p>Skink wants to use a tool it made on <strong>{site}</strong>: <bdi>{visible(does)}</bdi></p>
-      </div>
+const savedToolQuestion = ({ site, does, code }: { site: string; does: string; code: string }, input: unknown): Asked => ({
+  question: <>Skink wants to use a tool it made on <strong>{site}</strong>: <bdi>{visible(does)}</bdi></>,
+  thing: (
+    <>
       <Input input={input} label="Everything the tool gets" />
       <details className="skink-tool-code" data-testid="tool-code">
         <summary>Show the code</summary>
         <pre data-scrolls="" tabIndex={0} aria-label="The tool’s code">{visible(code)}</pre>
       </details>
-    </div>
-  );
-}
+    </>
+  ),
+});
 
 /** Only the destination and arguments are known. Even the name of the
  * tool is the site's claim about what will happen. */
-function SiteQuestion({ site, input }: { site: string; input: unknown }) {
+function siteQuestion(site: string, input: unknown): Asked {
   const fields = fieldsOf(input);
+  const nothing = input === undefined || fields?.length === 0;
   let question = "Let Skink send this to";
-  if (input === undefined || fields?.length === 0) {
+  if (nothing) {
     question = "Let Skink use a tool on";
   } else if (fields && fields.length > 5) {
     question = `Let Skink send all ${fields.length} of these values to`;
   }
-  return (
-    <div className="skink-ask">
-      <div role="alert">
-        <p>{question} <strong>{site}</strong>?</p>
-        <p className="skink-share-what">The site decides what happens next.</p>
-      </div>
-      <Input input={input} label="Everything Skink wants to send" />
-    </div>
-  );
+  return {
+    question: <>{question} <strong>{site}</strong>?</>,
+    thing: !nothing && <Input input={input} label="Everything Skink wants to send" />,
+    know: ["The site decides what happens next."],
+  };
 }
+
+const webSearchQuestion = (query: string, tasks: boolean): Asked => ({
+  question: <>Search the web for "<bdi style={{ whiteSpace: "pre-wrap" }}>{query}</bdi>"?</>,
+  know: [tasks
+    ? "Skink looked in your completed tasks, so it's asking first."
+    : "This search may include something Skink remembers, so it's asking first."],
+});
+
+const toolQuestion = (title: string, input: unknown): Asked => ({
+  question: <>Skink wants to run <strong>{title}</strong>.</>,
+  thing: input !== undefined && <pre className="skink-permission-input">{JSON.stringify(input, null, 2)}</pre>,
+});
 
 function PermissionPrompt({
   view,
@@ -717,44 +693,25 @@ function PermissionPrompt({
     client.answerPermission(waiting!.requestId, allow);
   }
 
+  const asked = ask ? pageQuestion(ask)
+    : level ? levelQuestion(level)
+    : saved ? savedToolQuestion(saved, rawInput)
+    : share ? oldTasksQuestion(share)
+    : search ? siteSearchQuestion(search)
+    : typeof query === "string" ? webSearchQuestion(query, _meta?.skink?.lookedInCompletedTasks === true)
+    : page ? siteQuestion(page.site, rawInput)
+    : toolQuestion(waiting.title, rawInput);
+
   return (
-    <div data-testid="permission-prompt" role="group" aria-label="Permission request" className="skink-permission">
-      <QuestionScroll key={waiting.requestId}>
-        {ask ? (
-          <PageQuestion ask={ask} />
-        ) : level ? (
-          <LevelQuestion ask={level} />
-        ) : saved ? (
-          <SavedToolQuestion {...saved} input={rawInput} />
-        ) : share ? (
-          <OldTasksQuestion {...share} />
-        ) : search ? (
-          <SiteSearchQuestion parts={search} />
-        ) : typeof query === "string" ? (
-          <div role="alert">
-            <p>Search the web for "<bdi style={{ whiteSpace: "pre-wrap" }}>{query}</bdi>"?</p>
-            <p className="skink-share-what">
-              {_meta?.skink?.lookedInCompletedTasks === true
-                ? "Skink looked in your completed tasks, so it's asking first."
-                : "This search may include something Skink remembers, so it's asking first."}
-            </p>
-          </div>
-        ) : page ? (
-          <SiteQuestion site={page.site} input={rawInput} />
-        ) : (
-          <>
-            <p role="alert">Skink wants to run <strong>{waiting.title}</strong>.</p>
-            {rawInput !== undefined && <pre className="skink-permission-input">{JSON.stringify(rawInput, null, 2)}</pre>}
-          </>
-        )}
-      </QuestionScroll>
-      <div className="skink-permission-actions">
-        <AllowButton key={waiting.requestId} shown={shown} label={ask ? allowLabel(ask) : level ? "Allow" : share ? SHARE : "Allow once"} onAllow={() => answer(true)} />
-        <button type="button" data-testid="permission-deny" className="skink-plain" onClick={() => answer(false)}>
-          {share ? NOT_NOW : "Deny"}
-        </button>
-      </div>
-    </div>
+    <Question
+      key={waiting.requestId}
+      asked={asked}
+      testId="permission-prompt"
+      label="Permission request"
+      shown={shown}
+      yes={{ label: ask ? allowLabel(ask) : level ? "Allow" : share ? SHARE : "Allow once", onPress: () => answer(true) }}
+      no={{ label: share ? NOT_NOW : "Deny", testId: "permission-deny", onPress: () => answer(false) }}
+    />
   );
 }
 
@@ -2195,8 +2152,10 @@ function Conversation({
           {!disabled && <PermissionPrompt view={view} request={(item.sessionId && permissionRequests[item.sessionId]) || null} client={client} shown={!away} />}
           {!disabled && share && (
             <ShareQuestion
+              key={share.id}
               asked={share}
-              yes={<AllowButton key={share.id} shown={!away} label={shareLabel(share)} plain={!!share.instead} onAllow={() => answerShare(true)} />}
+              shown={!away}
+              onYes={() => answerShare(true)}
               onNo={() => {
                 answerShare(false);
                 if (share.instead && !share.custom) chooseAI(null);

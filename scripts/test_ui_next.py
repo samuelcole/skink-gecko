@@ -18149,6 +18149,88 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
             self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: answered")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
 
+    def one_card(self, m, where):
+        """A question sits in the one box in the chat, lined up with the reply,
+        with its parts in order and bold only for a warning or a site."""
+        problems = []
+        for width in (1280, 390):
+            for dark in (False, True):
+                self.look(m, width, 820, dark)
+                if m.execute_script("return document.querySelector('[data-testid=conversation]').dataset.bar === 'away'"):
+                    self.real_click(m, "[data-testid=bar]")
+                time.sleep(0.8)
+                self.screenshot(m, f"{self._testMethodName}-{where}-{width}-{'dark' if dark else 'light'}".replace(" ", "-"))
+                got = m.execute_script("""
+                    const card = document.querySelector("[data-testid=permission-prompt], [data-testid=share-question]");
+                    const reply = document.querySelector("[data-testid=composer]"), token = name => {
+                        const probe = document.createElement("i");
+                        probe.style.color = `var(--${name})`;
+                        card.append(probe);
+                        const {color} = getComputedStyle(probe);
+                        probe.remove();
+                        return color;
+                    };
+                    const box = card.getBoundingClientRect(), under = reply.getBoundingClientRect(), look = getComputedStyle(card);
+                    const asked = card.querySelector("p:not([data-testid])"), orange = getComputedStyle(asked).color === token("needs-you");
+                    const size = el => getComputedStyle(el).fontSize;
+                    const part = el => el.matches("[data-testid=page-question-warning]") ? 1 : el === asked ? 2
+                        : el.matches("[data-testid=page-question-empty]") ? 3 : el.matches(".skink-ask-know") ? 5 : 0;
+                    const parts = [...card.querySelectorAll(".skink-permission-scroll p, .skink-permission-scroll :is(ol, blockquote, dl, pre)")].map(el => el.matches("p") ? part(el) : 4);
+                    const inside = [...card.querySelectorAll("p, button, ol, blockquote, dl, pre")].filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.left < box.left + 8 || r.right > box.right - 8 || el.matches("button") && r.bottom > box.bottom - 8;
+                    }).map(el => el.textContent.slice(0, 20));
+                    return {
+                        ground: look.backgroundColor === token("type"), edge: look.boxShadow !== "none",
+                        lined: Math.abs(box.left - under.left) < 1 && Math.abs(box.right - under.right) < 1,
+                        plain: orange || getComputedStyle(asked).fontWeight === "400",
+                        ordered: !parts.includes(0) && parts.every((n, i) => !i || parts[i - 1] <= n),
+                        sized: [...card.querySelectorAll(".skink-ask-know")].every(el => size(el) === size(asked)),
+                        filled: card.querySelector(".skink-permission-actions button").matches(".skink-main"),
+                        inside: !inside.length,
+                    };
+                """)
+                problems += [f"{where} at {width} {'dark' if dark else 'light'}: not {name}" for name, ok in got.items() if not ok]
+        self.look(m, 1280, 800)
+        return problems
+
+    def test_every_question_is_the_same_card(self):
+        page = lambda role, name, **more: {"role": role, "name": name, "under": "Booking", **more}
+        agent = {"effect": "none", "why": "", "guess": ""}
+        press = lambda name, **says: {"do": "click", "page": page("button", name), "agent": {**agent, **says}, "browser": {"alwaysAsks": []}}
+        write = {"do": "type", "text": "Hello,\n\n" + "The tap on the second floor drips all night. " * 8, "page": page("textbox", "Message"), "agent": agent, "browser": {"alwaysAsks": []}}
+        asks = {
+            "one step": {"kind": "actions", "steps": [press("Add to basket")]},
+            "several": {"kind": "actions", "steps": [press(f"Room {n}") for n in range(1, 4)]},
+            "pays": {"kind": "actions", "steps": [press("Place order", effect="pays")]},
+            "long text": {"kind": "actions", "steps": [write]},
+            "level": {"kind": "level", "agent": {"why": "To fill in the booking form"}},
+            "tool": None,
+        }
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(self.enterContext(tempfile.TemporaryDirectory())))))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        m = self.run_app(ui_next=True, agent=SCRIPTED_AGENT)
+        self.addCleanup(self.screenshot, m, self._testMethodName)
+        (self.data_root / "go").touch()
+        self.wait_agent_ready(m)
+        self.run_item(m, f"open {origin}/")
+        self.wait(lambda: m.execute_script("return document.documentElement.hasAttribute('pages')"), "the page", 30)
+        problems = []
+        for where, ask in asks.items():
+            file = self.data_root / "ask.json"
+            file.unlink(missing_ok=True)
+            if ask:
+                ask["browser"] = {"origin": origin, "from": "guide", "to": "act_with_ok"}
+                file.write_text(json.dumps({"skink": {"ask": ask}}))
+            self.real_type(m, "[data-testid=composer-input]", ("pages__webpane_act" if ask else "search") + Keys.ENTER)
+            self.wait(lambda: m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: the question")
+            problems += self.one_card(m, where)
+            self.real_click(m, "[data-testid=permission-deny]")
+            self.wait(lambda: not m.execute_script("return !!document.querySelector('[data-testid=permission-prompt]')"), f"{where}: answered")
+        self.assertEqual(problems, [], "\n".join(["", *problems]))
+
     def test_the_question_about_sharing_says_when_theres_more(self):
         """The same, for the browser's own question."""
         first, second = self.stand_in(), self.stand_in()
@@ -18166,6 +18248,7 @@ os.execv(PACKAGED_AGENT, [PACKAGED_AGENT, *sys.argv[1:]])
         self.real_type(m, "[data-testid=composer-input]", "And a wolf")
         self.press_soon(m, "[data-testid=composer-send]")
         self.wait(lambda: self.question(m), "the question about sharing")
+        self.assertEqual(self.one_card(m, "sharing"), [])
         problems, told = self.says_whats_below(m, "sharing", (*self.MORE_BELOW_SIZES, (390, 420)))
         self.assertIn(True, told, "it has to be cut off somewhere to check this")
         self.assertEqual(problems, [], "\n".join(["", *problems]))
