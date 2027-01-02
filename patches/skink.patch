@@ -1,3 +1,40 @@
+diff --git a/accessible/base/nsAccessibilityService.cpp b/accessible/base/nsAccessibilityService.cpp
+--- a/accessible/base/nsAccessibilityService.cpp
++++ b/accessible/base/nsAccessibilityService.cpp
+@@ -2131,7 +2131,33 @@
+     if (!service->Init(aCacheDomains, aNewConsumer)) {
+       service->Shutdown();
+       return nullptr;
++    }
++  } else if (XRE_IsContentProcess() &&
++             aNewConsumer == nsAccessibilityService::eMainProcess &&
++             !nsAccessibilityService::IsRunningInParentProcess() &&
++             !nsAccessibilityService::IsOnlyForPdfOutput()) {
++    // Skink: accessibility was already on in this content process alone (for
++    // a Skink page read, or WebDriver), and now the parent process wants it.
++    // The trees built so far were never sent to the parent, and nothing sends
++    // one later, so a screen reader would find these pages empty. Build them
++    // again: this time they are sent. Print documents are always sent.
++    RefPtr<nsAccessibilityService> service = GetAccService();
++    AutoTArray<RefPtr<DocAccessible>, 8> docs;
++    AutoTArray<RefPtr<Document>, 8> nodes;
++    for (const RefPtr<DocAccessible>& doc :
++         service->mDocAccessibleCache.Values()) {
++      if (!doc->IsPrintDoc()) {
++        docs.AppendElement(doc);
++        nodes.AppendElement(doc->DocumentNode());
++      }
+     }
++    for (const auto& doc : docs) {
++      doc->Shutdown();  // Takes the documents of its frames with it.
++    }
++    nsAccessibilityService::gCacheDomains = aCacheDomains;
++    for (const auto& node : nodes) {
++      service->GetDocAccessible(node);  // Makes its parent first, and once.
++    }
+   }
+ 
+   MOZ_ASSERT(nsAccessibilityService::gAccessibilityService,
 diff --git a/browser/actors/moz.build b/browser/actors/moz.build
 index 04f4e98640..4e04228047 100644
 --- a/browser/actors/moz.build
