@@ -9,7 +9,8 @@ alone while the person is using it. Each check reads what is kept
 - test_a_use_moves_with_its_page: a page opened by its address is clicked,
   then gets its first words. What was kept about it is the new task's.
 - test_closing_the_window: what is kept about the window's own tasks goes
-  with the window, and nothing else does. The app has one window at a time,
+  with the window, and nothing else does. One of the two was clicked before
+  its task had a conversation. The app has one window at a time,
   so another window's use is made as SkinkAgent is told of any: with
   userInput(), for a page in the hidden window, which stays open. Mac only:
   elsewhere the app quits with its last window, and all it kept with it.
@@ -26,16 +27,18 @@ from marionette_driver.marionette import Marionette
 from test_ui_next import MAC, executable, take_option
 from test_ui_page_changes import UIPageChanges
 
-# What is kept, by task: how the page was used, its address and when.
+# What is kept, by task: how the page was used, its address, when, when it was last more than a scroll,
+# and whether it was in this window (`here`).
 KEPT = """
     const {SkinkAgent} = ChromeUtils.importESModule("resource:///actors/SkinkAgent.sys.mjs");
-    const kept = () => Object.fromEntries([...SkinkAgent.uses].map(([task, use]) => [String(task), {input: use.input, url: use.url, at: use.at}]));
+    const kept = shell => Object.fromEntries([...SkinkAgent.uses].map(([task, use]) => [String(task),
+      {input: use.input, url: use.url, at: use.at, pressed: use.pressed ?? null, here: use.window === shell}]));
 """
 
 
 class UIPageUses(UIPageChanges):
     def kept(self, m: Marionette) -> dict:
-        return m.execute_script(KEPT + "return kept();")
+        return m.execute_script(KEPT + "return kept(window);")
 
     def test_a_use_moves_with_its_page(self):
         m, site = self.start()
@@ -45,7 +48,8 @@ class UIPageUses(UIPageChanges):
         self.wait(lambda: self.kept(m), "the click to be kept")
         before = self.kept(m)
         self.record.append({"stage": "a page opened by its address, then clicked", "kept": before})
-        self.assertEqual([(use["input"], use["url"]) for use in before.values()], [("click", site + "/shop")])
+        self.assertEqual([(use["input"], use["url"], use["here"]) for use in before.values()], [("click", site + "/shop", True)])
+        self.assertEqual([use["pressed"] for use in before.values()], [use["at"] for use in before.values()], "a click, not a scroll")
 
         self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
         task = self.session_of("say hello")
@@ -58,9 +62,17 @@ class UIPageUses(UIPageChanges):
     @unittest.skipUnless(MAC, "elsewhere the app quits with its last window")
     def test_closing_the_window(self):
         m, site = self.start(last_look=False)
-        first = self.open_task(m, site + "/shop")
+        # The first task's page is clicked before it has a conversation, so what is kept about it has moved once.
+        self.real_type(m, "[data-testid=add-input]", site + "/shop" + Keys.ENTER)
+        self.arrived(m, site + "/shop")
         self.click_page(m, "#press")
-        self.wait(lambda: first in self.kept(m), "the click in the first task's page to be kept")
+        self.wait(lambda: self.kept(m), "the click in the first task's page to be kept")
+        self.real_type(m, "[data-testid=composer-input]", "say hello" + Keys.ENTER)
+        first = self.session_of("say hello")
+        self.idle(m)
+        moved = self.kept(m)
+        self.assertEqual(list(moved), [first], "kept as the first task's")
+        self.assertEqual((moved[first]["here"], moved[first]["pressed"]), (True, moved[first]["at"]), "still this window's, and a click")
         second = self.open_task(m, site + "/notes")
         self.click_page(m, "#press")
         self.wait(lambda: second in self.kept(m), "the click in the second task's page to be kept")
@@ -74,6 +86,8 @@ class UIPageUses(UIPageChanges):
         used = lambda kept: {task: (use["input"], use["url"]) for task, use in kept.items()}
         elsewhere = {"elsewhere": ("scroll", site)}
         self.assertEqual(used(before), {first: ("click", site + "/shop"), second: ("click", site + "/notes"), **elsewhere})
+        self.assertEqual({task: use["here"] for task, use in before.items()}, {first: True, second: True, "elsewhere": False})
+        self.assertEqual(before[first], moved[first], "the first task's is as it was when it moved")
         self.screenshot(m, self._testMethodName + "-before")
 
         # From the hidden window, so that the script outlives the window it closes.
@@ -86,7 +100,7 @@ class UIPageUses(UIPageChanges):
                 if (!old.closed) return;
                 hidden.clearInterval(waiting);
                 // After anything the closing window still had to do.
-                hidden.setTimeout(() => hidden.IOUtils.writeJSON(file, kept()), 1000);
+                hidden.setTimeout(() => hidden.IOUtils.writeJSON(file, kept(old)), 1000);
               }, 100);
             }, 0);
         """, script_args=[str(left)])
