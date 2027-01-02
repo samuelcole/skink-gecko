@@ -184,6 +184,8 @@ scripts/slot.sh tool -- ./mach python "$PWD"/scripts/test_ui_pages.py "$PWD/dist
 
 Results that come late (a page uncovered after the keyboard has gone elsewhere, a page's picture after the page has moved on, an old answer about memory) have `scripts/test_ui_late_results.py`, run the same way and with no model.
 
+What happens when the page in front of a task changes (a pop-up, a crash, a page put away or closed, another task, the window closing) has `scripts/test_ui_page_changes.py`, run the same way and with no model. Each check records what the AI is offered and what became of a question that was open, and keeps the record beside its screenshots.
+
 Install CMake 3.24+, Ninja and rsync. The build uses the first local checkout that contains the commit in `agent.txt`: `SKINK_AGENT_SOURCE`, `../skink-agent` beside the current checkout, then `../skink-agent` beside the main checkout. If none has that commit, `scripts/build.sh` stops before building Firefox (on Windows, the agent is built separately). Use `scripts/build-agent.sh --resolve-source` to check which checkout it finds, or `scripts/test-agent-source.sh` to test the search and preflight without compiling anything.
 
 The build exports the pinned revision, stages its CMake `Agent` component and checks the version before atomically replacing `Contents/Resources/bin/skink-agent`. To update, write the reviewed commit from `git -C "$SKINK_AGENT_SOURCE" rev-parse HEAD` to `agent.txt`, check the readiness version in SkinkUIParent and both build and check scripts, then rebuild and run the tests below.
