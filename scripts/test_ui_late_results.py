@@ -100,8 +100,9 @@ class UILateResults(UINext):
     # The keyboard, when a covered page comes back.
 
     def hold_painted(self, m: Marionette) -> None:
-        """From now on a page doesn't say it has painted until let_paint().
-        Skink uncovers a page it opens once the page says so."""
+        """From now on a page's word that it has painted reaches Skink only
+        after let_paint(). Skink uncovers a page it opens once the page says
+        so. The page is asked all the same, so what comes back is really there."""
         m.execute_script("""
             const {SkinkPageParent} = ChromeUtils.importESModule("resource:///actors/SkinkPageParent.sys.mjs");
             const ask = Object.getPrototypeOf(SkinkPageParent.prototype).sendQuery;
@@ -109,7 +110,9 @@ class UILateResults(UINext):
             SkinkPageParent.prototype.sendQuery = function (name, data) {
               if (name !== "Skink:Painted") return ask.call(this, name, data);
               late.asked++;
-              return late.painted.promise;
+              const said = ask.call(this, name, data);
+              said.catch(() => {});
+              return late.painted.promise.then(() => said);
             };
         """)
 
@@ -125,7 +128,7 @@ class UILateResults(UINext):
         return m.execute_script(KEYBOARD + """
             const b = window.skinkPaneHost.selected();
             const was = {covered: b.skinkCovered, owed: b.skinkHadKeys, keyboard: keyboard()};
-            window.skinkLate.painted.resolve(true);
+            window.skinkLate.painted.resolve();
             return was;
         """)
 
@@ -335,6 +338,7 @@ class UILateResults(UINext):
         self.wait_agent_ready(m)
         self.wait_memory(m, "failed", 30)
         self.assertEqual(self.memory_bar(m), ["failed"])
+        self.screenshot(m, self._testMethodName + "-failed")
 
         # Try again. The disk's answer, still no, is on its way.
         self.hold_flag_reads(m, flag)
