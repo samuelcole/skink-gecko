@@ -777,6 +777,7 @@ document.documentElement.append(historyKeys);
 // isn't encrypted. They open like any other page, beside the task on show.
 window.openTrustedLinkIn = url => { host.open(url, { window: true }); };
 SkinkAgent.useHost(host);
+window.addEventListener("unload", () => SkinkAgent.forgetUses(window), { once: true });
 
 // A page's process died: put a fresh pane in its place, reload the page
 // once, and say so. Unlike app.mjs, the new shell's chat is the React

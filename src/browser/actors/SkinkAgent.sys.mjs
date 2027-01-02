@@ -323,7 +323,7 @@ export const SkinkAgent = {
   views: new Set(),
   pages: new WeakMap(),
   lastInput: 0,
-  uses: new Map(), // task in the new UI -> the person's last input in its pages: {at, input, url, pressed}, `pressed` being when they last did more than scroll
+  uses: new Map(), // task in the new UI -> the person's last input in its pages: {at, input, url, pressed, window}, `pressed` being when they last did more than scroll
   pressedAt: new WeakMap(), // the person's last input in each page that wasn't a scroll
   agentActingUntil: 0,
   lastChoices: null,
@@ -369,7 +369,7 @@ export const SkinkAgent = {
       const url = !["http", "https"].includes(scheme) ? "" : new URL(prePath).origin + (browser.skinkChat ? filePath : "");
       const at = Date.now();
       const pressed = input === "scroll" ? this.uses.get(browser.skinkTask)?.pressed : at;
-      this.uses.set(browser.skinkTask, { at, input, url: url.slice(0, 200), pressed });
+      this.uses.set(browser.skinkTask, { at, input, url: url.slice(0, 200), pressed, window: browser.documentGlobal });
       browser.documentGlobal.skinkPaneHost?.tellHolder?.();
     }
     if (input && browser.skinkChat) {
@@ -379,6 +379,12 @@ export const SkinkAgent = {
     if (Date.now() > this.agentActingUntil) {
       this.lastInput = Date.now();
       if (input !== "scroll") this.pressedAt.set(browser, this.lastInput);
+    }
+  },
+  /** A window closed: what the person did in its pages goes with it. */
+  forgetUses(window) {
+    for (const [task, use] of this.uses) {
+      if (use.window === window) this.uses.delete(task);
     }
   },
   holds() {
