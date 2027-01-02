@@ -294,6 +294,23 @@ const WEB_SEARCH = {
   binding: { kind: "search" },
 };
 
+// For one turn, after words the person spoke to this window. The same 16
+// controls by the same names as in the old window (scripts/voice/directCommand.ts).
+const CONTROLS = new Map([
+  ...["up", "down"].flatMap(direction => ["bit", "page", "end"].map(amount =>
+    [`scroll_${direction}_${amount}`, { kind: "scroll", direction, amount }])),
+  ...["in", "out", "reset"].map(change => [`zoom_${change}`, { kind: "zoom", change }]),
+  ...["back", "forward", "reload"].map(to => [to, { kind: "history", to }]),
+  ...["play", "pause", "mute", "unmute"].map(action => [action, { kind: "media", action }]),
+]);
+const browserControl = (origin, documentId) => ({
+  name: "browser_control",
+  description: "Use only for explicit requests to scroll, zoom, navigate history or control media. Prefer site playback tools.",
+  inputSchema: { type: "object", properties: { action: { type: "string", enum: [...CONTROLS.keys()] } }, required: ["action"], additionalProperties: false },
+  origin, // for skink-agent, which goes by the person's setting for the site
+  binding: { kind: "control", documentId },
+});
+
 export const baseTools = () => [siteSearchOn() ? WEBPANE_OPEN_OR_SEARCH : WEBPANE_OPEN, WEBPANE_READ, WEBPANE_SNAPSHOT, WEBPANE_ACT, WEBPANE_POINT, SET_SITE_LEVEL, WEBPANE_TARGETS];
 const MAX_READ = 30000;
 const MAX_PASSAGE = 2000;
@@ -640,6 +657,9 @@ export function connect(window) {
     if (!uri || !["http", "https"].includes(uri.scheme)) return tools;
     const global = browser.browsingContext?.currentWindowGlobal;
     if (!global || global.documentPrincipal?.originNoSuffix !== uri.prePath) return tools;
+    const documentId = String(global.innerWindowId);
+    // Any page has these, with tools of its own or not.
+    if (turns.get(pane.task)?.spoken) tools.push(browserControl(uri.prePath, documentId));
     const record = SkinkAgent.page(browser);
     if (!record || record.actor.manager !== global) return tools;
     let hostPort;
@@ -650,7 +670,6 @@ export function connect(window) {
     }
     const prefix = sanitizeHostPort(hostPort);
     if (!prefix) return tools;
-    const documentId = String(global.innerWindowId);
     const seen = new Set(tools.map(tool => tool.name));
     for (const tool of record.tools) {
       if (!tool || typeof tool.name !== "string" || !RAW_TOOL_NAME.test(tool.name)) continue;
@@ -1258,6 +1277,59 @@ export function connect(window) {
       completedKey && done.ok === true ? pressContextKey(pane, done.pressContext) : undefined);
   }
 
+  // One control on the page it was listed for. Everything is checked again
+  // here: the agent's question may have been open while the page changed.
+  async function controlPage(session, { action }, { documentId }, approved, signal) {
+    const failed = text => ({ text, isError: true });
+    const turn = turns.get(session);
+    const control = CONTROLS.get(action);
+    if (!turn?.spoken || !control) return failed("That control isn’t available.");
+    // Skink's agent asks each time. One that doesn't can't start any sound.
+    const plays = control === CONTROLS.get("play");
+    if (plays && approved !== true) return failed("Playing needs the user’s OK.");
+    const pane = panes.get(session);
+    const browser = pane?.browser;
+    const live = () => !signal.aborted && running(turn) && !turn.stopping && !turn.cancelled;
+    const there = () => live() && viewing === session && browser === panes.get(session)?.browser;
+    const shown = visibleDocument(browser);
+    if (!live()) return failed("Stopped");
+    if (!there() || !shown || String(shown.global.innerWindowId) !== documentId) return failed("The page changed, so nothing was done.");
+    const taken = inUse(session, shown.uri.prePath);
+    if (taken) return taken;
+    pane.outline = null;
+    // Firefox takes what follows for the person's own doing. See actOnPage().
+    SkinkAgent.localAddresses.acting(browser);
+    takePage(session);
+    const done = error => (error ? failed(error) : { text: "Completed " + action });
+    if (control.kind === "zoom") {
+      const before = browser.fullZoom;
+      browser.fullZoom = control.change === "reset" ? 1 : Math.min(3, Math.max(0.3, before + (control.change === "in" ? 0.1 : -0.1)));
+      return done(browser.fullZoom === before && "Zoom unchanged.");
+    }
+    if (control.to === "reload") {
+      browser.reload();
+      return done();
+    }
+    if (control.kind === "history") {
+      const back = control.to === "back";
+      if (!(back ? browser.canGoBackIgnoringUserInteraction : browser.canGoForward)) return failed("No history in that direction.");
+      const history = browser.browsingContext.sessionHistory;
+      const before = history.index;
+      if (back) browser.goBack(false);
+      else browser.goForward(false);
+      // Only a change in the direction asked for, in the same browser, counts.
+      for (let i = 0; i < 40 && there(); i++) {
+        if (back ? history.index < before : history.index > before) return done();
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      return failed(live() ? "Could not verify navigation." : "Stopped");
+    }
+    // The actor belongs to the document checked above, so a page that replaces
+    // it meanwhile never gets this.
+    const answer = await askPage(shown.global, "Skink:Voice", { ...control, spokenPlay: plays }, signal);
+    return typeof answer === "string" ? done(answer) : failed(signal.aborted ? "Stopped" : "That may or may not have happened.");
+  }
+
   // A cue belongs to one document, not to whatever happens to have the same
   // site or title later. Only the host reads the address and chooses the icon.
   function currentAttention(pane) {
@@ -1466,6 +1538,7 @@ export function connect(window) {
     if (!running(turn)) return;
     showAsked(turn.session); // a question nobody answered in time
     turns.delete(turn.session);
+    if (turn.spoken) offerTools(turn.session); // the controls were for that message
     window.skinkPaneHost?.noneComing(turn.session);
     tellHolder();
   }
@@ -2004,6 +2077,7 @@ export function connect(window) {
     if (binding?.kind === "snapshot") return outlinePage(session, asObject(args), signal, meta?.online === true);
     if (binding?.kind === "targets") return describeTargets(session, asObject(args), signal);
     if (binding?.kind === "act") return actOnPage(session, asObject(args), meta, signal);
+    if (binding?.kind === "control") return controlPage(session, asObject(args), binding, meta?.approved, signal);
     if (binding?.kind === "point") return pointAt(session, asObject(args), signal);
     if (binding?.kind === "search") return searchOtari(asObject(args), signal);
     if (binding?.kind === "saved") return callSavedTool(session, binding.saved, asObject(args), signal);
@@ -2339,6 +2413,8 @@ export function connect(window) {
       if (params.handBack === true) meta.skinkHandBack = true;
       else if (params.look === true) meta.skinkLook = true;
       else if (params.retry === true) meta.skinkRetry = true;
+      // Words this window heard itself, for this message only.
+      else if (params.spoken === true && params.typed === true) meta.skinkSpoken = true;
       return { sessionId: params.sessionId, prompt: params.prompt, choice: params.choice, _meta: meta };
     }
     if (method === "skink/items") {
@@ -2669,7 +2745,7 @@ export function connect(window) {
     check(id != null);
     if (several ? turns.has(params.sessionId) : turns.size) return refuse("Skink is still working on something else.");
     const mine = { id, session: params.sessionId, route: null, sent: false, cancelled: false, at: Date.now(),
-      hasPage: params._meta.skinkHandBack === true };
+      hasPage: params._meta.skinkHandBack === true, spoken: params._meta.skinkSpoken === true };
     clearAttention(panes.get(mine.session));
     // Ending the other task must not bring back an offer or an earlier yes.
     for (const other of turns.values()) {
@@ -2779,6 +2855,7 @@ export function connect(window) {
       endTurn(mine);
       return refuse("Not sent. Your " + mine.route.provider + " sign-in changed. Send it again.");
     }
+    if (mine.spoken) offerTools(mine.session);
     mine.sent = true;
     if (mine.route.provider === "ChatGPT") chatGPTRoutes.set(mine.route.account, mine.route);
     mine.request = { jsonrpc: "2.0", id, method, params };

@@ -2602,6 +2602,26 @@
   overflow-wrap: anywhere;
 }
 
+/* Both microphones, on one row. Only one has words beside it at a time. */
+.skink-voice {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* Only the words give way. */
+.skink-voice > .skink-dictation {
+  min-width: 44px;
+}
+
+.skink-voice > .skink-dictation + .skink-dictation {
+  margin-inline-start: 0;
+}
+
+.skink-voice > .skink-dictation:first-child {
+  margin-inline-end: 0;
+}
+
 .skink-pane-root .skink-dictate {
   flex: none;
   display: grid;
@@ -2626,6 +2646,10 @@
     /* The Send/Stop button stays in the same corner as in the folded bar. */
     margin-inline-end: var(--button);
     min-height: 44px;
+  }
+
+  [data-bar="up"] [data-testid="composer"] .skink-voice > .skink-dictation:first-child {
+    margin-inline-end: 0;
   }
 }
 

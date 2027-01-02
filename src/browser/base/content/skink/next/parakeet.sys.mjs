@@ -150,6 +150,8 @@ export async function localDictation() {
   const service = () => Cc["@mozilla.org/ospermissionrequest;1"].getService(Ci.nsIOSPermissionRequest);
   const fake = () => Services.prefs.getBoolPref("media.navigator.streams.fake", false);
   return {
+    // Off until spoken commands have been tried in a packaged app (SKK-497).
+    commands: Services.prefs.getBoolPref("skink.voice.commands", false),
     open: signal => recoveringRecognizer(signal, openPackagedParakeet),
     microphoneAllowed: () => fake() || allowMicrophone(service()),
     microphoneStatus: () => fake() ? "allowed" : microphoneStatus(service()),
